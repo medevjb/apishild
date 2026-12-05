@@ -18,3 +18,4 @@ Format and rules: [ADR-0001](0001-record-architecture-decisions.md). All dated 2
 | [0012](0012-audit-logging.md) | Audit logging from Phase 1, append-only | Accepted |
 | [0013](0013-license.md) | License: Apache-2.0 | Proposed (owner approval) |
 | [0014](0014-dashboard-shell-from-studio-admin.md) | Dashboard shell based on Studio Admin (MIT) | Accepted (adopted in Phase 1) |
+| [0015](0015-phase2-gateway-mechanics.md) | Phase 2 gateway mechanics: global publish lock, admin over unix socket, validation | Accepted |
