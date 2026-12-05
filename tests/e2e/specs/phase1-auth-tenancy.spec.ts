@@ -4,6 +4,12 @@ import { expect, test, type BrowserContext, type Page } from "@playwright/test";
 // two tenants isolated. Runs against the real stack; accounts come from the
 // backend's demo seeder (apps/backend/README.md).
 const PASSWORD = process.env.DEMO_USER_PASSWORD ?? "password";
+const BASE_URL = process.env.E2E_BASE_URL ?? "http://localhost:3000";
+
+// Sanctum only treats a request as a first-party (session) request when it
+// carries the dashboard Origin/Referer, exactly as the browser's own fetch does.
+// Raw API calls from the test must send them too, or every call is a 401.
+const FIRST_PARTY = { Accept: "application/json", Origin: BASE_URL, Referer: `${BASE_URL}/` };
 
 async function signIn(page: Page, email: string): Promise<void> {
   await page.goto("/login");
@@ -16,7 +22,7 @@ async function signIn(page: Page, email: string): Promise<void> {
 type MeResponse = { data: { memberships: { role: string; organization: { id: string; slug: string } }[] } };
 
 async function firstOrganizationId(page: Page): Promise<string> {
-  const res = await page.request.get("/api/v1/me", { headers: { Accept: "application/json" } });
+  const res = await page.request.get("/api/v1/me", { headers: FIRST_PARTY });
   expect(res.ok()).toBeTruthy();
   const me = (await res.json()) as MeResponse;
   expect(me.data.memberships).toHaveLength(1);
@@ -26,7 +32,7 @@ async function firstOrganizationId(page: Page): Promise<string> {
 async function xsrfHeader(context: BrowserContext): Promise<Record<string, string>> {
   const cookie = (await context.cookies()).find((c) => c.name === "XSRF-TOKEN");
   expect(cookie, "XSRF-TOKEN cookie set by Sanctum").toBeDefined();
-  return { "X-XSRF-TOKEN": decodeURIComponent(cookie!.value), Accept: "application/json" };
+  return { ...FIRST_PARTY, "X-XSRF-TOKEN": decodeURIComponent(cookie!.value) };
 }
 
 test("unauthenticated visitors are sent to the sign-in page", async ({ page }) => {
@@ -47,14 +53,18 @@ test("wrong password is rejected with an inline error", async ({ page }) => {
 test("owner signs in, sees an honest empty overview, and signs out", async ({ page, isMobile }) => {
   test.skip(isMobile, "the account menu sign-out path is exercised on desktop");
   await signIn(page, "owner@acme.test");
-  await expect(page.getByText("No traffic data yet")).toBeVisible();
+  await expect(page.getByText("No traffic data yet").first()).toBeVisible();
+
+  // Control: the same first-party request succeeds while signed in, so the 401
+  // after sign-out below proves the session ended rather than a header problem.
+  expect((await page.request.get("/api/v1/me", { headers: FIRST_PARTY })).status()).toBe(200);
 
   await page.getByRole("button", { name: /Account menu for/ }).click();
   await page.getByRole("menuitem", { name: "Sign out" }).click();
   await expect(page).toHaveURL(/\/login/);
 
   // The session is really gone server-side, not just in the UI.
-  const me = await page.request.get("/api/v1/me", { headers: { Accept: "application/json" } });
+  const me = await page.request.get("/api/v1/me", { headers: FIRST_PARTY });
   expect(me.status()).toBe(401);
 });
 
@@ -69,12 +79,12 @@ test("tenants are isolated: another tenant's organization is a 404", async ({ br
   const acmePage = await acme.newPage();
   await signIn(acmePage, "owner@acme.test");
 
-  const orgs = await acmePage.request.get("/api/v1/organizations", { headers: { Accept: "application/json" } });
+  const orgs = await acmePage.request.get("/api/v1/organizations", { headers: FIRST_PARTY });
   expect(orgs.ok()).toBeTruthy();
   expect(JSON.stringify(await orgs.json())).not.toContain(globexOrgId);
 
   const crossTenant = await acmePage.request.get(`/api/v1/organizations/${globexOrgId}`, {
-    headers: { Accept: "application/json" },
+    headers: FIRST_PARTY,
   });
   expect(crossTenant.status()).toBe(404);
   const body = await crossTenant.json();
