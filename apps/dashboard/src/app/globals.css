@@ -1,3 +1,15 @@
 @import "tailwindcss";
+@import "tw-animate-css";
 /* Design tokens: generated copy of docs/design/tokens.css (regenerate there, then copy). */
 @import "./tokens.css";
+
+@layer base {
+  html {
+    /* Keep focused elements clear of the sticky 48px topbar (WCAG 2.4.11). */
+    scroll-padding-top: calc(var(--topbar-height) + 8px);
+  }
+  button:not(:disabled),
+  [role="button"]:not([aria-disabled="true"]) {
+    cursor: pointer;
+  }
+}

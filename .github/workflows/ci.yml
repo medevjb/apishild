@@ -152,7 +152,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        task: [lint, typecheck, test, build, npm-audit]
+        task: [lint, typecheck, test, build, api-contract, npm-audit]
     defaults:
       run:
         working-directory: apps/dashboard
@@ -183,6 +183,10 @@ jobs:
       - name: Production build
         if: matrix.task == 'build'
         run: npm run build
+
+      - name: API types match docs/openapi.yaml
+        if: matrix.task == 'api-contract'
+        run: npm run api:check
 
       - name: npm audit (high and critical)
         if: matrix.task == 'npm-audit'

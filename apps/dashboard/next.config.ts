@@ -4,6 +4,8 @@ import { resolveBackendUrl } from "./src/lib/backend-url";
 const backendUrl = resolveBackendUrl(process.env.BACKEND_INTERNAL_URL);
 
 const nextConfig: NextConfig = {
+  // Self-contained server bundle for the dashboard Docker image (.next/standalone).
+  output: "standalone",
   cacheComponents: true,
   partialPrefetching: true,
   poweredByHeader: false,

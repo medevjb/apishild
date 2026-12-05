@@ -1,0 +1,150 @@
+import type { components } from "./schema";
+
+export type ApiErrorBody = components["schemas"]["Error"];
+
+/** Error codes from docs/API.md §5 plus two client-side codes for transport failures. */
+export type KnownErrorCode =
+  | "unauthenticated"
+  | "forbidden"
+  | "not_found"
+  | "csrf_token_mismatch"
+  | "validation_failed"
+  | "invalid_credentials"
+  | "stale_version"
+  | "last_owner"
+  | "resource_not_empty"
+  | "conflict"
+  | "rate_limited"
+  | "server_error"
+  | "network_error"
+  | "invalid_response";
+
+/** A failed API call, parsed from the error envelope (docs/API.md §5). */
+export class ApiError extends Error {
+  readonly status: number;
+  readonly code: KnownErrorCode | (string & {});
+  readonly requestId: string | null;
+  readonly fields: Record<string, string[]>;
+  readonly details: Record<string, unknown>;
+  /** Seconds from `Retry-After` (429 only). */
+  readonly retryAfter: number | null;
+
+  constructor(init: {
+    status: number;
+    code: string;
+    message: string;
+    requestId?: string | null;
+    fields?: Record<string, string[]>;
+    details?: Record<string, unknown>;
+    retryAfter?: number | null;
+  }) {
+    super(init.message);
+    this.name = "ApiError";
+    this.status = init.status;
+    this.code = init.code;
+    this.requestId = init.requestId ?? null;
+    this.fields = init.fields ?? {};
+    this.details = init.details ?? {};
+    this.retryAfter = init.retryAfter ?? null;
+  }
+
+  /** `details.current_version` of a 409 `stale_version`, if present. */
+  get currentVersion(): number | null {
+    const value = this.details.current_version;
+    return typeof value === "number" ? value : null;
+  }
+}
+
+export function isApiError(value: unknown): value is ApiError {
+  return value instanceof ApiError;
+}
+
+const FALLBACK_CODE_BY_STATUS: Record<number, string> = {
+  401: "unauthenticated",
+  403: "forbidden",
+  404: "not_found",
+  409: "conflict",
+  419: "csrf_token_mismatch",
+  422: "validation_failed",
+  429: "rate_limited",
+};
+
+const FALLBACK_MESSAGE_BY_CODE: Record<string, string> = {
+  unauthenticated: "Your session has ended. Sign in again.",
+  forbidden: "You don't have permission to do this.",
+  not_found: "This resource was not found.",
+  conflict: "This request conflicts with the current state. Reload and try again.",
+  csrf_token_mismatch: "Your security token expired. Try again.",
+  validation_failed: "Some fields are invalid.",
+  rate_limited: "Too many requests. Wait a moment and try again.",
+  server_error: "The server could not complete the request.",
+};
+
+function parseRetryAfter(header: string | null): number | null {
+  if (!header) return null;
+  const seconds = Number.parseInt(header, 10);
+  if (Number.isFinite(seconds) && seconds >= 0) return seconds;
+  const date = Date.parse(header);
+  if (Number.isNaN(date)) return null;
+  return Math.max(0, Math.ceil((date - Date.now()) / 1000));
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function parseFields(value: unknown): Record<string, string[]> {
+  if (!isRecord(value)) return {};
+  const fields: Record<string, string[]> = {};
+  for (const [key, messages] of Object.entries(value)) {
+    if (Array.isArray(messages)) {
+      fields[key] = messages.filter((m): m is string => typeof m === "string");
+    } else if (typeof messages === "string") {
+      fields[key] = [messages];
+    }
+  }
+  return fields;
+}
+
+/**
+ * Builds an ApiError from a non-2xx response. Accepts the documented envelope and degrades
+ * gracefully for anything else (an HTML 502 from a proxy, an empty body), so callers can always
+ * branch on `status` and `code`.
+ */
+export function apiErrorFromResponse(
+  status: number,
+  body: unknown,
+  headers: { get(name: string): string | null },
+): ApiError {
+  const requestIdHeader = headers.get("x-request-id");
+  const retryAfter = parseRetryAfter(headers.get("retry-after"));
+  const envelope = isRecord(body) && isRecord(body.error) ? body.error : null;
+
+  const fallbackCode = FALLBACK_CODE_BY_STATUS[status] ?? (status >= 500 ? "server_error" : "invalid_response");
+  const code = envelope && typeof envelope.code === "string" && envelope.code ? envelope.code : fallbackCode;
+  const message =
+    envelope && typeof envelope.message === "string" && envelope.message
+      ? envelope.message
+      : (FALLBACK_MESSAGE_BY_CODE[code] ?? `Request failed with status ${status}.`);
+
+  return new ApiError({
+    status,
+    code,
+    message,
+    requestId:
+      envelope && typeof envelope.request_id === "string" ? envelope.request_id : requestIdHeader,
+    fields: envelope ? parseFields(envelope.fields) : {},
+    details: envelope && isRecord(envelope.details) ? envelope.details : {},
+    retryAfter,
+  });
+}
+
+export function networkError(cause: unknown): ApiError {
+  const error = new ApiError({
+    status: 0,
+    code: "network_error",
+    message: "Could not reach the APIShield API. Check that the backend is running and try again.",
+  });
+  (error as { cause?: unknown }).cause = cause;
+  return error;
+}
