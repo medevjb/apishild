@@ -1,0 +1,48 @@
+# Version pins
+
+Checked on 2026-12-05 against the official package registries (Packagist, npm, Docker Hub, GitHub releases, go.dev, nodejs.org). Every Docker tag listed was confirmed to exist on Docker Hub on that date. Re-check before upgrading; do not float to `latest`.
+
+## Runtime and images
+
+| Component | Pin | Why this one |
+|---|---|---|
+| PHP | 8.4 (host: 8.4.27 via Herd) | PRD target; Laravel 13 needs `^8.3`, Pest 5 needs `^8.4` |
+| FrankenPHP image | `dunglas/frankenphp:1.14.1-php8.4-trixie` | Latest FrankenPHP 1.14.1 on PHP 8.4 (see ADR-0004) |
+| PostgreSQL | `postgres:18.7-trixie` | Latest patch of the mature 18.x line; 19.0 was just released and is not pinned yet |
+| Redis | `redis:8.12.1-alpine` | Latest stable 8.12 |
+| Envoy | `envoyproxy/envoy:v1.40.2` (`distroless-v1.40.2` for the final image) | Latest supported release (v1.40 line, 2026-10-27) |
+| Node.js | 26 LTS "Lithium" (host: 26.13.1; image `node:26.14.0-trixie-slim`) | Current active LTS; Next.js 16.5 requires `>=20.9.0` |
+| Go (policy service, built in Docker) | `golang:1.27.4-trixie` | Latest stable Go |
+| k6 | `grafana/k6:2.4.0` | Latest k6 release |
+| Container runtime | OrbStack + Docker Compose | **Not installed yet**; see docs/PROGRESS.md |
+
+## Backend (Composer)
+
+| Package | Pin at scaffold time |
+|---|---|
+| laravel/laravel skeleton | v13.11.0 |
+| laravel/framework | ^13 (v13.45.0 latest on 2026-12-05) |
+| laravel/sanctum | v4.5.x (Phase 1) |
+| laravel/horizon | v5.52.x (Phase 1) |
+| pestphp/pest | v5.3.x |
+| larastan/larastan | v3.16.x |
+| laravel/pint | v1.32.x |
+
+## Dashboard (npm)
+
+| Package | Latest on 2026-12-05 |
+|---|---|
+| next | 16.5.0 |
+| react | 19.3.1 |
+| typescript | 7.0.2 latest; the scaffold uses the version `create-next-app` selects (see apps/dashboard/package.json) |
+| tailwindcss | 4.3.5 |
+| @tanstack/react-query | 5.108.4 (Phase 1) |
+| @tanstack/react-table | 9.3.1 (Phase 2) |
+| recharts | 3.11.3 (Phase 4) |
+| lucide-react | 1.88.0 (Phase 1) |
+| zod | 4.6.7 (Phase 1) |
+| vitest | 5.1.2 |
+| @playwright/test | 1.65.2 (Phase 1) |
+| shadcn CLI | 4.24.1 (Phase 1) |
+
+Exact resolved versions are in `apps/backend/composer.lock` and `apps/dashboard/package-lock.json`, which are the source of truth.

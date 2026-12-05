@@ -1,0 +1,38 @@
+# OS / editor
+.DS_Store
+Thumbs.db
+.idea/
+*.swp
+
+# Secrets and local environment (never commit)
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.crt
+*.p12
+auth.json
+
+# Raw traffic captures may contain credentials
+*.har
+*.pcap
+
+# Dependencies and build output
+node_modules/
+vendor/
+.next/
+out/
+dist/
+coverage/
+
+# Test artifacts
+playwright-report/
+test-results/
+blob-report/
+.phpunit.cache/
+.phpunit.result.cache
+
+# Local runtime state
+/storage-local/
+*.log
