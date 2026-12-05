@@ -42,7 +42,9 @@ class AuditLogger
             throw new LogicException('Audit records must be written inside the transaction of the change they describe.');
         }
 
-        $userAgent = $this->request->userAgent();
+        // System actions (the reconciler) are not attributable to the HTTP request that
+        // happens to run them (e.g. a sync queue in tests): no IP or user agent.
+        $userAgent = $actor === null ? null : $this->request->userAgent();
 
         return AuditLog::query()->create([
             'organization_id' => $organizationId,
@@ -53,7 +55,7 @@ class AuditLogger
             'resource_type' => $resourceType,
             'resource_id' => $resourceId,
             'request_id' => RequestId::current(),
-            'ip_address' => $this->request->ip(),
+            'ip_address' => $actor === null ? null : $this->request->ip(),
             'user_agent' => $userAgent === null ? null : mb_substr($userAgent, 0, 512),
             'before' => $this->redactor->redact($resourceType, $before),
             'after' => $this->redactor->redact($resourceType, $after),

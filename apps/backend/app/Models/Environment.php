@@ -59,6 +59,21 @@ class Environment extends Model
     }
 
     /**
+     * Derived, read-only gateway host (ADR-0015 §5, GATEWAY_CONTRACT §2):
+     * `{environment.slug}.{project.slug}.{organization.slug}.localhost`. All three slugs
+     * are immutable, so the host never changes.
+     */
+    public function gatewayHostname(): string
+    {
+        $this->loadMissing('project.organization');
+
+        /** @var Project $project */
+        $project = $this->project;
+
+        return $this->slug.'.'.$project->slug.'.'.$project->organization->slug.'.localhost';
+    }
+
+    /**
      * Environments in organizations the user belongs to.
      *
      * @param  Builder<Environment>  $query

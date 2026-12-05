@@ -30,7 +30,7 @@ final class EnvironmentController extends Controller
     {
         Gate::authorize('view', $project);
 
-        $query = Environment::query()->where('environments.project_id', $project->id);
+        $query = Environment::query()->where('environments.project_id', $project->id)->with('project.organization');
 
         if (($q = $request->search()) !== null) {
             $pattern = ListRequest::likePattern($q);

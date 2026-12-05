@@ -1,13 +1,20 @@
 <?php
 
+use App\Domain\Gateway\Publishing\ValidateConfiguration;
+use App\Models\ConfigurationDeployment;
+use App\Models\ConfigurationVersion;
 use App\Models\Environment;
+use App\Models\GatewayRoute;
 use App\Models\Membership;
 use App\Models\Organization;
 use App\Models\Project;
+use App\Models\Service;
+use App\Models\UpstreamTarget;
 use App\Models\User;
 use Database\Seeders\DatabaseSeeder;
 use Database\Seeders\DemoTenants;
 use Illuminate\Support\Facades\DB;
+use Tests\Support\Tenants;
 
 function seededState(): array
 {
@@ -79,4 +86,43 @@ it('uses DEMO_USER_PASSWORD for demo users', function () {
     $this->seed();
 
     api()->login('owner@acme.test', 'correct horse battery')->assertOk();
+});
+
+it('DEMO-02 each tenant\'s dev environment gets a draft gateway config (not published), idempotently', function () {
+    $this->seed();
+    $this->seed();
+
+    foreach (['acme', 'globex'] as $tenant) {
+        $env = Tenants::environment($tenant, 'dev');
+        $services = Service::query()->where('environment_id', $env)->with('targets')->orderBy('name')->get();
+
+        expect($services->pluck('name')->all())->toBe(['GraphQL API', 'REST API', 'Webhook receiver'])
+            ->and($services[1]->targets->sortBy('host')->map(fn ($t) => [$t->host, $t->port, $t->weight])->values()->all())
+            ->toBe([['upstream-rest-a', 8080, 75], ['upstream-rest-b', 8080, 25]])
+            ->and($services[0]->targets->pluck('host')->all())->toBe(['upstream-graphql'])
+            ->and($services[2]->targets->pluck('host')->all())->toBe(['upstream-webhook']);
+
+        $routes = GatewayRoute::query()->where('environment_id', $env)->orderBy('path')->get();
+        expect($routes->map(fn ($r) => [$r->path_match, $r->path, $r->methods])->all())->toBe([
+            ['exact', '/graphql', ['POST']],
+            ['prefix', '/v1', ['*']],
+            ['prefix', '/webhooks', ['POST']],
+        ]);
+    }
+
+    expect(Service::query()->count())->toBe(6)
+        ->and(UpstreamTarget::query()->count())->toBe(8)
+        ->and(GatewayRoute::query()->count())->toBe(6)
+        ->and(ConfigurationVersion::query()->count())->toBe(0)
+        ->and(ConfigurationDeployment::query()->count())->toBe(0);
+});
+
+it('DEMO-02 the seeded draft passes validation (destinations allowlisted, no collisions)', function () {
+    $this->seed();
+
+    foreach (['acme', 'globex'] as $tenant) {
+        $validation = app(ValidateConfiguration::class)
+            ->handle(Environment::query()->findOrFail(Tenants::environment($tenant, 'dev')));
+        expect($validation['valid'])->toBeTrue($tenant.': '.json_encode($validation['problems']));
+    }
 });

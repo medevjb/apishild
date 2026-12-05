@@ -100,6 +100,11 @@ final class OpenApiContract
                 continue;
             }
 
+            // Conditional on 200 (getDeployment: only while the deployment is active).
+            if ($header === 'Retry-After' && $status === '200') {
+                continue;
+            }
+
             Assert::assertTrue($response->headers->has($header), "Documented header {$header} missing on {$status} {$match['template']}.");
         }
 
@@ -107,7 +112,7 @@ final class OpenApiContract
             Assert::assertMatchesRegularExpression('/^[A-Za-z0-9._-]{8,64}$/', (string) $response->headers->get('X-Request-Id'));
         }
 
-        if (isset($headers['Retry-After'])) {
+        if (isset($headers['Retry-After']) && $response->headers->has('Retry-After')) {
             Assert::assertGreaterThanOrEqual(1, (int) $response->headers->get('Retry-After'));
         }
 

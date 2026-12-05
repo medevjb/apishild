@@ -25,6 +25,7 @@ final class EnvironmentResource extends JsonResource
             'name' => $this->resource->name,
             'slug' => $this->resource->slug,
             'description' => $this->resource->description,
+            'gateway_hostname' => $this->resource->gatewayHostname(),
             'version' => $this->resource->version,
             'created_at' => Timestamp::format($this->resource->created_at),
             'updated_at' => Timestamp::format($this->resource->updated_at),

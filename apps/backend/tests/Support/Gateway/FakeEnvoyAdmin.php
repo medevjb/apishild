@@ -1,0 +1,187 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Tests\Support\Gateway;
+
+use App\Domain\Gateway\Envoy\EnvoyAdmin;
+use App\Domain\Gateway\Envoy\EnvoyAdminUnavailable;
+use App\Domain\Gateway\Envoy\ResourceStats;
+use App\Domain\Gateway\Envoy\ServerInfo;
+use App\Domain\Gateway\Envoy\SubscriptionStats;
+use App\Domain\Gateway\Reconciler\ConfigFiles;
+use Closure;
+
+/**
+ * In-process stand-in for Envoy's filesystem xDS subscriptions plus its admin API. Every
+ * stats read "polls" cds.json / rds.json in the config directory like Envoy's inotify
+ * watch: a changed file counts an update_attempt, then either update_success (and the
+ * document's version_info becomes version_text) or update_rejected (version_text keeps
+ * the last accepted value), mirroring contract §7.1.
+ *
+ * Rejection rules match the two broken-renderer corruptions (contract §10) plus any
+ * marker added with rejectWhenContains(). Modes simulate an unreachable admin socket and
+ * an Envoy that never picks files up (observe timeout).
+ */
+final class FakeEnvoyAdmin implements EnvoyAdmin
+{
+    public bool $unreachable = false;
+
+    /** Envoy never notices file changes (observe_timeout). */
+    public bool $frozen = false;
+
+    /** Becomes unreachable after this many more stats calls (null = never). */
+    public ?int $unreachableAfter = null;
+
+    public string $nodeId = 'apishield-gateway-1';
+
+    public string $version = '1.40.2';
+
+    public string $state = 'LIVE';
+
+    /** @var array<string, list<string>> */
+    private array $rejectMarkers = [
+        'cds' => ['"connect_timeout":"'.BrokenFragmentRenderer::INVALID_DURATION.'"'],
+        'rds' => ['"regex":"'.BrokenFragmentRenderer::INVALID_REGEX.'"'],
+    ];
+
+    /** @var array<string, array{attempt: int, success: int, rejected: int, version: string|null}> */
+    private array $stats = [];
+
+    /** @var array<string, string|null> last bytes Envoy looked at */
+    private array $seen = [];
+
+    public int $statsCalls = 0;
+
+    /**
+     * Called on every stats read after polling (simulates worker crashes, lock theft...).
+     *
+     * @var (Closure(self): void)|null
+     */
+    public ?Closure $afterPoll = null;
+
+    public function __construct(private readonly string $directory)
+    {
+        $this->restart();
+    }
+
+    /**
+     * Simulates an Envoy (re)start: counters reset and the files on disk are loaded.
+     */
+    public function restart(): void
+    {
+        $this->stats = [];
+        $this->seen = [];
+
+        foreach (array_keys(ConfigFiles::NAMES) as $resource) {
+            $this->stats[$resource] = ['attempt' => 0, 'success' => 0, 'rejected' => 0, 'version' => null];
+            $this->seen[$resource] = null;
+        }
+
+        $this->poll();
+    }
+
+    public function rejectWhenContains(string $resource, string $marker): self
+    {
+        $this->rejectMarkers[$resource][] = $marker;
+
+        return $this;
+    }
+
+    public function versionText(string $resource): ?string
+    {
+        return $this->stats[$resource]['version'];
+    }
+
+    public function subscriptionStats(): SubscriptionStats
+    {
+        $this->statsCalls++;
+        $this->guard();
+
+        if (! $this->frozen) {
+            $this->poll();
+        }
+
+        if ($this->afterPoll !== null) {
+            ($this->afterPoll)($this);
+        }
+
+        $build = fn (string $r): ResourceStats => new ResourceStats(
+            $this->stats[$r]['attempt'],
+            $this->stats[$r]['success'],
+            $this->stats[$r]['rejected'],
+            0,
+            $this->stats[$r]['version'],
+        );
+
+        return new SubscriptionStats($build('cds'), $build('rds'));
+    }
+
+    public function serverInfo(): ServerInfo
+    {
+        $this->guard();
+
+        return new ServerInfo($this->nodeId, 'apishield-gateway', $this->version, $this->state);
+    }
+
+    private function guard(): void
+    {
+        if ($this->unreachableAfter !== null) {
+            if ($this->unreachableAfter <= 0) {
+                $this->unreachable = true;
+            }
+
+            $this->unreachableAfter--;
+        }
+
+        if ($this->unreachable) {
+            throw new EnvoyAdminUnavailable(EnvoyAdminUnavailable::SOCKET_UNREACHABLE);
+        }
+    }
+
+    private function poll(): void
+    {
+        foreach (ConfigFiles::NAMES as $resource => $name) {
+            $path = $this->directory.'/'.$name;
+            $bytes = is_file($path) ? (string) file_get_contents($path) : null;
+
+            if ($bytes === null || $bytes === $this->seen[$resource]) {
+                continue;
+            }
+
+            $this->seen[$resource] = $bytes;
+            $this->stats[$resource]['attempt']++;
+
+            if ($this->rejects($resource, $bytes)) {
+                $this->stats[$resource]['rejected']++;
+
+                continue;
+            }
+
+            $this->stats[$resource]['success']++;
+            $this->stats[$resource]['version'] = self::versionInfo($bytes);
+        }
+    }
+
+    private function rejects(string $resource, string $bytes): bool
+    {
+        if (self::versionInfo($bytes) === null) {
+            return true;
+        }
+
+        foreach ($this->rejectMarkers[$resource] ?? [] as $marker) {
+            if (str_contains($bytes, $marker)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static function versionInfo(string $bytes): ?string
+    {
+        $decoded = json_decode($bytes, true);
+
+        return is_array($decoded) && is_string($decoded['version_info'] ?? null) ? $decoded['version_info'] : null;
+    }
+}

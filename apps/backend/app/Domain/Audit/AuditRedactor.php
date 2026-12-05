@@ -17,6 +17,10 @@ final class AuditRedactor
         'membership' => ['id', 'organization_id', 'user_id', 'role', 'version', 'created_at', 'updated_at'],
         'project' => ['id', 'organization_id', 'name', 'slug', 'description', 'version', 'created_at', 'updated_at', 'deleted_at'],
         'environment' => ['id', 'organization_id', 'project_id', 'name', 'slug', 'description', 'version', 'created_at', 'updated_at', 'deleted_at'],
+        'service' => ['id', 'organization_id', 'environment_id', 'name', 'description', 'protocol', 'connect_timeout_ms', 'request_timeout_ms', 'targets', 'version', 'created_at', 'updated_at', 'deleted_at'],
+        'route' => ['id', 'organization_id', 'environment_id', 'service_id', 'name', 'description', 'methods', 'path_match', 'path', 'priority', 'prefix_rewrite', 'version', 'created_at', 'updated_at', 'deleted_at'],
+        'configuration_version' => ['id', 'number', 'digest', 'source', 'deployment_id', 'note', 'rolled_back_from_version_id'],
+        'configuration_deployment' => ['id', 'configuration_version_id', 'state', 'reason', 'rejected_resource', 'composition_digest', 'superseded_by_deployment_id'],
         'user' => ['id', 'name', 'email'],
         'session' => [],
     ];

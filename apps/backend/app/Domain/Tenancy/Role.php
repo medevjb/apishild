@@ -23,6 +23,15 @@ enum Role: string
     }
 
     /**
+     * Owners, admins and editors manage services and routes and publish/roll back
+     * (API.md §11, Phase 2).
+     */
+    public function canEditGateway(): bool
+    {
+        return $this !== self::Viewer;
+    }
+
+    /**
      * Owners and admins may change roles and remove members (subject to target rules).
      */
     public function canManageMembers(): bool

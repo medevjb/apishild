@@ -11,6 +11,9 @@ final class DemoTenants
 {
     public const ROLES = ['owner', 'admin', 'editor', 'viewer'];
 
+    /** Demo upstreams (examples/upstream), all listening on 8080 on the `upstreams` network. */
+    public const UPSTREAM_PORT = 8080;
+
     /**
      * @return array<string, array{
      *     organization: array{id: string, name: string, slug: string},
@@ -61,6 +64,43 @@ final class DemoTenants
             'environments' => [
                 'dev' => ['id' => self::id($t, 5, 1), 'name' => 'Development', 'slug' => 'dev'],
                 'staging' => ['id' => self::id($t, 5, 2), 'name' => 'Staging', 'slug' => 'staging'],
+            ],
+        ];
+    }
+
+    /**
+     * Phase 2 draft gateway config for a tenant's dev environment: services with targets and
+     * routes. Seeded as a draft only, never published (publish through the API/dashboard).
+     *
+     * @return array{
+     *     services: list<array{id: string, name: string, description: string, targets: list<array{id: string, host: string, port: int, weight: int}>}>,
+     *     routes: list<array{id: string, service_id: string, name: string, methods: list<string>, path_match: string, path: string, priority: int}>
+     * }
+     */
+    public static function gateway(string $tenant): array
+    {
+        $t = $tenant === 'acme' ? 'a' : 'b';
+        $rest = self::id($t, 6, 1);
+        $graphql = self::id($t, 6, 2);
+        $webhook = self::id($t, 6, 3);
+
+        return [
+            'services' => [
+                ['id' => $rest, 'name' => 'REST API', 'description' => 'Two REST upstream instances, weighted 3:1.', 'targets' => [
+                    ['id' => self::id($t, 8, 1), 'host' => 'upstream-rest-a', 'port' => self::UPSTREAM_PORT, 'weight' => 75],
+                    ['id' => self::id($t, 8, 2), 'host' => 'upstream-rest-b', 'port' => self::UPSTREAM_PORT, 'weight' => 25],
+                ]],
+                ['id' => $graphql, 'name' => 'GraphQL API', 'description' => 'GraphQL upstream.', 'targets' => [
+                    ['id' => self::id($t, 8, 3), 'host' => 'upstream-graphql', 'port' => self::UPSTREAM_PORT, 'weight' => 100],
+                ]],
+                ['id' => $webhook, 'name' => 'Webhook receiver', 'description' => 'Webhook upstream.', 'targets' => [
+                    ['id' => self::id($t, 8, 4), 'host' => 'upstream-webhook', 'port' => self::UPSTREAM_PORT, 'weight' => 100],
+                ]],
+            ],
+            'routes' => [
+                ['id' => self::id($t, 7, 1), 'service_id' => $rest, 'name' => 'REST v1', 'methods' => ['*'], 'path_match' => 'prefix', 'path' => '/v1', 'priority' => 0],
+                ['id' => self::id($t, 7, 2), 'service_id' => $graphql, 'name' => 'GraphQL', 'methods' => ['POST'], 'path_match' => 'exact', 'path' => '/graphql', 'priority' => 0],
+                ['id' => self::id($t, 7, 3), 'service_id' => $webhook, 'name' => 'Webhooks', 'methods' => ['POST'], 'path_match' => 'prefix', 'path' => '/webhooks', 'priority' => 0],
             ],
         ];
     }

@@ -2,15 +2,56 @@
 
 namespace Tests;
 
+use App\Jobs\ReconcileGateway;
+use App\Jobs\RecordGatewayHeartbeat;
+use App\Jobs\RecoverGateway;
 use Illuminate\Foundation\Application;
 use Illuminate\Foundation\Testing\TestCase as BaseTestCase;
 use Illuminate\Redis\RedisManager;
+use Illuminate\Support\Facades\Queue;
 use RuntimeException;
+use Tests\Support\Gateway\GatewayFakes;
 use Tests\Support\TestDatabaseGuard;
 
 abstract class TestCase extends BaseTestCase
 {
     private static bool $environmentVerified = false;
+
+    /**
+     * Gateway doubles (fake Envoy admin + DNS, private temp config dir). Live gateway
+     * tests (tests/Gateway) turn this off and use the production bindings.
+     */
+    protected bool $fakeGateway = true;
+
+    protected ?GatewayFakes $gateway = null;
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+
+        if ($this->fakeGateway) {
+            $this->gateway = GatewayFakes::install($this->app);
+            // Publishing enqueues the reconciler after commit; tests run it explicitly.
+            Queue::fake([ReconcileGateway::class, RecoverGateway::class, RecordGatewayHeartbeat::class]);
+        }
+    }
+
+    protected function tearDown(): void
+    {
+        $this->gateway?->remove();
+        $this->gateway = null;
+
+        parent::tearDown();
+    }
+
+    public function gateway(): GatewayFakes
+    {
+        if ($this->gateway === null) {
+            throw new RuntimeException('Gateway fakes are not installed for this test.');
+        }
+
+        return $this->gateway;
+    }
 
     /**
      * Verifies the environment before any trait (RefreshDatabase runs migrate:fresh)

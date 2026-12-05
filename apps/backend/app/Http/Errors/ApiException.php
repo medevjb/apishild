@@ -81,4 +81,74 @@ final class ApiException extends RuntimeException
             headers: ['Retry-After' => (string) $retryAfter],
         );
     }
+
+    /**
+     * @param  list<array{index: int, reason: string, field: string, message: string}>  $failures
+     */
+    public static function destinationNotAllowed(array $failures, string $prefix = 'targets'): self
+    {
+        $fields = [];
+        $details = [];
+
+        foreach ($failures as $failure) {
+            $fields["{$prefix}.{$failure['index']}.{$failure['field']}"][] = $failure['message'];
+            $details[] = ['index' => $failure['index'], 'reason' => $failure['reason']];
+        }
+
+        return new self(422, 'destination_not_allowed', ErrorCatalog::message('destination_not_allowed'), ['targets' => $details], $fields);
+    }
+
+    public static function limitExceeded(string $limit, int $max): self
+    {
+        return new self(422, 'limit_exceeded', ErrorCatalog::message('limit_exceeded'), ['limit' => $limit, 'max' => $max]);
+    }
+
+    /**
+     * @param  list<array<string, mixed>>  $conflicts
+     */
+    public static function routeConflict(array $conflicts): self
+    {
+        return new self(409, 'route_conflict', ErrorCatalog::message('route_conflict'), ['conflicts' => $conflicts]);
+    }
+
+    /**
+     * @param  list<string>  $routeIds
+     */
+    public static function resourceInUse(array $routeIds): self
+    {
+        return new self(409, 'resource_in_use', ErrorCatalog::message('resource_in_use'), ['route_ids' => $routeIds]);
+    }
+
+    public static function noChanges(?string $configurationVersionId): self
+    {
+        return new self(409, 'no_changes', ErrorCatalog::message('no_changes'), ['configuration_version_id' => $configurationVersionId]);
+    }
+
+    /**
+     * @param  list<array<string, mixed>>  $problems
+     */
+    public static function configurationInvalid(array $problems): self
+    {
+        return new self(422, 'configuration_invalid', ErrorCatalog::message('configuration_invalid'), ['problems' => $problems]);
+    }
+
+    public static function idempotencyKeyRequired(): self
+    {
+        return new self(400, 'idempotency_key_required', ErrorCatalog::message('idempotency_key_required'));
+    }
+
+    public static function idempotencyKeyInFlight(): self
+    {
+        return new self(409, 'idempotency_key_in_flight', ErrorCatalog::message('idempotency_key_in_flight'));
+    }
+
+    public static function idempotencyKeyReused(): self
+    {
+        return new self(422, 'idempotency_key_reused', ErrorCatalog::message('idempotency_key_reused'));
+    }
+
+    public static function fieldInvalid(string $field, string $message): self
+    {
+        return new self(422, 'validation_failed', ErrorCatalog::message('validation_failed'), fields: [$field => [$message]]);
+    }
 }

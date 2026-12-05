@@ -1500,7 +1500,10 @@ components:
         type: string
         format: uri-reference
     Retry-After:
-      description: Seconds until the request may be retried.
+      description: >-
+        Seconds until the request may be retried. Conditional: on getDeployment it is sent
+        only while the deployment is non-terminal (queued, writing, observing).
+      required: false
       schema:
         type: integer
         minimum: 1

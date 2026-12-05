@@ -210,6 +210,23 @@ return [
             'timeout' => 60,
             'nice' => 0,
         ],
+
+        // The gateway reconciler (ADR-0015): exactly one process, no automatic retries
+        // (a failed attempt is recovered by `gateway:recover` / the next ReconcileGateway),
+        // timeout above the job's 120 s and below queue retry_after (180 s).
+        'supervisor-gateway' => [
+            'connection' => 'redis',
+            'queue' => [env('APISHIELD_GATEWAY_QUEUE', 'gateway')],
+            'balance' => false,
+            'minProcesses' => 1,
+            'maxProcesses' => 1,
+            'maxTime' => 0,
+            'maxJobs' => 0,
+            'memory' => 128,
+            'tries' => 1,
+            'timeout' => 130,
+            'nice' => 0,
+        ],
     ],
 
     'environments' => [

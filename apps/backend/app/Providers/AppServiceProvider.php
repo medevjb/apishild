@@ -4,10 +4,14 @@ declare(strict_types=1);
 
 namespace App\Providers;
 
+use App\Models\ConfigurationDeployment;
+use App\Models\ConfigurationVersion;
 use App\Models\Environment;
+use App\Models\GatewayRoute;
 use App\Models\Membership;
 use App\Models\Organization;
 use App\Models\Project;
+use App\Models\Service;
 use App\Models\User;
 use Illuminate\Auth\AuthenticationException;
 use Illuminate\Cache\RateLimiting\Limit;
@@ -52,6 +56,10 @@ class AppServiceProvider extends ServiceProvider
         Route::bind('membership', static fn (string $id): Membership => Membership::query()->visibleTo($user())->findOrFail($id));
         Route::bind('project', static fn (string $id): Project => Project::query()->visibleTo($user())->findOrFail($id));
         Route::bind('environment', static fn (string $id): Environment => Environment::query()->visibleTo($user())->findOrFail($id));
+        Route::bind('service', static fn (string $id): Service => Service::query()->visibleTo($user())->findOrFail($id));
+        Route::bind('route', static fn (string $id): GatewayRoute => GatewayRoute::query()->visibleTo($user())->findOrFail($id));
+        Route::bind('configuration', static fn (string $id): ConfigurationVersion => ConfigurationVersion::query()->visibleTo($user())->findOrFail($id));
+        Route::bind('deployment', static fn (string $id): ConfigurationDeployment => ConfigurationDeployment::query()->visibleTo($user())->findOrFail($id));
     }
 
     private function configureRateLimiting(): void
@@ -66,6 +74,15 @@ class AppServiceProvider extends ServiceProvider
 
         // Coarse per-IP cap on login attempts across all emails (credential stuffing).
         // The per-(email, IP) failure limit lives in App\Domain\Auth\LoginUser.
+        // Validate/publish/rollback do DNS lookups and rendering: a tighter per-user budget.
+        RateLimiter::for('configurations', static function (Request $request): Limit {
+            /** @var int $perMinute */
+            $perMinute = config('apishield.gateway.configuration_rate_limit_per_minute', 30);
+            $user = $request->user();
+
+            return Limit::perMinute($perMinute)->by('configurations:'.($user instanceof User ? $user->id : $request->ip()));
+        });
+
         RateLimiter::for('login', static function (Request $request): Limit {
             /** @var int $perMinute */
             $perMinute = config('apishield.auth.login_per_ip_per_minute', 30);

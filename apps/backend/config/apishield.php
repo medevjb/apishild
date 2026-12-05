@@ -31,4 +31,33 @@ return [
     */
     'demo_user_password' => env('DEMO_USER_PASSWORD'),
 
+    /*
+    | Phase 2 gateway (docs/GATEWAY_CONTRACT.md). The upstream destination policy is
+    | platform configuration only; no API can change it (SSRF-05).
+    */
+    'gateway' => [
+        'config_dir' => (string) env('APISHIELD_ENVOY_CONFIG_DIR', '/var/lib/apishield/envoy-config'),
+        'admin_socket' => (string) env('APISHIELD_ENVOY_ADMIN_SOCKET', '/var/run/apishield/envoy-admin.sock'),
+        // Per-call timeout for admin requests over the unix socket (contract §7: 2 s).
+        'admin_timeout_seconds' => (int) env('APISHIELD_ENVOY_ADMIN_TIMEOUT_SECONDS', 2),
+        'observe_timeout_seconds' => (int) env('APISHIELD_RECONCILE_OBSERVE_TIMEOUT_SECONDS', 15),
+        'stale_seconds' => (int) env('APISHIELD_GATEWAY_STALE_SECONDS', 30),
+        // Node recorded when the admin socket cannot be reached (bootstrap node.id / cluster).
+        'node_id' => (string) env('APISHIELD_GATEWAY_NODE_ID', 'apishield-gateway-1'),
+        'node_cluster' => (string) env('APISHIELD_GATEWAY_NODE_CLUSTER', 'apishield-gateway'),
+        // Cache store for the global `gateway:reconcile` lock (null = default store; Redis in Compose).
+        'lock_store' => env('APISHIELD_GATEWAY_LOCK_STORE'),
+        // Queue for the reconciler (a single Horizon process, see config/horizon.php).
+        'queue' => (string) env('APISHIELD_GATEWAY_QUEUE', 'gateway'),
+        'upstream_allowed_hosts' => array_values(array_filter(array_map(
+            'trim',
+            explode(',', (string) env('APISHIELD_UPSTREAM_ALLOWED_HOSTS', '')),
+        ), static fn (string $host): bool => $host !== '')),
+        'upstream_allow_public' => (bool) env('APISHIELD_UPSTREAM_ALLOW_PUBLIC', false),
+        // Synchronous DNS lookups at write/validate/publish/render time (contract §9 check 7).
+        // Per-user budget for validate/publish/rollback (each does DNS lookups and rendering).
+        'configuration_rate_limit_per_minute' => (int) env('APISHIELD_CONFIGURATION_RATE_LIMIT_PER_MINUTE', 30),
+        'dns_timeout_seconds' => (int) env('APISHIELD_UPSTREAM_DNS_TIMEOUT_SECONDS', 2),
+    ],
+
 ];

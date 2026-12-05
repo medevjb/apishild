@@ -1425,7 +1425,7 @@ export interface components {
     headers: {
         /** @description URL of the created resource. */
         Location: string;
-        /** @description Seconds until the request may be retried. */
+        /** @description Seconds until the request may be retried. Conditional: on getDeployment it is sent only while the deployment is non-terminal (queued, writing, observing). */
         "Retry-After": number;
         /** @description Request correlation ID (echoed if valid, otherwise generated UUIDv7). */
         "X-Request-Id": string;

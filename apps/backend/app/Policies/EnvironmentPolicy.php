@@ -23,4 +23,12 @@ final class EnvironmentPolicy
     {
         return $this->update($user, $environment);
     }
+
+    /**
+     * Create services/routes, publish and roll back (owner, admin, editor).
+     */
+    public function editGateway(User $user, Environment $environment): bool
+    {
+        return $user->roleIn($environment->organization_id)?->canEditGateway() ?? false;
+    }
 }

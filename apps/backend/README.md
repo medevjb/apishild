@@ -1,7 +1,9 @@
 # APIShield backend (Laravel control plane)
 
 Laravel 13 / PHP 8.4 management API for APIShield. Contract: [`docs/openapi.yaml`](../../docs/openapi.yaml)
-and [`docs/API.md`](../../docs/API.md). Phase 1 scope: identity, tenancy, projects, environments, audit.
+and [`docs/API.md`](../../docs/API.md). Phase 1: identity, tenancy, projects, environments, audit.
+Phase 2: gateway configuration (services, routes, versions, deployments) reconciled into a real
+Envoy through files ([`docs/GATEWAY_CONTRACT.md`](../../docs/GATEWAY_CONTRACT.md), ADR-0015).
 
 ## Requirements
 
@@ -16,7 +18,8 @@ cp .env.example .env && php artisan key:generate
 php artisan migrate --database=pgsql_migrator   # DDL as the schema owner role
 php artisan db:seed                              # demo tenants (refuses APP_ENV=production)
 php artisan serve --port=8001
-php artisan horizon                              # queue worker
+php artisan horizon                              # queue workers (incl. the single gateway reconciler)
+php artisan schedule:work                        # heartbeat every 15 s, recovery, key purge
 ```
 
 Probes: `GET /up` (liveness, no dependencies) and `GET /ready` (PostgreSQL `select 1`, Redis
@@ -32,6 +35,12 @@ value of `DEMO_USER_PASSWORD` (`password` by default in local/testing only).
 |---|---|---|---|---|
 | Acme | `acme` | `owner@acme.test`, `admin@acme.test`, `editor@acme.test`, `viewer@acme.test` | Storefront API (`storefront`) | `dev`, `staging` |
 | Globex | `globex` | `owner@globex.test`, `admin@globex.test`, `editor@globex.test`, `viewer@globex.test` | Payments API (`payments`) | `dev`, `staging` |
+
+Each tenant's `dev` environment also gets a **draft** gateway config (never auto-published):
+`REST API` → `upstream-rest-a:8080` (weight 75) + `upstream-rest-b:8080` (weight 25),
+`GraphQL API` → `upstream-graphql:8080`, `Webhook receiver` → `upstream-webhook:8080`; routes
+`/v1` prefix (any method) → REST, `/graphql` exact `POST` → GraphQL, `/webhooks` prefix `POST` →
+webhooks. Publish it from the dashboard or the API to make `dev.<project>.<org>.localhost` serve.
 
 The two tenants share nothing; each user belongs to exactly one organization. Seeded rows are not
 written to `audit_logs` (there is no API actor); every API mutation is.
@@ -74,6 +83,71 @@ Failed logins return 422 `invalid_credentials`; after 5 failures per (email, cli
   otherwise a UUIDv7 is generated; it is echoed, logged (Laravel Context) and audited.
 - **Horizon:** `/horizon` requires an authenticated owner of at least one organization in every
   environment, including local.
+
+## Gateway (Phase 2)
+
+Flow: edit the draft (`/environments/{id}/services`, `/routes`) → `POST …/configurations/validate`
+(no side effects) → `POST …/configurations/publish` with an `Idempotency-Key` header → **202** with a
+`queued` deployment → poll `GET /deployments/{id}` (`Retry-After: 1` while active) until `applied`
+or `failed`. Rollback copies an old version's spec into a new version and deploys it the same way.
+
+- **Domain** (`app/Domain/Gateway`): `Spec` (snapshot + validation, limits 50/16/200/256 KiB),
+  `Destinations` (SSRF rules, contract §9: allowlist, internal names, denied ports/ranges incl.
+  IPv6 forms, live DNS with a 2 s budget, no cache), `Rendering` (pure canonical renderer, golden
+  tests), `Composition`, `Publishing` (one transaction under the environment publish lock:
+  validate → render → version → queued deployment → audit; idempotency keys), `Reconciler`,
+  `Health`. Every write is audited; route collisions are serialised by a per-environment advisory
+  lock.
+- **Reconciler** (`ReconcileGateway` job on the `gateway` queue, one Horizon process, global
+  `gateway:reconcile` lock with fencing): supersede older queued deployments → render-time
+  checks (digest, limits, fresh DNS) → compose all environments' applied fragments → atomic
+  temp+fsync+rename of `cds.json`/`rds.json` in CDS/RDS order → observe Envoy's subscription
+  stats over the admin unix socket (15 s deadline) → `applied`, or `failed` with LKG restore.
+- **Commands:** `php artisan gateway:sync-files` (boot-time, idempotent: deletes temp files,
+  recovers an interrupted deployment, writes the last-known-good composition or the empty §6.1
+  documents; works with Envoy down) and `php artisan gateway:recover` (scheduled every minute).
+- **Heartbeat:** `RecordGatewayHeartbeat` is scheduled with `everyFifteenSeconds()` on the default
+  queue (the horizon container mounts the socket; the scheduler does not). Sub-minute scheduling was
+  chosen over a self-rescheduling job: one lost job would silently stop heartbeats, which is exactly
+  what `stale` must detect.
+- **Only the horizon container** needs `APISHIELD_ENVOY_CONFIG_DIR` and `APISHIELD_ENVOY_ADMIN_SOCKET`
+  mounted; backend, scheduler and horizon all need the same `APISHIELD_UPSTREAM_*` values.
+
+### Tests without Envoy, and the live gateway tests
+
+Feature tests replace only Envoy's admin API and DNS with in-process doubles
+(`tests/Support/Gateway/FakeEnvoyAdmin`, which watches the files in a private temp directory like
+Envoy's file subscription, and `FakeDnsResolver`); renderer, composer, lock, writer and state
+machine are the production classes.
+
+The contract §10 hook `tests/Support/Gateway/BrokenFragmentRenderer` (autoload-dev only; modes
+`rds_invalid_regex`, `cds_invalid_cluster`) is used by `tests/Gateway` (Pest group `gateway`), which
+runs against a real Envoy in the CI Compose project's `horizon` container and is skipped unless
+`APISHIELD_GATEWAY_LIVE=1`:
+
+```sh
+# dedicated database, owned by the migrator role
+docker compose -p apishield-ci exec -T postgres psql -U postgres -c 'CREATE DATABASE apishield_gateway_test OWNER apishield_migrator'
+# nothing else may write the gateway files while the test owns them
+docker compose -p apishield-ci stop scheduler horizon
+# same image, volumes and socket as horizon (`run` instead of `exec`, so the real worker is stopped)
+docker compose -p apishield-ci run --rm --no-deps \
+  -e APP_ENV=testing -e DB_DATABASE=apishield_gateway_test \
+  -e DB_USERNAME=apishield_migrator -e DB_PASSWORD="$DB_MIGRATION_PASSWORD" -e DB_APP_ROLE= \
+  -e APISHIELD_GATEWAY_LIVE=1 -e APISHIELD_GATEWAY_PROBE_URL=http://envoy:8080 \
+  horizon php artisan test --group=gateway
+# OUT-ENVOY-02: Envoy restarts from the LKG files left by the test and the route still serves
+docker compose -p apishield-ci restart envoy
+docker compose -p apishield-ci exec -T envoy /apishield-probe http --url http://127.0.0.1:8080/v1/items \
+  --header 'Host: dev.storefront.acme.localhost' --expect-status 200
+# back to the stack's own state (horizon's boot runs gateway:sync-files)
+docker compose -p apishield-ci start horizon scheduler
+```
+
+`APISHIELD_GATEWAY_PROBE_URL` must be reachable from that container: in the CI project only,
+give `horizon` the `edge` network (or point the URL at a host-published Envoy port). The test
+database is rolled back after each test, but the files on the volume keep the last applied
+composition until horizon restarts and re-syncs from its own database.
 
 ## Quality gates
 
