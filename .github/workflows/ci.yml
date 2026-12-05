@@ -251,6 +251,24 @@ jobs:
           docker compose ps --format '{{.Service}} {{.Ports}}' | tee /tmp/ports.txt
           ! grep -E '0\.0\.0\.0:|:::' /tmp/ports.txt
           ! grep -E '^(postgres|redis) .*->' /tmp/ports.txt
+          # Gateway: an unknown Host never reaches an upstream (generic JSON 404).
+          test "$(curl -sS -o /dev/null -w '%{http_code}' -H 'Host: localhost' http://127.0.0.1:8080/)" = 404
+
+      - name: Gateway isolation (networks, volumes, admin socket)
+        run: |
+          # Envoy joins only edge + upstreams, never db/cache/frontend.
+          nets=$(docker inspect -f '{{range $k,$v := .NetworkSettings.Networks}}{{$k}} {{end}}' "$(docker compose ps -q envoy)")
+          echo "envoy networks: $nets"
+          for n in $nets; do [[ "$n" =~ _(edge|upstreams)$ ]] || { echo "::error::envoy on $n"; exit 1; }; done
+          # Upstreams are reachable only through Envoy (internal network, nothing published).
+          ! docker compose ps --format '{{.Service}} {{.Ports}}' | grep -E '^upstream-.*->'
+          # Only horizon, gateway-init and envoy mount the gateway volumes.
+          for id in $(docker compose ps -a -q); do
+            docker inspect -f '{{index .Config.Labels "com.docker.compose.service"}} {{range .Mounts}}{{.Name}} {{end}}' "$id"
+          done | grep -E '_envoy-(config|admin)' | tee /tmp/mounts.txt
+          ! grep -vE '^(horizon|gateway-init|envoy) ' /tmp/mounts.txt
+          # horizon (uid 1000) reaches Envoy's admin socket.
+          docker compose exec -T horizon php -r '$c=curl_init("http://envoy/server_info");curl_setopt_array($c,[CURLOPT_UNIX_SOCKET_PATH=>"/var/run/apishield/envoy-admin.sock",CURLOPT_RETURNTRANSFER=>true,CURLOPT_TIMEOUT=>2]);$b=curl_exec($c);exit(($b!==false && str_contains($b,"apishield-gateway-1"))?0:1);'
 
       - name: Database role separation holds
         run: |
@@ -279,6 +297,26 @@ jobs:
           npm ci --no-audit --no-fund
           npx playwright install --with-deps chromium
           npx playwright test
+
+      - name: Live gateway tests (invalid config never replaces the working one)
+        run: |
+          set -a; source .env; set +a
+          ci() { docker compose -f compose.yaml -f compose.ci.yaml "$@"; }
+          docker compose exec -T postgres psql -U "${POSTGRES_USER:-postgres}" -v ON_ERROR_STOP=1 \
+            -c 'CREATE DATABASE apishield_gateway_test OWNER apishield_migrator'
+          # Single writer: nothing else may touch the gateway files while the tests own them.
+          docker compose stop scheduler horizon
+          ci run --rm --no-deps --build gateway-tests
+          # OUT-ENVOY-02: Envoy restarts from the files on disk and the route still serves.
+          docker compose restart envoy
+          for i in $(seq 1 30); do
+            code=$(curl -sS -o /dev/null -w '%{http_code}' -H 'Host: dev.storefront.acme.localhost' http://127.0.0.1:8080/v1/items || true)
+            [ "$code" = 200 ] && break; sleep 1
+          done
+          test "$code" = 200
+          # Back to the stack's own state (horizon re-syncs files from its database on boot).
+          docker compose start horizon scheduler
+          ./scripts/wait-healthy.sh 120
 
       - name: Service logs on failure
         if: failure()

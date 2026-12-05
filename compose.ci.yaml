@@ -1,0 +1,37 @@
+# CI-only override: `docker compose -f compose.yaml -f compose.ci.yaml ...`.
+# Adds a one-shot `gateway-tests` service that runs the backend's live gateway
+# test group (Pest group "gateway", CFG-17/CFG-06/HLTH-03) against the real
+# Envoy. Same volumes and admin socket as horizon, plus the `edge` network to
+# reach Envoy's listener. Built from the backend image's `ci` target (dev
+# dependencies + tests), which no default service ever uses.
+#
+# Not for local use against your own data: it writes the shared Envoy files.
+# The CI job stops horizon and scheduler while it runs (single writer).
+
+services:
+  gateway-tests:
+    extends:
+      file: compose.yaml
+      service: horizon
+    image: apishield/backend:ci
+    build:
+      context: ./apps/backend
+      dockerfile: ../../infrastructure/docker/backend/Dockerfile
+      target: ci
+    profiles: [gateway-tests]
+    restart: "no"
+    networks: [db, cache, edge]
+    environment:
+      APP_ENV: testing
+      DB_DATABASE: apishield_gateway_test
+      DB_USERNAME: apishield_migrator
+      DB_PASSWORD: ${DB_MIGRATION_PASSWORD:?run make setup}
+      DB_APP_ROLE: ""
+      # Keep test jobs and cache keys out of the stack's Redis databases.
+      REDIS_DB: "15"
+      REDIS_CACHE_DB: "15"
+      APISHIELD_GATEWAY_LIVE: "1"
+      APISHIELD_GATEWAY_PROBE_URL: http://envoy:8080
+    command: ["php", "artisan", "test", "--group=gateway"]
+    healthcheck:
+      disable: true

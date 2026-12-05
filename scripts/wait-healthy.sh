@@ -1,20 +1,22 @@
 #!/usr/bin/env bash
-# Waits until the migrate one-shot exited 0 and every long-running service with a
+# Waits until the migrate and gateway-init one-shots exited 0 and every long-running service with a
 # healthcheck reports healthy. Used by CI (docker compose `--wait` treats exited
 # one-shot containers inconsistently across Compose versions).
 set -euo pipefail
 timeout="${1:-300}"
-services=(postgres redis backend horizon dashboard)
+services=(postgres redis backend horizon dashboard envoy upstream-rest-a upstream-rest-b upstream-graphql upstream-webhook)
 deadline=$((SECONDS + timeout))
 
 while (( SECONDS < deadline )); do
-  migrate_id=$(docker compose ps -a -q migrate)
-  if [[ -n "$migrate_id" ]]; then
-    state=$(docker inspect -f '{{.State.Status}} {{.State.ExitCode}}' "$migrate_id")
-    if [[ "$state" == exited* && "$state" != "exited 0" ]]; then
-      echo "migrate failed: $state"; docker compose logs migrate; exit 1
+  for oneshot in migrate gateway-init; do
+    oneshot_id=$(docker compose ps -a -q "$oneshot")
+    if [[ -n "$oneshot_id" ]]; then
+      state=$(docker inspect -f '{{.State.Status}} {{.State.ExitCode}}' "$oneshot_id")
+      if [[ "$state" == exited* && "$state" != "exited 0" ]]; then
+        echo "$oneshot failed: $state"; docker compose logs "$oneshot"; exit 1
+      fi
     fi
-  fi
+  done
   pending=()
   for s in "${services[@]}"; do
     id=$(docker compose ps -q "$s")

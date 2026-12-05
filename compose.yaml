@@ -1,6 +1,7 @@
-# APIShield local stack — Phase 1 services.
-# Plan and rationale: docs/LOCAL_STARTUP.md. Gateway, policy service and sample
-# upstreams join in Phase 2/3. Run `make setup` first (creates .env and secrets).
+# APIShield local stack — Phase 1 + Phase 2 services (management plane, Envoy
+# gateway, sample upstreams). Plan and rationale: docs/LOCAL_STARTUP.md and
+# gateway/COMPOSE_INTEGRATION.md. The policy service joins in Phase 3.
+# Run `make setup` first (creates .env and secrets).
 #
 # Rules: host ports bind to loopback only; Postgres and Redis are never
 # published; no Docker socket mounts; `make down` never removes volumes.
@@ -13,6 +14,32 @@ x-healthcheck-defaults: &healthcheck-defaults
   retries: 5
   start_period: 30s
   start_interval: 2s
+
+x-gateway-hardening: &gateway-hardening
+  init: false                     # Go binaries / Envoy handle SIGTERM; Envoy is exec'd by the launcher
+  restart: unless-stopped
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  read_only: true
+
+x-upstream-service: &upstream-service
+  <<: *gateway-hardening
+  image: apishield/upstream:local
+  pull_policy: build
+  build:
+    context: ./examples/upstream
+    additional_contexts:
+      probe: ./infrastructure/docker/probe
+  networks: [upstreams]
+  stop_grace_period: 15s          # server drains for up to 10 s
+  healthcheck:
+    <<: *healthcheck-defaults
+    test: ["CMD", "/apishield-probe", "http", "--url", "http://127.0.0.1:8080/healthz", "--expect-status", "200"]
+
+x-envoy-config-rw: &envoy-config-rw
+  type: volume
+  source: envoy-config
+  target: /var/lib/apishield/envoy-config
 
 x-backend-env: &backend-env
   APP_NAME: APIShield
@@ -47,6 +74,11 @@ x-backend-env: &backend-env
   TRUSTED_PROXIES: 172.30.1.0/24
   APISHIELD_API_KEY_PEPPER: ${APISHIELD_API_KEY_PEPPER:?run make setup}
   DEMO_USER_PASSWORD: ${DEMO_USER_PASSWORD:-password}
+  # Exact-hostname upstream allowlist (GATEWAY_CONTRACT §9). Allowlisted names skip
+  # DNS checks, so the backend containers never join the upstreams network.
+  APISHIELD_UPSTREAM_ALLOWED_HOSTS: ${APISHIELD_UPSTREAM_ALLOWED_HOSTS:-upstream-rest-a,upstream-rest-b,upstream-graphql,upstream-webhook}
+  APISHIELD_GATEWAY_NODE_ID: ${ENVOY_NODE_ID:-apishield-gateway-1}
+  APISHIELD_GATEWAY_NODE_CLUSTER: ${ENVOY_CLUSTER:-apishield-gateway}
 
 x-backend-service: &backend-service
   image: apishield/backend:local
@@ -132,8 +164,19 @@ services:
 
   horizon:
     <<: *backend-service
-    command: ["php", "artisan", "horizon"]
+    # The only long-running writer of the Envoy files and the only client of the
+    # admin socket. Re-syncs files from the DB on every start (contract §8.3).
+    command: ["sh", "-c", "php artisan gateway:sync-files && exec php artisan horizon"]
     stop_grace_period: 60s
+    # networks stay [db, cache]: the admin API is a unix socket, never a network.
+    # No depends_on envoy: horizon must tolerate Envoy being down.
+    volumes:
+      - *envoy-config-rw
+      - type: volume
+        source: envoy-admin
+        target: /var/run/apishield
+        volume:
+          nocopy: true            # never seed envoy-admin from the backend image
     healthcheck:
       <<: *healthcheck-defaults
       test: ["CMD", "php", "artisan", "horizon:status"]
@@ -141,6 +184,63 @@ services:
   scheduler:
     <<: *backend-service
     command: ["php", "artisan", "schedule:work"]
+
+  gateway-init:
+    <<: *backend-service
+    restart: "no"
+    # Writes last-known-good (or the empty §6.1) files before Envoy starts.
+    command: ["php", "artisan", "gateway:sync-files"]
+    volumes:
+      - *envoy-config-rw
+
+  envoy:
+    <<: *gateway-hardening
+    image: apishield/envoy:local
+    pull_policy: build
+    build:
+      context: ./infrastructure/docker/envoy
+      additional_contexts:
+        gateway: ./gateway/envoy
+        probe: ./infrastructure/docker/probe
+    environment:
+      ENVOY_NODE_ID: ${ENVOY_NODE_ID:-apishield-gateway-1}
+      ENVOY_CLUSTER: ${ENVOY_CLUSTER:-apishield-gateway}
+      ENVOY_LOG_LEVEL: ${ENVOY_LOG_LEVEL:-info}
+    tmpfs: [/tmp]
+    ports:
+      - "${APISHIELD_BIND_ADDRESS:-127.0.0.1}:${GATEWAY_PORT:-8080}:8080"
+    networks: [edge, upstreams]   # never db, cache, frontend
+    volumes:
+      - type: volume
+        source: envoy-config
+        target: /var/lib/apishield/envoy-config
+        read_only: true
+        volume:
+          nocopy: true
+      - type: volume
+        source: envoy-admin
+        target: /var/run/apishield
+    stop_grace_period: 15s
+    depends_on:
+      gateway-init:
+        condition: service_completed_successfully
+    healthcheck:
+      <<: *healthcheck-defaults
+      # /ready is 200 once the initial CDS/RDS are loaded (server state LIVE).
+      test: ["CMD", "/usr/local/bin/apishield-probe", "http", "--unix-socket", "/var/run/apishield/envoy-admin.sock", "--url", "http://envoy/ready", "--expect-status", "200"]
+
+  upstream-rest-a:
+    <<: *upstream-service
+    environment: { UPSTREAM_MODE: rest, UPSTREAM_INSTANCE: rest-a }
+  upstream-rest-b:
+    <<: *upstream-service
+    environment: { UPSTREAM_MODE: rest, UPSTREAM_INSTANCE: rest-b }
+  upstream-graphql:
+    <<: *upstream-service
+    environment: { UPSTREAM_MODE: graphql, UPSTREAM_INSTANCE: graphql }
+  upstream-webhook:
+    <<: *upstream-service
+    environment: { UPSTREAM_MODE: webhook, UPSTREAM_INSTANCE: webhook }
 
   dashboard:
     image: apishield/dashboard:local
@@ -177,10 +277,15 @@ networks:
     internal: true
   cache:
     internal: true
+  edge: {}                        # non-internal: needed to publish 127.0.0.1:8080
+  upstreams:
+    internal: true                # upstreams reach only Envoy; no egress
 
 volumes:
   pgdata: {}
   redisdata: {}
+  envoy-config: {}                # rw: horizon, gateway-init. ro: envoy. Nobody else.
+  envoy-admin: {}                 # rw: envoy, horizon. Nobody else.
 
 secrets:
   redis_acl:
