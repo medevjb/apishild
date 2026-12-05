@@ -32,6 +32,7 @@ services:
       REDIS_CACHE_DB: "15"
       APISHIELD_GATEWAY_LIVE: "1"
       APISHIELD_GATEWAY_PROBE_URL: http://envoy:8080
-    command: ["php", "artisan", "test", "--group=gateway"]
+    # Warnings fail the run: a "!" is not a pass.
+    command: ["php", "artisan", "test", "--group=gateway", "--display-warnings", "--display-deprecations", "--display-notices", "--fail-on-warning"]
     healthcheck:
       disable: true
