@@ -47,6 +47,73 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/configurations/{configuration}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                configuration: components["parameters"]["ConfigurationId"];
+            };
+            cookie?: never;
+        };
+        /** Get a configuration version with its snapshot */
+        get: operations["getConfigurationVersion"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/configurations/{configuration}/diff": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                configuration: components["parameters"]["ConfigurationId"];
+            };
+            cookie?: never;
+        };
+        /**
+         * Structured diff between two versions of one environment
+         * @description Changes **from** `against` **to** `{configuration}`. `against` defaults to the version
+         *     with `number - 1` (or the empty configuration for number 1). `against` must belong to
+         *     the same environment; otherwise 422 `validation_failed` on `against` (identical message
+         *     for unknown and other-tenant IDs).
+         */
+        get: operations["diffConfigurationVersions"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/deployments/{deployment}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                deployment: components["parameters"]["DeploymentId"];
+            };
+            cookie?: never;
+        };
+        /**
+         * Get a deployment (poll target after publish/rollback)
+         * @description Any member. While the state is `queued`, `writing` or `observing` the response carries
+         *     `Retry-After: 1`. States and reasons: docs/GATEWAY_CONTRACT.md §7–§8.
+         */
+        get: operations["getDeployment"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/environments/{environment}": {
         parameters: {
             query?: never;
@@ -62,9 +129,9 @@ export interface paths {
         post?: never;
         /**
          * Delete an environment
-         * @description Owner or admin. Soft delete. (From Phase 2, deleting an environment with applied
-         *     gateway configuration will return 409 until it is unpublished.) Audited as
-         *     `environment.deleted`.
+         * @description Owner or admin. Soft delete. Phase 2: 409 `environment_published` while a deployment
+         *     is in flight or the current applied configuration is non-empty (to unpublish, delete
+         *     routes and services, publish, wait for `applied`). Audited as `environment.deleted`.
          */
         delete: operations["deleteEnvironment"];
         options?: never;
@@ -74,6 +141,231 @@ export interface paths {
          * @description Owner or admin. Slug is immutable. Requires current `version`. Audited as `environment.updated`.
          */
         patch: operations["updateEnvironment"];
+        trace?: never;
+    };
+    "/api/v1/environments/{environment}/configurations": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                environment: components["parameters"]["EnvironmentId"];
+            };
+            cookie?: never;
+        };
+        /**
+         * Configuration version history of an environment
+         * @description Any member. Default sort `-number`. Snapshots are not included (use `GET /configurations/{id}`).
+         */
+        get: operations["listConfigurationVersions"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/environments/{environment}/configurations/publish": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                environment: components["parameters"]["EnvironmentId"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Publish the current draft
+         * @description Owner, admin or editor. Requires `Idempotency-Key`. In one transaction under the
+         *     environment publish lock: validate, render, create an immutable configuration version
+         *     (`source: publish`), create a `queued` deployment, write audit
+         *     `configuration.published`; then enqueue the reconciler. Returns **202** with the
+         *     deployment; poll `GET /deployments/{id}`.
+         *
+         *     Errors: draft invalid → 422 `configuration_invalid` with `details.problems`
+         *     (same items as validate). Candidate digest equal to the effective version → 409
+         *     `no_changes` (`details.configuration_version_id`). Idempotency: missing/invalid key →
+         *     400 `idempotency_key_required`; same key + different body → 422
+         *     `idempotency_key_reused`; same key in flight → 409 `idempotency_key_in_flight`;
+         *     same key + same body → original status and body replayed.
+         *     Another deployment in flight for this environment is **not** an error: the new one
+         *     queues and older still-queued ones become `superseded`.
+         */
+        post: operations["publishConfiguration"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/environments/{environment}/configurations/rollback": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                environment: components["parameters"]["EnvironmentId"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Roll back to a prior configuration version
+         * @description Owner, admin or editor. Requires `Idempotency-Key`. `configuration_version_id` must be
+         *     a version of **this** environment; any other ID (other environment, other tenant,
+         *     unknown) → 422 `validation_failed` on `configuration_version_id` with one identical
+         *     message. The version's `spec` is copied into a **new** version (`source: rollback`,
+         *     `rolled_back_from_version_id` set), re-validated with the current rules (destinations,
+         *     limits, hostname) and re-rendered, then deployed exactly like publish. History is never
+         *     mutated. Rollback does **not** change the draft (services/routes tables); after a
+         *     rollback, validate shows the draft's difference from the rolled-back config.
+         *     Audited as `configuration.rolled_back`. Error codes as for publish
+         *     (`configuration_invalid`, `no_changes`, idempotency codes).
+         */
+        post: operations["rollbackConfiguration"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/environments/{environment}/configurations/validate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                environment: components["parameters"]["EnvironmentId"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Validate the current draft (no side effects)
+         * @description Any member. Runs the full domain validation of the environment's current services and
+         *     routes (schema, references, collisions, limits, destination rules with live DNS
+         *     resolution), renders the fragment and diffs it against the environment's
+         *     **effective** version (in-flight deployment if any, else current applied;
+         *     docs/DOMAIN_MODEL.md §5.6). Writes nothing, creates no audit row. An invalid draft
+         *     is a successful validation call: **200 with `valid: false`** and `problems`.
+         *     Request body is ignored (send `{}`).
+         */
+        post: operations["validateConfiguration"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/environments/{environment}/deployments": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                environment: components["parameters"]["EnvironmentId"];
+            };
+            cookie?: never;
+        };
+        /**
+         * Deployments of an environment
+         * @description Any member. Default sort `-queued_at`.
+         */
+        get: operations["listDeployments"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/environments/{environment}/gateway-nodes": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                environment: components["parameters"]["EnvironmentId"];
+            };
+            cookie?: never;
+        };
+        /**
+         * Gateway nodes as seen by this environment (desired vs applied)
+         * @description Any member. One entry per Envoy node (one in Phase 2), projected through this
+         *     environment. `status` is never `healthy` while `stale` is true. Rules:
+         *     docs/GATEWAY_CONTRACT.md §11. Sorted by `node_id`.
+         */
+        get: operations["listGatewayNodes"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/environments/{environment}/routes": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                environment: components["parameters"]["EnvironmentId"];
+            };
+            cookie?: never;
+        };
+        /**
+         * List routes in an environment
+         * @description Any member may list. Default sort `-priority` (then `id`). The exact gateway evaluation
+         *     order (priority desc, exact before prefix, longer path first, id) is defined in
+         *     docs/GATEWAY_CONTRACT.md §5.2.
+         */
+        get: operations["listRoutes"];
+        put?: never;
+        /**
+         * Create a route
+         * @description Owner, admin or editor. `service_id` must be a non-deleted service in the **same
+         *     environment** (otherwise 422 on `service_id`, identical for other tenants' IDs).
+         *     Collisions (same priority, path_match and path, overlapping methods) → 409
+         *     `route_conflict` with `details.conflicts`. More than 200 routes → 422
+         *     `limit_exceeded`. Audited as `route.created`.
+         */
+        post: operations["createRoute"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/environments/{environment}/services": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                environment: components["parameters"]["EnvironmentId"];
+            };
+            cookie?: never;
+        };
+        /**
+         * List services in an environment
+         * @description Any member may list. Default sort `name`. `q` searches name.
+         */
+        get: operations["listServices"];
+        put?: never;
+        /**
+         * Create a service with its upstream targets
+         * @description Owner, admin or editor. Name unique (case-insensitive) within the environment.
+         *     Every target passes the destination rules (docs/GATEWAY_CONTRACT.md §9): a failing
+         *     target returns 422 `destination_not_allowed` with `fields["targets.N.host"]` and
+         *     `details.targets[] = {index, reason}`. More than 50 services → 422 `limit_exceeded`.
+         *     Creating a service does not change the gateway until the environment is published.
+         *     Audited as `service.created`.
+         */
+        post: operations["createService"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
         trace?: never;
     };
     "/api/v1/me": {
@@ -264,6 +556,68 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/routes/{route}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                route: components["parameters"]["RouteId"];
+            };
+            cookie?: never;
+        };
+        /** Get a route */
+        get: operations["getRoute"];
+        put?: never;
+        post?: never;
+        /**
+         * Delete a route
+         * @description Owner, admin or editor. Soft delete. The gateway keeps serving it until the next
+         *     publish. Audited as `route.deleted`.
+         */
+        delete: operations["deleteRoute"];
+        options?: never;
+        head?: never;
+        /**
+         * Update a route
+         * @description Owner, admin or editor. Requires current `version`. The collision check runs against
+         *     the route's resulting state. Setting `path_match` to `exact` while `prefix_rewrite`
+         *     is non-null → 422 (send `prefix_rewrite: null` in the same request). Audited as
+         *     `route.updated`.
+         */
+        patch: operations["updateRoute"];
+        trace?: never;
+    };
+    "/api/v1/services/{service}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                service: components["parameters"]["ServiceId"];
+            };
+            cookie?: never;
+        };
+        /** Get a service */
+        get: operations["getService"];
+        put?: never;
+        post?: never;
+        /**
+         * Delete a service
+         * @description Owner, admin or editor. Soft delete. 409 `resource_in_use` while non-deleted routes
+         *     reference it (`details.route_ids`, sorted). The gateway keeps serving the service until
+         *     the environment is published again. Audited as `service.deleted`.
+         */
+        delete: operations["deleteService"];
+        options?: never;
+        head?: never;
+        /**
+         * Update a service
+         * @description Owner, admin or editor. Requires current `version`. If `targets` is present it
+         *     **replaces the whole set** (1–16 entries); omit it to keep the current targets.
+         *     Same destination rules as create. Audited as `service.updated`.
+         */
+        patch: operations["updateService"];
+        trace?: never;
+    };
     "/sanctum/csrf-cookie": {
         parameters: {
             query?: never;
@@ -288,6 +642,92 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /** @description Domain-level diff keyed by resource id (from `spec`). `has_changes` covers names too; `digest_changed` only gateway-relevant changes. */
+        ConfigurationDiff: {
+            digest_changed: boolean;
+            from: components["schemas"]["DiffSide"];
+            has_changes: boolean;
+            routes: components["schemas"]["RouteDiff"];
+            services: components["schemas"]["ServiceDiff"];
+            to: components["schemas"]["DiffSide"];
+        };
+        ConfigurationProblem: {
+            /** @enum {string} */
+            code: "validation_failed" | "destination_not_allowed" | "route_conflict" | "reference_invalid" | "limit_exceeded";
+            /** @description Dot path within the resource, e.g. `targets.0.host`, `service_id`. */
+            field: string | null;
+            message: string;
+            reason?: components["schemas"]["DestinationReason"];
+            resource_id: components["schemas"]["Uuid"];
+            /** @enum {string} */
+            resource_type: "environment" | "service" | "route";
+        };
+        /** @enum {string} */
+        ConfigurationSource: "publish" | "rollback";
+        /** @description Domain-level snapshot, schema_version 1 (docs/DOMAIN_MODEL.md §5.5). */
+        ConfigurationSpec: {
+            environment: {
+                hostname: string;
+                id: components["schemas"]["Uuid"];
+            };
+            routes: components["schemas"]["RouteSnapshot"][];
+            /** @constant */
+            schema_version: 1;
+            services: components["schemas"]["ServiceSnapshot"][];
+        };
+        ConfigurationValidation: {
+            against: components["schemas"]["DiffSide"];
+            /** @description Diff from `against` to the draft; present even when invalid. */
+            diff: components["schemas"]["ConfigurationDiff"];
+            /** @description Digest of the rendered draft fragment; `null` when invalid. */
+            digest: components["schemas"]["Sha256Hex"] | null;
+            fragment_size_bytes: number | null;
+            /** @example dev.payments.acme.localhost */
+            gateway_hostname: string;
+            /** @description Empty iff `valid`. Sorted by (resource_type, resource_id, field, code). */
+            problems: components["schemas"]["ConfigurationProblem"][];
+            valid: boolean;
+        };
+        ConfigurationVersion: {
+            created_at: components["schemas"]["Timestamp"];
+            created_by: components["schemas"]["UserRef"];
+            digest: components["schemas"]["Sha256Hex"];
+            environment_id: components["schemas"]["Uuid"];
+            id: components["schemas"]["Uuid"];
+            /** @description True iff this is the environment's current applied version. */
+            is_applied: boolean;
+            note: string | null;
+            /** @description Per-environment sequence (1, 2, 3, …). */
+            number: number;
+            organization_id: components["schemas"]["Uuid"];
+            renderer_version: number;
+            /**
+             * Format: uuid
+             * @description Set iff `source` is `rollback`; always a version of the same environment.
+             */
+            rolled_back_from_version_id: string | null;
+            route_count: number;
+            service_count: number;
+            source: components["schemas"]["ConfigurationSource"];
+        };
+        ConfigurationVersionDetail: components["schemas"]["ConfigurationVersion"] & {
+            /**
+             * @description Rendered Envoy environment fragment, parsed from the canonical bytes
+             *     (`{"clusters": [...], "virtual_host": {...} | null}`). Shape:
+             *     docs/GATEWAY_CONTRACT.md §5.2. `digest` is SHA-256 of the canonical bytes, not of
+             *     this JSON re-serialized.
+             */
+            fragment: {
+                clusters: Record<string, never>[];
+                virtual_host: Record<string, never> | null;
+            };
+            spec: components["schemas"]["ConfigurationSpec"];
+        };
+        /**
+         * @description Envoy cluster `connect_timeout`.
+         * @default 2000
+         */
+        ConnectTimeoutMs: number;
         CreateEnvironmentRequest: {
             description?: string | null;
             name: string;
@@ -298,14 +738,96 @@ export interface components {
             name: string;
             slug: components["schemas"]["Slug"];
         };
+        CreateRouteRequest: {
+            description?: string | null;
+            methods: components["schemas"]["RouteMethods"];
+            name: string;
+            path: components["schemas"]["RoutePath"];
+            path_match: components["schemas"]["PathMatch"];
+            prefix_rewrite?: components["schemas"]["PrefixRewrite"];
+            priority?: components["schemas"]["RoutePriority"];
+            service_id: components["schemas"]["Uuid"];
+        };
+        CreateServiceRequest: {
+            connect_timeout_ms?: components["schemas"]["ConnectTimeoutMs"];
+            description?: string | null;
+            name: string;
+            protocol?: components["schemas"]["ServiceProtocol"];
+            request_timeout_ms?: components["schemas"]["RequestTimeoutMs"];
+            targets: components["schemas"]["UpstreamTargetList"];
+        };
         CursorMeta: {
             limit: number;
             next_cursor: string | null;
             prev_cursor: string | null;
         };
+        Deployment: {
+            /** @description Gateway-wide `version_info` this deployment wrote (set once composed). */
+            composition_digest: components["schemas"]["Sha256Hex"] | null;
+            configuration_version_id: components["schemas"]["Uuid"];
+            configuration_version_number: number;
+            environment_id: components["schemas"]["Uuid"];
+            /** Format: date-time */
+            finished_at: string | null;
+            id: components["schemas"]["Uuid"];
+            kind: components["schemas"]["ConfigurationSource"];
+            /** @description Safe human-readable detail. Never contains IP addresses or other tenants' data. */
+            message: string | null;
+            /**
+             * Format: date-time
+             * @description First file renamed; observing Envoy.
+             */
+            observing_at: string | null;
+            organization_id: components["schemas"]["Uuid"];
+            /** Format: uuid */
+            previous_applied_version_id: string | null;
+            queued_at: components["schemas"]["Timestamp"];
+            /** @description Set iff `state` is `failed`. */
+            reason: components["schemas"]["DeploymentReason"] | null;
+            /**
+             * @description Which Envoy file was rejected (only with reason `envoy_rejected`).
+             * @enum {string|null}
+             */
+            rejected_resource: "cds" | "rds" | null;
+            requested_by: components["schemas"]["UserRef"];
+            state: components["schemas"]["DeploymentState"];
+            /** Format: uuid */
+            superseded_by_deployment_id: string | null;
+            /**
+             * Format: date-time
+             * @description Global lock acquired, composing.
+             */
+            writing_at: string | null;
+        };
+        /** @enum {string} */
+        DeploymentReason: "envoy_rejected" | "observe_timeout" | "gateway_unreachable" | "destination_not_allowed" | "digest_mismatch" | "limit_exceeded" | "environment_deleted" | "reconciler_interrupted" | "write_failed";
+        /**
+         * @description `queued → writing → observing → applied | failed`; `queued → superseded` (a newer
+         *     deployment of the same environment was queued before this one started);
+         *     `queued|writing → failed` (render-time checks). Terminal: applied, failed, superseded.
+         * @enum {string}
+         */
+        DeploymentState: "queued" | "writing" | "observing" | "applied" | "failed" | "superseded";
+        /** @enum {string} */
+        DestinationReason: "port_denied" | "internal_name" | "not_on_allowlist" | "ip_denied_range" | "resolves_to_denied_range" | "unresolvable";
+        DiffSide: {
+            /**
+             * Format: uuid
+             * @description `null` for the empty configuration or the unpublished draft.
+             */
+            configuration_version_id: string | null;
+            digest: components["schemas"]["Sha256Hex"] | null;
+            number: number | null;
+        };
         Environment: {
             created_at: components["schemas"]["Timestamp"];
             description: string | null;
+            /**
+             * @description Phase 2. Derived, read-only gateway host `{environment.slug}.{project.slug}.{organization.slug}.localhost`
+             *     (send requests to `http://<gateway_hostname>:8080`). Not stored; all slugs are immutable.
+             * @example dev.payments.acme.localhost
+             */
+            readonly gateway_hostname: string;
             id: components["schemas"]["Uuid"];
             name: string;
             organization_id: components["schemas"]["Uuid"];
@@ -334,6 +856,54 @@ export interface components {
         };
         ErrorResponse: {
             error: components["schemas"]["Error"];
+        };
+        FieldChange: {
+            /** @description New value (any JSON type). */
+            after: unknown;
+            /** @description Previous value (any JSON type). */
+            before: unknown;
+            /** @description Snapshot field name, e.g. `targets`, `request_timeout_ms`, `methods`, `path`. */
+            field: string;
+        };
+        /** @enum {string} */
+        GatewayNodeHealth: "healthy" | "stale" | "unreachable" | "config_pending" | "config_rejected";
+        GatewayNodeStatus: {
+            /** @description `version_info` the node serves for both CDS and RDS; `null` if unknown or the two differ (transition). */
+            applied_composition_digest: components["schemas"]["Sha256Hex"] | null;
+            cluster: string;
+            environment: {
+                /** Format: uuid */
+                desired_configuration_version_id: string | null;
+                desired_digest: components["schemas"]["Sha256Hex"] | null;
+                /** @description `serving_digest == desired_digest` (both null counts as in sync). */
+                in_sync: boolean;
+                /** Format: uuid */
+                latest_deployment_id: string | null;
+                latest_deployment_state: components["schemas"]["DeploymentState"] | null;
+                /**
+                 * Format: uuid
+                 * @description Version of this environment the node actually serves (from its applied composition).
+                 */
+                serving_configuration_version_id: string | null;
+                serving_digest: components["schemas"]["Sha256Hex"] | null;
+            };
+            envoy_version: string | null;
+            /** Format: date-time */
+            last_attempt_at: string | null;
+            /**
+             * Format: date-time
+             * @description Last successful observation.
+             */
+            last_seen_at: string | null;
+            /** @example apishield-gateway-1 */
+            node_id: string;
+            /** @description Envoy server state from `/server_info` (e.g. `LIVE`). */
+            server_state: string | null;
+            /** @description True when `last_seen_at` is null or older than `stale_after_seconds`. */
+            stale: boolean;
+            /** @example 30 */
+            stale_after_seconds: number;
+            status: components["schemas"]["GatewayNodeHealth"];
         };
         LoginRequest: {
             /** Format: email */
@@ -376,6 +946,17 @@ export interface components {
             name: string;
             slug: components["schemas"]["Slug"];
         };
+        /**
+         * @description `prefix` matches the path and its sub-paths on `/` boundaries (`/api` matches `/api`, `/api/x`, not `/apiv2`). `exact` matches only the path.
+         * @enum {string}
+         */
+        PathMatch: "prefix" | "exact";
+        /**
+         * @description Replaces the matched prefix in the upstream path. Only with `path_match: prefix`; same
+         *     grammar as `RoutePath` and no trailing `/` (except exactly `/`, which strips the
+         *     prefix: `/api/x` → `/x`). Must differ from `path`. Rendering: docs/GATEWAY_CONTRACT.md §5.2.
+         */
+        PrefixRewrite: string | null;
         Project: {
             created_at: components["schemas"]["Timestamp"];
             description: string | null;
@@ -386,8 +967,119 @@ export interface components {
             updated_at: components["schemas"]["Timestamp"];
             version: components["schemas"]["Version"];
         };
+        PublishConfigurationRequest: {
+            note?: string | null;
+        };
+        /**
+         * @description Envoy route `timeout` for every route targeting this service.
+         * @default 15000
+         */
+        RequestTimeoutMs: number;
+        ResourceChange: {
+            /** @description Sorted by `field`. */
+            changes: components["schemas"]["FieldChange"][];
+            id: components["schemas"]["Uuid"];
+            name: string;
+        };
         /** @enum {string} */
         Role: "owner" | "admin" | "editor" | "viewer";
+        RollbackConfigurationRequest: {
+            configuration_version_id: components["schemas"]["Uuid"];
+            note?: string | null;
+        };
+        Route: {
+            created_at: components["schemas"]["Timestamp"];
+            description: string | null;
+            environment_id: components["schemas"]["Uuid"];
+            id: components["schemas"]["Uuid"];
+            methods: components["schemas"]["RouteMethods"];
+            name: string;
+            organization_id: components["schemas"]["Uuid"];
+            path: components["schemas"]["RoutePath"];
+            path_match: components["schemas"]["PathMatch"];
+            prefix_rewrite: components["schemas"]["PrefixRewrite"];
+            priority: components["schemas"]["RoutePriority"];
+            service_id: components["schemas"]["Uuid"];
+            updated_at: components["schemas"]["Timestamp"];
+            version: components["schemas"]["Version"];
+        };
+        /** @description Each list sorted by `id`. */
+        RouteDiff: {
+            added: components["schemas"]["RouteSnapshot"][];
+            changed: components["schemas"]["ResourceChange"][];
+            removed: components["schemas"]["RouteSnapshot"][];
+        };
+        /**
+         * @description Non-empty set of methods, or exactly `["*"]` for any method (`*` cannot be combined).
+         *     Duplicates → 422. Responses return methods sorted alphabetically.
+         * @example [
+         *       "GET",
+         *       "POST"
+         *     ]
+         * @example [
+         *       "*"
+         *     ]
+         */
+        RouteMethods: ("GET" | "HEAD" | "POST" | "PUT" | "PATCH" | "DELETE" | "OPTIONS" | "*")[];
+        /**
+         * @description Starts with `/`; characters `A-Z a-z 0-9 . _ ~ - /` only (so no `%`-encoding, `?`, `#`,
+         *     `;`, `\`, spaces); no empty segment (`//`); no `.` or `..` segment. With
+         *     `path_match: prefix` it must not end in `/` unless it is exactly `/`. Case-sensitive.
+         * @example /api/users
+         */
+        RoutePath: string;
+        /**
+         * @description Higher is evaluated first.
+         * @default 0
+         */
+        RoutePriority: number;
+        RouteSnapshot: {
+            id: components["schemas"]["Uuid"];
+            methods: components["schemas"]["RouteMethods"];
+            name: string;
+            path: components["schemas"]["RoutePath"];
+            path_match: components["schemas"]["PathMatch"];
+            prefix_rewrite: components["schemas"]["PrefixRewrite"];
+            priority: number;
+            service_id: components["schemas"]["Uuid"];
+        };
+        Service: {
+            connect_timeout_ms: components["schemas"]["ConnectTimeoutMs"];
+            created_at: components["schemas"]["Timestamp"];
+            description: string | null;
+            environment_id: components["schemas"]["Uuid"];
+            id: components["schemas"]["Uuid"];
+            name: string;
+            organization_id: components["schemas"]["Uuid"];
+            protocol: components["schemas"]["ServiceProtocol"];
+            request_timeout_ms: components["schemas"]["RequestTimeoutMs"];
+            /** @description Number of non-deleted routes targeting this service. */
+            route_count: number;
+            targets: components["schemas"]["UpstreamTarget"][];
+            updated_at: components["schemas"]["Timestamp"];
+            version: components["schemas"]["Version"];
+        };
+        /** @description Each list sorted by `id`. */
+        ServiceDiff: {
+            added: components["schemas"]["ServiceSnapshot"][];
+            changed: components["schemas"]["ResourceChange"][];
+            removed: components["schemas"]["ServiceSnapshot"][];
+        };
+        /**
+         * @description Upstream protocol. Phase 2 supports HTTP/1.1 only; enum is extensible (`http2`, `grpc` later).
+         * @enum {string}
+         */
+        ServiceProtocol: "http1";
+        ServiceSnapshot: {
+            connect_timeout_ms: number;
+            id: components["schemas"]["Uuid"];
+            name: string;
+            protocol: components["schemas"]["ServiceProtocol"];
+            request_timeout_ms: number;
+            targets: components["schemas"]["UpstreamTarget"][];
+        };
+        /** @description Lower-case hex SHA-256. */
+        Sha256Hex: string;
         /** @description Lower-case DNS label, 1-40 chars. Immutable after creation. */
         Slug: string;
         /**
@@ -410,6 +1102,51 @@ export interface components {
             name?: string;
             version: components["schemas"]["Version"];
         };
+        UpdateRouteRequest: {
+            description?: string | null;
+            methods?: components["schemas"]["RouteMethods"];
+            name?: string;
+            path?: components["schemas"]["RoutePath"];
+            path_match?: components["schemas"]["PathMatch"];
+            prefix_rewrite?: components["schemas"]["PrefixRewrite"];
+            priority?: components["schemas"]["RoutePriority"];
+            service_id?: components["schemas"]["Uuid"];
+            version: components["schemas"]["Version"];
+        };
+        UpdateServiceRequest: {
+            connect_timeout_ms?: components["schemas"]["ConnectTimeoutMs"];
+            description?: string | null;
+            name?: string;
+            request_timeout_ms?: components["schemas"]["RequestTimeoutMs"];
+            targets?: components["schemas"]["UpstreamTargetList"];
+            version: components["schemas"]["Version"];
+        };
+        /**
+         * @description Lower-case RFC 1123 hostname or canonical dotted-quad IPv4 (a host whose last label is
+         *     numeric must be four decimal octets without leading zeros). No IPv6, port, scheme,
+         *     userinfo, trailing dot or IDN. Destination rules (allowlist, denied ranges, DNS,
+         *     internal names, denied ports) are applied on top: docs/GATEWAY_CONTRACT.md §9.
+         * @example upstream-rest
+         */
+        UpstreamHost: string;
+        UpstreamTarget: {
+            host: components["schemas"]["UpstreamHost"];
+            /** @description Denied: 22, 23, 25, 2375, 2376, 3000, 5432, 6379, 8000, 9901 (422 `destination_not_allowed`, reason `port_denied`). */
+            port: number;
+            /**
+             * @description Envoy endpoint `load_balancing_weight` (round robin).
+             * @default 100
+             */
+            weight: number;
+        };
+        UpstreamTargetInput: {
+            host: components["schemas"]["UpstreamHost"];
+            port: number;
+            /** @default 100 */
+            weight: number;
+        };
+        /** @description Unique by (host, port). Returned sorted by (host, port). */
+        UpstreamTargetList: components["schemas"]["UpstreamTargetInput"][];
         User: {
             created_at: components["schemas"]["Timestamp"];
             /** Format: email */
@@ -418,6 +1155,11 @@ export interface components {
             name: string;
             updated_at: components["schemas"]["Timestamp"];
         };
+        /** @description Actor reference; `null` for system actions or if the user is not visible. */
+        UserRef: {
+            id: components["schemas"]["Uuid"];
+            name: string;
+        } | null;
         UserSummary: {
             /** Format: email */
             email: string;
@@ -439,7 +1181,10 @@ export interface components {
     responses: {
         /**
          * @description Conflicts with current state. `code` is one of `stale_version` (details.current_version),
-         *     `last_owner`, `resource_not_empty`, `conflict` (e.g. unique slug lost a race).
+         *     `last_owner`, `resource_not_empty`, `conflict` (e.g. unique name/slug lost a race).
+         *     Phase 2 adds `resource_in_use` (service referenced by routes; details.route_ids),
+         *     `environment_published`, `no_changes` (details.configuration_version_id = effective
+         *     version), `idempotency_key_in_flight`.
          */
         Conflict: {
             headers: {
@@ -472,6 +1217,21 @@ export interface components {
                 "application/json": components["schemas"]["ErrorResponse"];
             };
         };
+        /** @description Accepted. Body is the queued deployment; poll `Location`. */
+        DeploymentAccepted: {
+            headers: {
+                /** @description `/api/v1/deployments/{id}` */
+                Location?: string;
+                "Retry-After": components["headers"]["Retry-After"];
+                "X-Request-Id": components["headers"]["X-Request-Id"];
+                [name: string]: unknown;
+            };
+            content: {
+                "application/json": {
+                    data: components["schemas"]["Deployment"];
+                };
+            };
+        };
         /** @description Member of the owning organization, but the role does not permit this action. `code` = `forbidden`. */
         Forbidden: {
             headers: {
@@ -488,6 +1248,16 @@ export interface components {
                  *       }
                  *     }
                  */
+                "application/json": components["schemas"]["ErrorResponse"];
+            };
+        };
+        /** @description `Idempotency-Key` header missing or invalid. `code` = `idempotency_key_required` (or `bad_request` for malformed JSON). */
+        IdempotencyKeyRequired: {
+            headers: {
+                "X-Request-Id": components["headers"]["X-Request-Id"];
+                [name: string]: unknown;
+            };
+            content: {
                 "application/json": components["schemas"]["ErrorResponse"];
             };
         };
@@ -512,6 +1282,43 @@ export interface components {
                  *         "code": "not_found",
                  *         "message": "Resource not found.",
                  *         "request_id": "0193a6b2-7c1e-7a3b-9f10-2b6f4b8e2d11"
+                 *       }
+                 *     }
+                 */
+                "application/json": components["schemas"]["ErrorResponse"];
+            };
+        };
+        /**
+         * @description `code` = `route_conflict` (another route has the same priority, path_match and path
+         *     with overlapping methods; `details.conflicts` sorted by `route_id`), or
+         *     `stale_version` on PATCH.
+         */
+        RouteConflict: {
+            headers: {
+                "X-Request-Id": components["headers"]["X-Request-Id"];
+                [name: string]: unknown;
+            };
+            content: {
+                /**
+                 * @example {
+                 *       "error": {
+                 *         "code": "route_conflict",
+                 *         "message": "Another route in this environment matches the same requests.",
+                 *         "request_id": "0193a6b2-7c1e-7a3b-9f10-2b6f4b8e2d11",
+                 *         "details": {
+                 *           "conflicts": [
+                 *             {
+                 *               "route_id": "01938f4e-1a00-7000-8000-00000000c001",
+                 *               "name": "users",
+                 *               "priority": 10,
+                 *               "path_match": "prefix",
+                 *               "path": "/api/users",
+                 *               "overlapping_methods": [
+                 *                 "GET"
+                 *               ]
+                 *             }
+                 *           ]
+                 *         }
                  *       }
                  *     }
                  */
@@ -548,6 +1355,22 @@ export interface components {
                 "application/json": components["schemas"]["ErrorResponse"];
             };
         };
+        /**
+         * @description Semantic or validation failure. `code` is one of `validation_failed` (field errors),
+         *     `destination_not_allowed` (field errors on `targets.N.host`/`targets.N.port`,
+         *     `details.targets[] = {index, reason}`), `limit_exceeded` (`details.limit`,
+         *     `details.max`), `configuration_invalid` (`details.problems[]`, items
+         *     `ConfigurationProblem`), `idempotency_key_reused`.
+         */
+        UnprocessableEntity: {
+            headers: {
+                "X-Request-Id": components["headers"]["X-Request-Id"];
+                [name: string]: unknown;
+            };
+            content: {
+                "application/json": components["schemas"]["ErrorResponse"];
+            };
+        };
         /** @description Validation failed. `code` = `validation_failed` (or `invalid_credentials` on login). */
         ValidationFailed: {
             headers: {
@@ -574,9 +1397,16 @@ export interface components {
         };
     };
     parameters: {
+        ConfigurationId: components["schemas"]["Uuid"];
         /** @description Opaque cursor from `meta.next_cursor` / `meta.prev_cursor`. Bound to sort and filters. */
         Cursor: string;
+        DeploymentId: components["schemas"]["Uuid"];
         EnvironmentId: components["schemas"]["Uuid"];
+        /**
+         * @description Client-generated key (use a UUID). Scope (user, environment, endpoint, key), retained
+         *     24 h. Missing or invalid → 400 `idempotency_key_required`.
+         */
+        IdempotencyKey: string;
         /** @description Page size. Values outside 1..100 return 422. */
         Limit: number;
         MembershipId: components["schemas"]["Uuid"];
@@ -584,8 +1414,10 @@ export interface components {
         NameSort: "name" | "-name" | "created_at" | "-created_at";
         OrganizationId: components["schemas"]["Uuid"];
         ProjectId: components["schemas"]["Uuid"];
+        RouteId: components["schemas"]["Uuid"];
         /** @description Case-insensitive substring search on name and slug; for memberships, on user name and email. */
         Search: string;
+        ServiceId: components["schemas"]["Uuid"];
         /** @description Optional client correlation ID. Ignored and replaced if it does not match the pattern. */
         XRequestId: string;
     };
@@ -650,6 +1482,100 @@ export interface operations {
             204: components["responses"]["NoContent"];
             401: components["responses"]["Unauthenticated"];
             419: components["responses"]["CsrfTokenMismatch"];
+        };
+    };
+    getConfigurationVersion: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Optional client correlation ID. Ignored and replaced if it does not match the pattern. */
+                "X-Request-Id"?: components["parameters"]["XRequestId"];
+            };
+            path: {
+                configuration: components["parameters"]["ConfigurationId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The version including `spec` and the rendered `fragment`. */
+            200: {
+                headers: {
+                    "X-Request-Id": components["headers"]["X-Request-Id"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        data: components["schemas"]["ConfigurationVersionDetail"];
+                    };
+                };
+            };
+            401: components["responses"]["Unauthenticated"];
+            404: components["responses"]["NotFound"];
+        };
+    };
+    diffConfigurationVersions: {
+        parameters: {
+            query?: {
+                against?: components["schemas"]["Uuid"];
+            };
+            header?: {
+                /** @description Optional client correlation ID. Ignored and replaced if it does not match the pattern. */
+                "X-Request-Id"?: components["parameters"]["XRequestId"];
+            };
+            path: {
+                configuration: components["parameters"]["ConfigurationId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The diff. */
+            200: {
+                headers: {
+                    "X-Request-Id": components["headers"]["X-Request-Id"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        data: components["schemas"]["ConfigurationDiff"];
+                    };
+                };
+            };
+            401: components["responses"]["Unauthenticated"];
+            404: components["responses"]["NotFound"];
+            422: components["responses"]["ValidationFailed"];
+        };
+    };
+    getDeployment: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Optional client correlation ID. Ignored and replaced if it does not match the pattern. */
+                "X-Request-Id"?: components["parameters"]["XRequestId"];
+            };
+            path: {
+                deployment: components["parameters"]["DeploymentId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The deployment. */
+            200: {
+                headers: {
+                    "Retry-After": components["headers"]["Retry-After"];
+                    "X-Request-Id": components["headers"]["X-Request-Id"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        data: components["schemas"]["Deployment"];
+                    };
+                };
+            };
+            401: components["responses"]["Unauthenticated"];
+            404: components["responses"]["NotFound"];
         };
     };
     getEnvironment: {
@@ -740,6 +1666,381 @@ export interface operations {
             409: components["responses"]["Conflict"];
             419: components["responses"]["CsrfTokenMismatch"];
             422: components["responses"]["ValidationFailed"];
+        };
+    };
+    listConfigurationVersions: {
+        parameters: {
+            query?: {
+                /** @description Opaque cursor from `meta.next_cursor` / `meta.prev_cursor`. Bound to sort and filters. */
+                cursor?: components["parameters"]["Cursor"];
+                /** @description Page size. Values outside 1..100 return 422. */
+                limit?: components["parameters"]["Limit"];
+                sort?: "-number" | "number";
+            };
+            header?: {
+                /** @description Optional client correlation ID. Ignored and replaced if it does not match the pattern. */
+                "X-Request-Id"?: components["parameters"]["XRequestId"];
+            };
+            path: {
+                environment: components["parameters"]["EnvironmentId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description A page of configuration versions. */
+            200: {
+                headers: {
+                    "X-Request-Id": components["headers"]["X-Request-Id"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        data: components["schemas"]["ConfigurationVersion"][];
+                        meta: components["schemas"]["CursorMeta"];
+                    };
+                };
+            };
+            401: components["responses"]["Unauthenticated"];
+            404: components["responses"]["NotFound"];
+            422: components["responses"]["ValidationFailed"];
+        };
+    };
+    publishConfiguration: {
+        parameters: {
+            query?: never;
+            header: {
+                /**
+                 * @description Client-generated key (use a UUID). Scope (user, environment, endpoint, key), retained
+                 *     24 h. Missing or invalid → 400 `idempotency_key_required`.
+                 */
+                "Idempotency-Key": components["parameters"]["IdempotencyKey"];
+                /** @description Optional client correlation ID. Ignored and replaced if it does not match the pattern. */
+                "X-Request-Id"?: components["parameters"]["XRequestId"];
+            };
+            path: {
+                environment: components["parameters"]["EnvironmentId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["PublishConfigurationRequest"];
+            };
+        };
+        responses: {
+            202: components["responses"]["DeploymentAccepted"];
+            400: components["responses"]["IdempotencyKeyRequired"];
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            419: components["responses"]["CsrfTokenMismatch"];
+            422: components["responses"]["UnprocessableEntity"];
+            429: components["responses"]["TooManyRequests"];
+        };
+    };
+    rollbackConfiguration: {
+        parameters: {
+            query?: never;
+            header: {
+                /**
+                 * @description Client-generated key (use a UUID). Scope (user, environment, endpoint, key), retained
+                 *     24 h. Missing or invalid → 400 `idempotency_key_required`.
+                 */
+                "Idempotency-Key": components["parameters"]["IdempotencyKey"];
+                /** @description Optional client correlation ID. Ignored and replaced if it does not match the pattern. */
+                "X-Request-Id"?: components["parameters"]["XRequestId"];
+            };
+            path: {
+                environment: components["parameters"]["EnvironmentId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RollbackConfigurationRequest"];
+            };
+        };
+        responses: {
+            202: components["responses"]["DeploymentAccepted"];
+            400: components["responses"]["IdempotencyKeyRequired"];
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            419: components["responses"]["CsrfTokenMismatch"];
+            422: components["responses"]["UnprocessableEntity"];
+            429: components["responses"]["TooManyRequests"];
+        };
+    };
+    validateConfiguration: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Optional client correlation ID. Ignored and replaced if it does not match the pattern. */
+                "X-Request-Id"?: components["parameters"]["XRequestId"];
+            };
+            path: {
+                environment: components["parameters"]["EnvironmentId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Validation result. */
+            200: {
+                headers: {
+                    "X-Request-Id": components["headers"]["X-Request-Id"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        data: components["schemas"]["ConfigurationValidation"];
+                    };
+                };
+            };
+            401: components["responses"]["Unauthenticated"];
+            404: components["responses"]["NotFound"];
+            419: components["responses"]["CsrfTokenMismatch"];
+            429: components["responses"]["TooManyRequests"];
+        };
+    };
+    listDeployments: {
+        parameters: {
+            query?: {
+                /** @description Opaque cursor from `meta.next_cursor` / `meta.prev_cursor`. Bound to sort and filters. */
+                cursor?: components["parameters"]["Cursor"];
+                /** @description Page size. Values outside 1..100 return 422. */
+                limit?: components["parameters"]["Limit"];
+                sort?: "-queued_at" | "queued_at";
+                state?: components["schemas"]["DeploymentState"];
+            };
+            header?: {
+                /** @description Optional client correlation ID. Ignored and replaced if it does not match the pattern. */
+                "X-Request-Id"?: components["parameters"]["XRequestId"];
+            };
+            path: {
+                environment: components["parameters"]["EnvironmentId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description A page of deployments. */
+            200: {
+                headers: {
+                    "X-Request-Id": components["headers"]["X-Request-Id"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        data: components["schemas"]["Deployment"][];
+                        meta: components["schemas"]["CursorMeta"];
+                    };
+                };
+            };
+            401: components["responses"]["Unauthenticated"];
+            404: components["responses"]["NotFound"];
+            422: components["responses"]["ValidationFailed"];
+        };
+    };
+    listGatewayNodes: {
+        parameters: {
+            query?: {
+                /** @description Opaque cursor from `meta.next_cursor` / `meta.prev_cursor`. Bound to sort and filters. */
+                cursor?: components["parameters"]["Cursor"];
+                /** @description Page size. Values outside 1..100 return 422. */
+                limit?: components["parameters"]["Limit"];
+            };
+            header?: {
+                /** @description Optional client correlation ID. Ignored and replaced if it does not match the pattern. */
+                "X-Request-Id"?: components["parameters"]["XRequestId"];
+            };
+            path: {
+                environment: components["parameters"]["EnvironmentId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Gateway node status for this environment. */
+            200: {
+                headers: {
+                    "X-Request-Id": components["headers"]["X-Request-Id"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        data: components["schemas"]["GatewayNodeStatus"][];
+                        meta: components["schemas"]["CursorMeta"];
+                    };
+                };
+            };
+            401: components["responses"]["Unauthenticated"];
+            404: components["responses"]["NotFound"];
+            422: components["responses"]["ValidationFailed"];
+        };
+    };
+    listRoutes: {
+        parameters: {
+            query?: {
+                /** @description Opaque cursor from `meta.next_cursor` / `meta.prev_cursor`. Bound to sort and filters. */
+                cursor?: components["parameters"]["Cursor"];
+                /** @description Page size. Values outside 1..100 return 422. */
+                limit?: components["parameters"]["Limit"];
+                /** @description Case-insensitive substring search on name and slug; for memberships, on user name and email. */
+                q?: components["parameters"]["Search"];
+                /** @description Only routes targeting this service. */
+                service_id?: components["schemas"]["Uuid"];
+                sort?: "-priority" | "priority" | "name" | "-name" | "created_at" | "-created_at";
+            };
+            header?: {
+                /** @description Optional client correlation ID. Ignored and replaced if it does not match the pattern. */
+                "X-Request-Id"?: components["parameters"]["XRequestId"];
+            };
+            path: {
+                environment: components["parameters"]["EnvironmentId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description A page of routes. */
+            200: {
+                headers: {
+                    "X-Request-Id": components["headers"]["X-Request-Id"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        data: components["schemas"]["Route"][];
+                        meta: components["schemas"]["CursorMeta"];
+                    };
+                };
+            };
+            401: components["responses"]["Unauthenticated"];
+            404: components["responses"]["NotFound"];
+            422: components["responses"]["ValidationFailed"];
+        };
+    };
+    createRoute: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Optional client correlation ID. Ignored and replaced if it does not match the pattern. */
+                "X-Request-Id"?: components["parameters"]["XRequestId"];
+            };
+            path: {
+                environment: components["parameters"]["EnvironmentId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateRouteRequest"];
+            };
+        };
+        responses: {
+            /** @description Route created. */
+            201: {
+                headers: {
+                    Location: components["headers"]["Location"];
+                    "X-Request-Id": components["headers"]["X-Request-Id"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        data: components["schemas"]["Route"];
+                    };
+                };
+            };
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["RouteConflict"];
+            419: components["responses"]["CsrfTokenMismatch"];
+            422: components["responses"]["UnprocessableEntity"];
+        };
+    };
+    listServices: {
+        parameters: {
+            query?: {
+                /** @description Opaque cursor from `meta.next_cursor` / `meta.prev_cursor`. Bound to sort and filters. */
+                cursor?: components["parameters"]["Cursor"];
+                /** @description Page size. Values outside 1..100 return 422. */
+                limit?: components["parameters"]["Limit"];
+                /** @description Case-insensitive substring search on name and slug; for memberships, on user name and email. */
+                q?: components["parameters"]["Search"];
+                /** @description Sort field; `-` prefix for descending. `id` is always appended as a tie-breaker. */
+                sort?: components["parameters"]["NameSort"];
+            };
+            header?: {
+                /** @description Optional client correlation ID. Ignored and replaced if it does not match the pattern. */
+                "X-Request-Id"?: components["parameters"]["XRequestId"];
+            };
+            path: {
+                environment: components["parameters"]["EnvironmentId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description A page of services. */
+            200: {
+                headers: {
+                    "X-Request-Id": components["headers"]["X-Request-Id"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        data: components["schemas"]["Service"][];
+                        meta: components["schemas"]["CursorMeta"];
+                    };
+                };
+            };
+            401: components["responses"]["Unauthenticated"];
+            404: components["responses"]["NotFound"];
+            422: components["responses"]["ValidationFailed"];
+        };
+    };
+    createService: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Optional client correlation ID. Ignored and replaced if it does not match the pattern. */
+                "X-Request-Id"?: components["parameters"]["XRequestId"];
+            };
+            path: {
+                environment: components["parameters"]["EnvironmentId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateServiceRequest"];
+            };
+        };
+        responses: {
+            /** @description Service created. */
+            201: {
+                headers: {
+                    Location: components["headers"]["Location"];
+                    "X-Request-Id": components["headers"]["X-Request-Id"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        data: components["schemas"]["Service"];
+                    };
+                };
+            };
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            419: components["responses"]["CsrfTokenMismatch"];
+            422: components["responses"]["UnprocessableEntity"];
         };
     };
     getMe: {
@@ -1183,6 +2484,185 @@ export interface operations {
             409: components["responses"]["Conflict"];
             419: components["responses"]["CsrfTokenMismatch"];
             422: components["responses"]["ValidationFailed"];
+        };
+    };
+    getRoute: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Optional client correlation ID. Ignored and replaced if it does not match the pattern. */
+                "X-Request-Id"?: components["parameters"]["XRequestId"];
+            };
+            path: {
+                route: components["parameters"]["RouteId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The route. */
+            200: {
+                headers: {
+                    "X-Request-Id": components["headers"]["X-Request-Id"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        data: components["schemas"]["Route"];
+                    };
+                };
+            };
+            401: components["responses"]["Unauthenticated"];
+            404: components["responses"]["NotFound"];
+        };
+    };
+    deleteRoute: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Optional client correlation ID. Ignored and replaced if it does not match the pattern. */
+                "X-Request-Id"?: components["parameters"]["XRequestId"];
+            };
+            path: {
+                route: components["parameters"]["RouteId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: components["responses"]["NoContent"];
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            419: components["responses"]["CsrfTokenMismatch"];
+        };
+    };
+    updateRoute: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Optional client correlation ID. Ignored and replaced if it does not match the pattern. */
+                "X-Request-Id"?: components["parameters"]["XRequestId"];
+            };
+            path: {
+                route: components["parameters"]["RouteId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateRouteRequest"];
+            };
+        };
+        responses: {
+            /** @description Updated route. */
+            200: {
+                headers: {
+                    "X-Request-Id": components["headers"]["X-Request-Id"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        data: components["schemas"]["Route"];
+                    };
+                };
+            };
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["RouteConflict"];
+            419: components["responses"]["CsrfTokenMismatch"];
+            422: components["responses"]["UnprocessableEntity"];
+        };
+    };
+    getService: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Optional client correlation ID. Ignored and replaced if it does not match the pattern. */
+                "X-Request-Id"?: components["parameters"]["XRequestId"];
+            };
+            path: {
+                service: components["parameters"]["ServiceId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The service. */
+            200: {
+                headers: {
+                    "X-Request-Id": components["headers"]["X-Request-Id"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        data: components["schemas"]["Service"];
+                    };
+                };
+            };
+            401: components["responses"]["Unauthenticated"];
+            404: components["responses"]["NotFound"];
+        };
+    };
+    deleteService: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Optional client correlation ID. Ignored and replaced if it does not match the pattern. */
+                "X-Request-Id"?: components["parameters"]["XRequestId"];
+            };
+            path: {
+                service: components["parameters"]["ServiceId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: components["responses"]["NoContent"];
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            419: components["responses"]["CsrfTokenMismatch"];
+        };
+    };
+    updateService: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Optional client correlation ID. Ignored and replaced if it does not match the pattern. */
+                "X-Request-Id"?: components["parameters"]["XRequestId"];
+            };
+            path: {
+                service: components["parameters"]["ServiceId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateServiceRequest"];
+            };
+        };
+        responses: {
+            /** @description Updated service. */
+            200: {
+                headers: {
+                    "X-Request-Id": components["headers"]["X-Request-Id"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        data: components["schemas"]["Service"];
+                    };
+                };
+            };
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            419: components["responses"]["CsrfTokenMismatch"];
+            422: components["responses"]["UnprocessableEntity"];
         };
     };
     getCsrfCookie: {
