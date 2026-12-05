@@ -11,6 +11,8 @@
     "require": {
         "php": "^8.4",
         "laravel/framework": "^13.17",
+        "laravel/horizon": "^5.52",
+        "laravel/sanctum": "^4.5",
         "laravel/tinker": "^3.0"
     },
     "require-dev": {
@@ -21,8 +23,10 @@
         "laravel/pint": "^1.27",
         "mockery/mockery": "^1.6",
         "nunomaduro/collision": "^8.6",
+        "opis/json-schema": "^2.6",
         "pestphp/pest": "^5.3",
-        "pestphp/pest-plugin-laravel": "^5.0"
+        "pestphp/pest-plugin-laravel": "^5.0",
+        "symfony/yaml": "^8.2"
     },
     "autoload": {
         "psr-4": {

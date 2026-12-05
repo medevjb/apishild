@@ -17,7 +17,7 @@ return [
     |
     */
 
-    'default' => env('DB_CONNECTION', 'sqlite'),
+    'default' => env('DB_CONNECTION', 'pgsql'),
 
     /*
     |--------------------------------------------------------------------------
@@ -89,14 +89,34 @@ return [
             'url' => env('DB_URL'),
             'host' => env('DB_HOST', '127.0.0.1'),
             'port' => env('DB_PORT', '5432'),
-            'database' => env('DB_DATABASE', 'laravel'),
-            'username' => env('DB_USERNAME', 'root'),
+            'database' => env('DB_DATABASE', 'apishield'),
+            'username' => env('DB_USERNAME', 'apishield'),
             'password' => env('DB_PASSWORD', ''),
             'charset' => env('DB_CHARSET', 'utf8'),
             'prefix' => '',
             'prefix_indexes' => true,
             'search_path' => 'public',
             'sslmode' => env('DB_SSLMODE', 'prefer'),
+            'timezone' => 'UTC',
+        ],
+
+        // DDL connection: `php artisan migrate --database=pgsql_migrator` runs as the schema
+        // owner role, while the runtime `pgsql` connection uses the application role.
+        // Falls back to the runtime credentials when no separate migration role is configured.
+        'pgsql_migrator' => [
+            'driver' => 'pgsql',
+            'url' => env('DB_MIGRATION_URL'),
+            'host' => env('DB_HOST', '127.0.0.1'),
+            'port' => env('DB_PORT', '5432'),
+            'database' => env('DB_DATABASE', 'apishield'),
+            'username' => env('DB_MIGRATION_USERNAME', env('DB_USERNAME', 'apishield')),
+            'password' => env('DB_MIGRATION_PASSWORD', env('DB_PASSWORD', '')),
+            'charset' => env('DB_CHARSET', 'utf8'),
+            'prefix' => '',
+            'prefix_indexes' => true,
+            'search_path' => 'public',
+            'sslmode' => env('DB_SSLMODE', 'prefer'),
+            'timezone' => 'UTC',
         ],
 
         'sqlsrv' => [
@@ -127,6 +147,12 @@ return [
     |
     */
 
+    /*
+    | Runtime (application) database role. Migrations revoke UPDATE/DELETE/TRUNCATE on
+    | append-only tables from this role when it exists. Empty = no-op (tests, CI).
+    */
+    'app_role' => env('DB_APP_ROLE', ''),
+
     'migrations' => [
         'table' => 'migrations',
         'update_date_on_publish' => true,
@@ -149,7 +175,7 @@ return [
 
         'options' => [
             'cluster' => env('REDIS_CLUSTER', 'redis'),
-            'prefix' => env('REDIS_PREFIX', Str::slug((string) env('APP_NAME', 'laravel')).'-database-'),
+            'prefix' => env('REDIS_PREFIX', Str::slug((string) env('APP_NAME', 'apishield')).'-database-'),
             'persistent' => env('REDIS_PERSISTENT', false),
         ],
 

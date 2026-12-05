@@ -11,6 +11,9 @@
         <testsuite name="Feature">
             <directory>tests/Feature</directory>
         </testsuite>
+        <testsuite name="Concurrency">
+            <directory>tests/Concurrency</directory>
+        </testsuite>
     </testsuites>
     <source>
         <include>
@@ -18,17 +21,35 @@
         </include>
     </source>
     <php>
+        <!--
+            Tests run against real PostgreSQL and Redis (PRD §12, TEST_MATRIX OPS-06).
+            Values are defaults only (no force="true"), so CI environment variables win.
+            tests/TestCase.php aborts the run unless the database name ends in "_test".
+        -->
         <env name="APP_ENV" value="testing"/>
         <env name="APP_MAINTENANCE_DRIVER" value="file"/>
         <env name="BCRYPT_ROUNDS" value="4"/>
         <env name="BROADCAST_CONNECTION" value="null"/>
         <env name="CACHE_STORE" value="array"/>
-        <env name="DB_CONNECTION" value="sqlite"/>
-        <env name="DB_DATABASE" value=":memory:"/>
+        <env name="DB_CONNECTION" value="pgsql"/>
+        <env name="DB_HOST" value="127.0.0.1"/>
+        <env name="DB_PORT" value="5432"/>
+        <env name="DB_DATABASE" value="apishield_test"/>
+        <env name="DB_USERNAME" value="postgres"/>
+        <env name="DB_PASSWORD" value=""/>
         <env name="DB_URL" value=""/>
+        <env name="DB_APP_ROLE" value=""/>
+        <env name="REDIS_HOST" value="127.0.0.1"/>
+        <env name="REDIS_PORT" value="6379"/>
+        <env name="REDIS_DB" value="15"/>
+        <env name="REDIS_CACHE_DB" value="15"/>
         <env name="MAIL_MAILER" value="array"/>
         <env name="QUEUE_CONNECTION" value="sync"/>
-        <env name="SESSION_DRIVER" value="array"/>
+        <env name="SESSION_DRIVER" value="database"/>
+        <env name="SANCTUM_STATEFUL_DOMAINS" value="localhost:3000,localhost:3001,127.0.0.1:3000,127.0.0.1:3001"/>
+        <env name="APP_TRUSTED_HOSTS" value="localhost,127.0.0.1,[::1],backend"/>
+        <env name="TRUSTED_PROXIES" value=""/>
+        <env name="DEMO_USER_PASSWORD" value="password"/>
         <env name="PULSE_ENABLED" value="false"/>
         <env name="TELESCOPE_ENABLED" value="false"/>
         <env name="NIGHTWATCH_ENABLED" value="false"/>
