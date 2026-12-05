@@ -50,6 +50,11 @@ x-backend-env: &backend-env
 
 x-backend-service: &backend-service
   image: apishield/backend:local
+  build:
+    context: ./apps/backend
+    dockerfile: ../../infrastructure/docker/backend/Dockerfile
+    target: runtime
+  pull_policy: build
   init: true
   restart: unless-stopped
   environment: *backend-env
@@ -105,10 +110,6 @@ services:
 
   migrate:
     <<: *backend-service
-    build:
-      context: ./apps/backend
-      dockerfile: ../../infrastructure/docker/backend/Dockerfile
-      target: runtime
     restart: "no"
     # Forward-only, as the owner role. Never fresh/reset/refresh here.
     command: ["php", "artisan", "migrate", "--force", "--isolated", "--database=pgsql_migrator"]
@@ -143,6 +144,7 @@ services:
 
   dashboard:
     image: apishield/dashboard:local
+    pull_policy: build
     build:
       context: ./apps/dashboard
       dockerfile: ../../infrastructure/docker/dashboard/Dockerfile

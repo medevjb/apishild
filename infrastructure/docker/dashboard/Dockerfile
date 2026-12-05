@@ -14,7 +14,7 @@ ARG BACKEND_INTERNAL_URL=http://backend:8000
 ENV BACKEND_INTERNAL_URL=${BACKEND_INTERNAL_URL} NEXT_TELEMETRY_DISABLED=1
 COPY --from=deps /app/node_modules ./node_modules
 COPY . .
-RUN npm run build
+RUN mkdir -p public && npm run build
 
 FROM node:26.14.0-trixie-slim AS runtime
 WORKDIR /app
