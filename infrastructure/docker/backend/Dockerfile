@@ -43,5 +43,8 @@ HEALTHCHECK NONE
 # Never used by the default compose services.
 FROM runtime AS ci
 COPY --chown=app:app tests ./tests
+# Empty .env: configuration comes from the container environment (dotenv never
+# overrides it); the file only stops PHPUnit reporting the missing-file warning.
 RUN composer install --no-interaction --no-progress --prefer-dist \
- && php artisan package:discover --ansi
+ && php artisan package:discover --ansi \
+ && : > .env
