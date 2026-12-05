@@ -36,3 +36,6 @@ blob-report/
 # Local runtime state
 /storage-local/
 *.log
+
+# Locally generated secrets (make setup)
+.secrets/

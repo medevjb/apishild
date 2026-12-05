@@ -192,11 +192,81 @@ jobs:
         if: matrix.task == 'npm-audit'
         run: npm audit --audit-level=high
 
+  # ------------------------------------------------------------- full stack
+  stack:
+    name: stack / compose health + e2e
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Generate local secrets (.env, Redis ACL)
+        run: ./scripts/setup-secrets.sh
+
+      - name: Build and start the stack
+        run: docker compose up -d --build
+
+      - name: Wait for healthy services
+        run: ./scripts/wait-healthy.sh 300
+
+      - name: Smoke checks (probes, loopback-only ports)
+        run: |
+          curl -fsS http://127.0.0.1:3000/healthz
+          curl -fsS http://127.0.0.1:8000/up -o /dev/null
+          curl -fsS http://127.0.0.1:8000/ready
+          # Only loopback bindings are published; Postgres and Redis are not published at all.
+          docker compose ps --format '{{.Service}} {{.Ports}}' | tee /tmp/ports.txt
+          ! grep -E '0\.0\.0\.0:|:::' /tmp/ports.txt
+          ! grep -E '^(postgres|redis) .*->' /tmp/ports.txt
+
+      - name: Database role separation holds
+        run: |
+          set -a; source .env; set +a
+          app_sql() { docker compose exec -T -e PGPASSWORD="$DB_PASSWORD" postgres \
+            psql -h 127.0.0.1 -U apishield_app -d "$APISHIELD_DB" -v ON_ERROR_STOP=1 -c "$1"; }
+          app_sql "SELECT count(*) FROM audit_logs;"
+          ! app_sql "DELETE FROM audit_logs;"
+          ! app_sql "DROP TRIGGER audit_logs_no_update_delete ON audit_logs;"
+          ! app_sql "CREATE TABLE should_fail (id int);"
+
+      - name: Seed demo tenants
+        run: docker compose exec -T backend php artisan db:seed --force
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: tests/e2e/package-lock.json
+
+      - name: Playwright (real stack)
+        working-directory: tests/e2e
+        env:
+          E2E_BASE_URL: http://localhost:3000
+        run: |
+          npm ci --no-audit --no-fund
+          npx playwright install --with-deps chromium
+          npx playwright test
+
+      - name: Service logs on failure
+        if: failure()
+        run: docker compose logs --no-color --tail=300
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure()
+        with:
+          name: playwright-report
+          path: tests/e2e/playwright-report
+          retention-days: 7
+
+      - name: Tear down (CI runner only)
+        if: always()
+        run: docker compose down -v --remove-orphans
+
   # ------------------------------------------------------------------ gate
   ci-success:
     name: ci-success
     if: always()
-    needs: [backend-quality, backend-tests, dashboard]
+    needs: [backend-quality, backend-tests, dashboard, stack]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:

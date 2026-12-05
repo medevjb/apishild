@@ -1,0 +1,185 @@
+# APIShield local stack — Phase 1 services.
+# Plan and rationale: docs/LOCAL_STARTUP.md. Gateway, policy service and sample
+# upstreams join in Phase 2/3. Run `make setup` first (creates .env and secrets).
+#
+# Rules: host ports bind to loopback only; Postgres and Redis are never
+# published; no Docker socket mounts; `make down` never removes volumes.
+
+name: ${COMPOSE_PROJECT_NAME:-apishield}
+
+x-healthcheck-defaults: &healthcheck-defaults
+  interval: 10s
+  timeout: 3s
+  retries: 5
+  start_period: 30s
+  start_interval: 2s
+
+x-backend-env: &backend-env
+  APP_NAME: APIShield
+  APP_ENV: ${APP_ENV:-local}
+  APP_DEBUG: ${APP_DEBUG:-true}
+  APP_KEY: ${APP_KEY:?run make setup}
+  APP_URL: ${APP_URL:-http://localhost:3000}
+  LOG_CHANNEL: stderr
+  LOG_LEVEL: ${LOG_LEVEL:-debug}
+  DB_CONNECTION: pgsql
+  DB_HOST: postgres
+  DB_PORT: "5432"
+  DB_DATABASE: ${APISHIELD_DB:-apishield}
+  DB_USERNAME: apishield_app
+  DB_PASSWORD: ${DB_PASSWORD:?run make setup}
+  DB_APP_ROLE: apishield_app
+  DB_MIGRATION_USERNAME: apishield_migrator
+  DB_MIGRATION_PASSWORD: ${DB_MIGRATION_PASSWORD:?run make setup}
+  REDIS_CLIENT: phpredis
+  REDIS_HOST: redis
+  REDIS_PORT: "6379"
+  REDIS_USERNAME: apishield_app
+  REDIS_PASSWORD: ${REDIS_PASSWORD:?run make setup}
+  QUEUE_CONNECTION: redis
+  CACHE_STORE: redis
+  SESSION_DRIVER: database
+  SESSION_SECURE_COOKIE: ${SESSION_SECURE_COOKIE:-false}
+  SANCTUM_STATEFUL_DOMAINS: ${SANCTUM_STATEFUL_DOMAINS:-localhost:3000,127.0.0.1:3000}
+  # The Next.js proxy reaches Laravel with Host "backend"; forwarding headers are
+  # trusted only from the dashboard network (fixed subnet below).
+  APP_TRUSTED_HOSTS: localhost,127.0.0.1,[::1],backend
+  TRUSTED_PROXIES: 172.30.1.0/24
+  APISHIELD_API_KEY_PEPPER: ${APISHIELD_API_KEY_PEPPER:?run make setup}
+  DEMO_USER_PASSWORD: ${DEMO_USER_PASSWORD:-password}
+
+x-backend-service: &backend-service
+  image: apishield/backend:local
+  init: true
+  restart: unless-stopped
+  environment: *backend-env
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  networks: [db, cache]
+  depends_on:
+    migrate:
+      condition: service_completed_successfully
+    postgres:
+      condition: service_healthy
+    redis:
+      condition: service_healthy
+
+services:
+  postgres:
+    image: postgres:18.7-trixie
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?run make setup}
+      APISHIELD_DB: ${APISHIELD_DB:-apishield}
+      DB_PASSWORD: ${DB_PASSWORD:?run make setup}
+      DB_MIGRATION_PASSWORD: ${DB_MIGRATION_PASSWORD:?run make setup}
+    volumes:
+      - pgdata:/var/lib/postgresql
+      - ./infrastructure/docker/postgres:/docker-entrypoint-initdb.d:ro
+    networks: [db]
+    healthcheck:
+      <<: *healthcheck-defaults
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U \"$$POSTGRES_USER\" -d \"$$APISHIELD_DB\""]
+
+  redis:
+    image: redis:8.12.1-alpine
+    restart: unless-stopped
+    command:
+      - redis-server
+      - --aclfile
+      - /run/secrets/redis_acl
+      - --appendonly
+      - "yes"
+      - --maxmemory-policy
+      - noeviction
+    environment:
+      REDIS_HEALTH_PASSWORD: ${REDIS_HEALTH_PASSWORD:?run make setup}
+    secrets: [redis_acl]
+    volumes:
+      - redisdata:/data
+    networks: [cache]
+    healthcheck:
+      <<: *healthcheck-defaults
+      test: ["CMD-SHELL", "redis-cli --no-auth-warning --user apishield_health --pass \"$$REDIS_HEALTH_PASSWORD\" ping | grep -q PONG"]
+
+  migrate:
+    <<: *backend-service
+    build:
+      context: ./apps/backend
+      dockerfile: ../../infrastructure/docker/backend/Dockerfile
+      target: runtime
+    restart: "no"
+    # Forward-only, as the owner role. Never fresh/reset/refresh here.
+    command: ["php", "artisan", "migrate", "--force", "--isolated", "--database=pgsql_migrator"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  backend:
+    <<: *backend-service
+    networks: [frontend, db, cache]
+    ports:
+      - "${APISHIELD_BIND_ADDRESS:-127.0.0.1}:${MANAGEMENT_API_PORT:-8000}:8000"
+    tmpfs: [/tmp]
+    healthcheck:
+      <<: *healthcheck-defaults
+      # Readiness: DB + Redis + migrations (see /ready). PHP is used because the image has no curl guarantee.
+      test: ["CMD", "php", "-r", "exit(@file_get_contents('http://127.0.0.1:8000/ready') === false ? 1 : 0);"]
+
+  horizon:
+    <<: *backend-service
+    command: ["php", "artisan", "horizon"]
+    stop_grace_period: 60s
+    healthcheck:
+      <<: *healthcheck-defaults
+      test: ["CMD", "php", "artisan", "horizon:status"]
+
+  scheduler:
+    <<: *backend-service
+    command: ["php", "artisan", "schedule:work"]
+
+  dashboard:
+    image: apishield/dashboard:local
+    build:
+      context: ./apps/dashboard
+      dockerfile: ../../infrastructure/docker/dashboard/Dockerfile
+      args:
+        BACKEND_INTERNAL_URL: http://backend:8000
+    init: true
+    restart: unless-stopped
+    environment:
+      NEXT_PUBLIC_SHOW_DEMO_HINT: "true"
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    read_only: true
+    tmpfs: [/tmp, /app/.next/cache]
+    networks: [frontend]
+    ports:
+      - "${APISHIELD_BIND_ADDRESS:-127.0.0.1}:${DASHBOARD_PORT:-3000}:3000"
+    depends_on:
+      backend:
+        condition: service_started
+    healthcheck:
+      <<: *healthcheck-defaults
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/healthz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+
+networks:
+  frontend:
+    ipam:
+      config:
+        - subnet: 172.30.1.0/24
+  db:
+    internal: true
+  cache:
+    internal: true
+
+volumes:
+  pgdata: {}
+  redisdata: {}
+
+secrets:
+  redis_acl:
+    file: ./.secrets/redis.acl
