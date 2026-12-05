@@ -1,0 +1,134 @@
+# Gateway smoke stack: Envoy + sample upstreams + a stand-in config writer.
+# CI-only. No backend, DB or Redis: proves the Envoy side of GATEWAY_CONTRACT
+# §12 independently of the reconciler. Run via gateway/envoy/ci/smoke.sh.
+#
+#   docker compose -f gateway/envoy/ci/compose.smoke.yaml -p apishield-gwsmoke up -d --build --wait
+#
+# `writer` plays the horizon role: uid 1000, envoy-config rw, envoy-admin rw
+# with nocopy (exactly the mounts horizon gets in compose.yaml), and it has
+# curl for the admin socket. Image is the pinned Go toolchain image only
+# because it is already pinned and ships sh + curl.
+
+name: apishield-gwsmoke
+
+x-hardening: &hardening
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  read_only: true
+
+x-upstream: &upstream
+  <<: *hardening
+  image: apishield/upstream:local
+  build:
+    context: ../../../examples/upstream
+    additional_contexts:
+      probe: ../../../infrastructure/docker/probe
+  networks: [upstreams]
+  healthcheck:
+    test: ["CMD", "/apishield-probe", "http", "--url", "http://127.0.0.1:8080/healthz", "--expect-status", "200"]
+    interval: 10s
+    timeout: 3s
+    retries: 5
+    start_period: 10s
+    start_interval: 1s
+
+services:
+  # Stand-in for the backend image's directory + `gateway:sync-files`: makes the
+  # volume root uid 1000 and seeds the §6.1 empty files. Root only here (CI).
+  smoke-init:
+    image: golang:1.27.4-trixie
+    user: "0:0"
+    network_mode: none
+    restart: "no"
+    volumes:
+      - envoy-config:/cfg
+      - ../empty:/seed:ro
+    command:
+      - sh
+      - -ec
+      - |
+        chown 1000:1000 /cfg && chmod 0755 /cfg
+        for f in cds.json rds.json; do
+          [ -e "/cfg/$$f" ] || install -o 1000 -g 1000 -m 0644 "/seed/$$f" "/cfg/$$f"
+        done
+
+  writer:
+    image: golang:1.27.4-trixie
+    user: "1000:1000"
+    init: true
+    command: ["sleep", "infinity"]
+    environment:
+      HOME: /tmp
+    tmpfs: [/tmp]
+    networks: [edge]
+    volumes:
+      - type: volume
+        source: envoy-config
+        target: /var/lib/apishield/envoy-config
+      - type: volume
+        source: envoy-admin
+        target: /var/run/apishield
+        volume:
+          nocopy: true
+    depends_on:
+      smoke-init:
+        condition: service_completed_successfully
+
+  envoy:
+    <<: *hardening
+    image: apishield/envoy:local
+    build:
+      context: ../../../infrastructure/docker/envoy
+      additional_contexts:
+        gateway: ..
+        probe: ../../../infrastructure/docker/probe
+    environment:
+      ENVOY_NODE_ID: apishield-gateway-1
+      ENVOY_CLUSTER: apishield-gateway
+      ENVOY_LOG_LEVEL: info
+    tmpfs: [/tmp]
+    ports:
+      - "127.0.0.1:${GATEWAY_PORT:-8080}:8080"
+    networks: [edge, upstreams]
+    volumes:
+      - type: volume
+        source: envoy-config
+        target: /var/lib/apishield/envoy-config
+        read_only: true
+        volume:
+          nocopy: true
+      - type: volume
+        source: envoy-admin
+        target: /var/run/apishield
+    depends_on:
+      smoke-init:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/apishield-probe", "http", "--unix-socket", "/var/run/apishield/envoy-admin.sock", "--url", "http://envoy/ready", "--expect-status", "200"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 30s
+      start_interval: 1s
+
+  upstream-rest-a:
+    <<: *upstream
+    environment: { UPSTREAM_MODE: rest, UPSTREAM_INSTANCE: rest-a }
+  upstream-rest-b:
+    <<: *upstream
+    environment: { UPSTREAM_MODE: rest, UPSTREAM_INSTANCE: rest-b }
+  upstream-graphql:
+    <<: *upstream
+    environment: { UPSTREAM_MODE: graphql, UPSTREAM_INSTANCE: graphql }
+  upstream-webhook:
+    <<: *upstream
+    environment: { UPSTREAM_MODE: webhook, UPSTREAM_INSTANCE: webhook }
+
+networks:
+  edge: {}
+  upstreams:
+    internal: true
+
+volumes:
+  envoy-config: {}
+  envoy-admin: {}

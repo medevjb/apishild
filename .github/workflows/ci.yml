@@ -192,6 +192,39 @@ jobs:
         if: matrix.task == 'npm-audit'
         run: npm audit --audit-level=high
 
+  # ---------------------------------------------------------------- gateway
+  go:
+    name: go / ${{ matrix.module }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    container: golang:1.27.4-trixie
+    strategy:
+      fail-fast: false
+      matrix:
+        module: [examples/upstream, infrastructure/docker/probe, infrastructure/docker/envoy/launcher]
+    defaults:
+      run:
+        working-directory: ${{ matrix.module }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: gofmt
+        run: test -z "$(gofmt -l .)" || (gofmt -l . && exit 1)
+      - name: go vet
+        run: go vet ./...
+      - name: go test (race)
+        run: go test -race -count=1 ./...
+      - name: static linux build
+        run: CGO_ENABLED=0 GOOS=linux go build -trimpath ./...
+
+  gateway-smoke:
+    name: gateway / envoy smoke (no backend)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Envoy contract checks (GATEWAY_CONTRACT §12)
+        run: gateway/envoy/ci/smoke.sh
+
   # ------------------------------------------------------------- full stack
   stack:
     name: stack / compose health + e2e
@@ -266,7 +299,7 @@ jobs:
   ci-success:
     name: ci-success
     if: always()
-    needs: [backend-quality, backend-tests, dashboard, stack]
+    needs: [backend-quality, backend-tests, dashboard, stack, go, gateway-smoke]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:

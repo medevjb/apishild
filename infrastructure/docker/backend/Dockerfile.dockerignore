@@ -10,6 +10,5 @@ storage/framework/views/*
 bootstrap/cache/*.php
 database/*.sqlite
 .phpunit.cache
-tests/
 CLAUDE.md
 AGENTS.md
