@@ -200,7 +200,7 @@ Phase 1 rows are in §2 and are not repeated. Commands follow §1.4; the filter 
 |---|---|---|---|---|---|
 | CFG-01 | Property test: hostile strings (newline, quotes, `: `, `{`, `!!` YAML tags, NUL, Unicode) in every user-controlled field are rejected or appear only as literal values; parsed structure of the rendered config is unchanged | U | P2 | security | 10,000 generated cases, zero structural changes |
 | CFG-02 | Validation rejects bad hostnames, paths, header names, regexes over the RE2 program-size limit, priorities out of range | U | P2 | backend | 422 per case |
-| CFG-03 | `envoy --mode validate` runs on every candidate; invalid candidate never written | G | P2 | gateway | version `failed`; volume unchanged (digest of files equal before/after) |
+| CFG-03 | Invalid candidate (domain validation fails) is never written; a renderer-produced invalid candidate that Envoy rejects is detected and LKG files are restored (ADR-0015 §4, no `envoy --mode validate`) | G | P2 | gateway | deployment `failed`; previous route still serves traffic; files on disk equal LKG digest |
 | CFG-04 | Rendering is deterministic: same state rendered twice and in two processes gives byte-identical canonical JSON and SHA-256; golden file | U | P2 | backend | identical bytes |
 | CFG-05 | Two tenants with identically named services/routes produce non-colliding Envoy resource names (UUID-derived) | U | P2 | gateway | names disjoint |
 | CFG-06 | One environment's invalid candidate does not block another environment's publish | G | P2 | gateway | env B applied; env A failed with LKG kept |

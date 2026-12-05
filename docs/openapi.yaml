@@ -1,12 +1,14 @@
 openapi: 3.1.0
 info:
   title: APIShield Management API
-  version: 0.1.0-phase1
-  summary: Control-plane API for the APIShield dashboard (Phase 1 contract).
+  version: 0.2.0-phase2
+  summary: Control-plane API for the APIShield dashboard (Phase 1 and Phase 2 contract).
   description: |
-    Exact contract for Phase 1 only (identity, tenancy, projects, environments).
-    Conventions (error envelope, pagination, concurrency, tenant scoping) are described in
-    docs/API.md. Endpoints for later phases are intentionally absent.
+    Exact contract for Phase 1 (identity, tenancy, projects, environments) and Phase 2
+    (services, routes, configuration versions, deployments, gateway nodes). Conventions
+    (error envelope, pagination, concurrency, tenant scoping, idempotency) are described in
+    docs/API.md; the backend-Envoy contract is docs/GATEWAY_CONTRACT.md. Endpoints for later
+    phases are intentionally absent.
 
     Authentication is a Laravel Sanctum SPA session cookie. Call `GET /sanctum/csrf-cookie`
     first, then send the decoded `XSRF-TOKEN` cookie value as `X-XSRF-TOKEN` on every
@@ -35,6 +37,16 @@ tags:
     description: Projects within an organization.
   - name: Environments
     description: Environments (e.g. dev, staging) within a project.
+  - name: Services
+    description: Upstream services and their targets (Phase 2).
+  - name: Routes
+    description: Host/path/method routes to services (Phase 2).
+  - name: Configurations
+    description: Validate, publish, roll back and inspect immutable configuration versions (Phase 2).
+  - name: Deployments
+    description: Asynchronous application of a configuration version to the gateway (Phase 2).
+  - name: Gateway nodes
+    description: Envoy node health and desired-vs-applied configuration (Phase 2).
 
 paths:
   /sanctum/csrf-cookie:
@@ -665,9 +677,9 @@ paths:
       operationId: deleteEnvironment
       summary: Delete an environment
       description: |
-        Owner or admin. Soft delete. (From Phase 2, deleting an environment with applied
-        gateway configuration will return 409 until it is unpublished.) Audited as
-        `environment.deleted`.
+        Owner or admin. Soft delete. Phase 2: 409 `environment_published` while a deployment
+        is in flight or the current applied configuration is non-empty (to unpublish, delete
+        routes and services, publish, wait for `applied`). Audited as `environment.deleted`.
       security:
         - sessionCookie: []
           xsrfHeader: []
@@ -686,6 +698,780 @@ paths:
           $ref: '#/components/responses/Conflict'
         '419':
           $ref: '#/components/responses/CsrfTokenMismatch'
+
+  # ---------------------------------------------------------------- Phase 2: services
+  /api/v1/environments/{environment}/services:
+    parameters:
+      - $ref: '#/components/parameters/EnvironmentId'
+    get:
+      tags: [Services]
+      operationId: listServices
+      summary: List services in an environment
+      description: Any member may list. Default sort `name`. `q` searches name.
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/Search'
+        - $ref: '#/components/parameters/NameSort'
+      responses:
+        '200':
+          description: A page of services.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data, meta]
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Service'
+                  meta:
+                    $ref: '#/components/schemas/CursorMeta'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+    post:
+      tags: [Services]
+      operationId: createService
+      summary: Create a service with its upstream targets
+      description: |
+        Owner, admin or editor. Name unique (case-insensitive) within the environment.
+        Every target passes the destination rules (docs/GATEWAY_CONTRACT.md §9): a failing
+        target returns 422 `destination_not_allowed` with `fields["targets.N.host"]` and
+        `details.targets[] = {index, reason}`. More than 50 services → 422 `limit_exceeded`.
+        Creating a service does not change the gateway until the environment is published.
+        Audited as `service.created`.
+      security:
+        - sessionCookie: []
+          xsrfHeader: []
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateServiceRequest'
+      responses:
+        '201':
+          description: Service created.
+          headers:
+            Location:
+              $ref: '#/components/headers/Location'
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: '#/components/schemas/Service'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '419':
+          $ref: '#/components/responses/CsrfTokenMismatch'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+
+  /api/v1/services/{service}:
+    parameters:
+      - $ref: '#/components/parameters/ServiceId'
+    get:
+      tags: [Services]
+      operationId: getService
+      summary: Get a service
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+      responses:
+        '200':
+          description: The service.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: '#/components/schemas/Service'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    patch:
+      tags: [Services]
+      operationId: updateService
+      summary: Update a service
+      description: |
+        Owner, admin or editor. Requires current `version`. If `targets` is present it
+        **replaces the whole set** (1–16 entries); omit it to keep the current targets.
+        Same destination rules as create. Audited as `service.updated`.
+      security:
+        - sessionCookie: []
+          xsrfHeader: []
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateServiceRequest'
+      responses:
+        '200':
+          description: Updated service.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: '#/components/schemas/Service'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '419':
+          $ref: '#/components/responses/CsrfTokenMismatch'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+    delete:
+      tags: [Services]
+      operationId: deleteService
+      summary: Delete a service
+      description: |
+        Owner, admin or editor. Soft delete. 409 `resource_in_use` while non-deleted routes
+        reference it (`details.route_ids`, sorted). The gateway keeps serving the service until
+        the environment is published again. Audited as `service.deleted`.
+      security:
+        - sessionCookie: []
+          xsrfHeader: []
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+      responses:
+        '204':
+          $ref: '#/components/responses/NoContent'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '419':
+          $ref: '#/components/responses/CsrfTokenMismatch'
+
+  # ---------------------------------------------------------------- Phase 2: routes
+  /api/v1/environments/{environment}/routes:
+    parameters:
+      - $ref: '#/components/parameters/EnvironmentId'
+    get:
+      tags: [Routes]
+      operationId: listRoutes
+      summary: List routes in an environment
+      description: |
+        Any member may list. Default sort `-priority` (then `id`). The exact gateway evaluation
+        order (priority desc, exact before prefix, longer path first, id) is defined in
+        docs/GATEWAY_CONTRACT.md §5.2.
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/Search'
+        - name: service_id
+          in: query
+          required: false
+          description: Only routes targeting this service.
+          schema:
+            $ref: '#/components/schemas/Uuid'
+        - name: sort
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [-priority, priority, name, -name, created_at, -created_at]
+            default: -priority
+      responses:
+        '200':
+          description: A page of routes.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data, meta]
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Route'
+                  meta:
+                    $ref: '#/components/schemas/CursorMeta'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+    post:
+      tags: [Routes]
+      operationId: createRoute
+      summary: Create a route
+      description: |
+        Owner, admin or editor. `service_id` must be a non-deleted service in the **same
+        environment** (otherwise 422 on `service_id`, identical for other tenants' IDs).
+        Collisions (same priority, path_match and path, overlapping methods) → 409
+        `route_conflict` with `details.conflicts`. More than 200 routes → 422
+        `limit_exceeded`. Audited as `route.created`.
+      security:
+        - sessionCookie: []
+          xsrfHeader: []
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateRouteRequest'
+      responses:
+        '201':
+          description: Route created.
+          headers:
+            Location:
+              $ref: '#/components/headers/Location'
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: '#/components/schemas/Route'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/RouteConflict'
+        '419':
+          $ref: '#/components/responses/CsrfTokenMismatch'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+
+  /api/v1/routes/{route}:
+    parameters:
+      - $ref: '#/components/parameters/RouteId'
+    get:
+      tags: [Routes]
+      operationId: getRoute
+      summary: Get a route
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+      responses:
+        '200':
+          description: The route.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: '#/components/schemas/Route'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    patch:
+      tags: [Routes]
+      operationId: updateRoute
+      summary: Update a route
+      description: |
+        Owner, admin or editor. Requires current `version`. The collision check runs against
+        the route's resulting state. Setting `path_match` to `exact` while `prefix_rewrite`
+        is non-null → 422 (send `prefix_rewrite: null` in the same request). Audited as
+        `route.updated`.
+      security:
+        - sessionCookie: []
+          xsrfHeader: []
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateRouteRequest'
+      responses:
+        '200':
+          description: Updated route.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: '#/components/schemas/Route'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/RouteConflict'
+        '419':
+          $ref: '#/components/responses/CsrfTokenMismatch'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+    delete:
+      tags: [Routes]
+      operationId: deleteRoute
+      summary: Delete a route
+      description: |
+        Owner, admin or editor. Soft delete. The gateway keeps serving it until the next
+        publish. Audited as `route.deleted`.
+      security:
+        - sessionCookie: []
+          xsrfHeader: []
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+      responses:
+        '204':
+          $ref: '#/components/responses/NoContent'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '419':
+          $ref: '#/components/responses/CsrfTokenMismatch'
+
+  # ---------------------------------------------------------------- Phase 2: configurations
+  /api/v1/environments/{environment}/configurations:
+    parameters:
+      - $ref: '#/components/parameters/EnvironmentId'
+    get:
+      tags: [Configurations]
+      operationId: listConfigurationVersions
+      summary: Configuration version history of an environment
+      description: Any member. Default sort `-number`. Snapshots are not included (use `GET /configurations/{id}`).
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Cursor'
+        - name: sort
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [-number, number]
+            default: -number
+      responses:
+        '200':
+          description: A page of configuration versions.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data, meta]
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/ConfigurationVersion'
+                  meta:
+                    $ref: '#/components/schemas/CursorMeta'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+
+  /api/v1/environments/{environment}/configurations/validate:
+    parameters:
+      - $ref: '#/components/parameters/EnvironmentId'
+    post:
+      tags: [Configurations]
+      operationId: validateConfiguration
+      summary: Validate the current draft (no side effects)
+      description: |
+        Any member. Runs the full domain validation of the environment's current services and
+        routes (schema, references, collisions, limits, destination rules with live DNS
+        resolution), renders the fragment and diffs it against the environment's
+        **effective** version (in-flight deployment if any, else current applied;
+        docs/DOMAIN_MODEL.md §5.6). Writes nothing, creates no audit row. An invalid draft
+        is a successful validation call: **200 with `valid: false`** and `problems`.
+        Request body is ignored (send `{}`).
+      security:
+        - sessionCookie: []
+          xsrfHeader: []
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+      responses:
+        '200':
+          description: Validation result.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: '#/components/schemas/ConfigurationValidation'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '419':
+          $ref: '#/components/responses/CsrfTokenMismatch'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+
+  /api/v1/environments/{environment}/configurations/publish:
+    parameters:
+      - $ref: '#/components/parameters/EnvironmentId'
+    post:
+      tags: [Configurations]
+      operationId: publishConfiguration
+      summary: Publish the current draft
+      description: |
+        Owner, admin or editor. Requires `Idempotency-Key`. In one transaction under the
+        environment publish lock: validate, render, create an immutable configuration version
+        (`source: publish`), create a `queued` deployment, write audit
+        `configuration.published`; then enqueue the reconciler. Returns **202** with the
+        deployment; poll `GET /deployments/{id}`.
+
+        Errors: draft invalid → 422 `configuration_invalid` with `details.problems`
+        (same items as validate). Candidate digest equal to the effective version → 409
+        `no_changes` (`details.configuration_version_id`). Idempotency: missing/invalid key →
+        400 `idempotency_key_required`; same key + different body → 422
+        `idempotency_key_reused`; same key in flight → 409 `idempotency_key_in_flight`;
+        same key + same body → original status and body replayed.
+        Another deployment in flight for this environment is **not** an error: the new one
+        queues and older still-queued ones become `superseded`.
+      security:
+        - sessionCookie: []
+          xsrfHeader: []
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PublishConfigurationRequest'
+      responses:
+        '202':
+          $ref: '#/components/responses/DeploymentAccepted'
+        '400':
+          $ref: '#/components/responses/IdempotencyKeyRequired'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '419':
+          $ref: '#/components/responses/CsrfTokenMismatch'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+
+  /api/v1/environments/{environment}/configurations/rollback:
+    parameters:
+      - $ref: '#/components/parameters/EnvironmentId'
+    post:
+      tags: [Configurations]
+      operationId: rollbackConfiguration
+      summary: Roll back to a prior configuration version
+      description: |
+        Owner, admin or editor. Requires `Idempotency-Key`. `configuration_version_id` must be
+        a version of **this** environment; any other ID (other environment, other tenant,
+        unknown) → 422 `validation_failed` on `configuration_version_id` with one identical
+        message. The version's `spec` is copied into a **new** version (`source: rollback`,
+        `rolled_back_from_version_id` set), re-validated with the current rules (destinations,
+        limits, hostname) and re-rendered, then deployed exactly like publish. History is never
+        mutated. Rollback does **not** change the draft (services/routes tables); after a
+        rollback, validate shows the draft's difference from the rolled-back config.
+        Audited as `configuration.rolled_back`. Error codes as for publish
+        (`configuration_invalid`, `no_changes`, idempotency codes).
+      security:
+        - sessionCookie: []
+          xsrfHeader: []
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RollbackConfigurationRequest'
+      responses:
+        '202':
+          $ref: '#/components/responses/DeploymentAccepted'
+        '400':
+          $ref: '#/components/responses/IdempotencyKeyRequired'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '419':
+          $ref: '#/components/responses/CsrfTokenMismatch'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+
+  /api/v1/configurations/{configuration}:
+    parameters:
+      - $ref: '#/components/parameters/ConfigurationId'
+    get:
+      tags: [Configurations]
+      operationId: getConfigurationVersion
+      summary: Get a configuration version with its snapshot
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+      responses:
+        '200':
+          description: The version including `spec` and the rendered `fragment`.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: '#/components/schemas/ConfigurationVersionDetail'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /api/v1/configurations/{configuration}/diff:
+    parameters:
+      - $ref: '#/components/parameters/ConfigurationId'
+    get:
+      tags: [Configurations]
+      operationId: diffConfigurationVersions
+      summary: Structured diff between two versions of one environment
+      description: |
+        Changes **from** `against` **to** `{configuration}`. `against` defaults to the version
+        with `number - 1` (or the empty configuration for number 1). `against` must belong to
+        the same environment; otherwise 422 `validation_failed` on `against` (identical message
+        for unknown and other-tenant IDs).
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - name: against
+          in: query
+          required: false
+          schema:
+            $ref: '#/components/schemas/Uuid'
+      responses:
+        '200':
+          description: The diff.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: '#/components/schemas/ConfigurationDiff'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+
+  # ---------------------------------------------------------------- Phase 2: deployments
+  /api/v1/environments/{environment}/deployments:
+    parameters:
+      - $ref: '#/components/parameters/EnvironmentId'
+    get:
+      tags: [Deployments]
+      operationId: listDeployments
+      summary: Deployments of an environment
+      description: Any member. Default sort `-queued_at`.
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Cursor'
+        - name: state
+          in: query
+          required: false
+          schema:
+            $ref: '#/components/schemas/DeploymentState'
+        - name: sort
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [-queued_at, queued_at]
+            default: -queued_at
+      responses:
+        '200':
+          description: A page of deployments.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data, meta]
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Deployment'
+                  meta:
+                    $ref: '#/components/schemas/CursorMeta'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+
+  /api/v1/deployments/{deployment}:
+    parameters:
+      - $ref: '#/components/parameters/DeploymentId'
+    get:
+      tags: [Deployments]
+      operationId: getDeployment
+      summary: Get a deployment (poll target after publish/rollback)
+      description: |
+        Any member. While the state is `queued`, `writing` or `observing` the response carries
+        `Retry-After: 1`. States and reasons: docs/GATEWAY_CONTRACT.md §7–§8.
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+      responses:
+        '200':
+          description: The deployment.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+            Retry-After:
+              $ref: '#/components/headers/Retry-After'
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: '#/components/schemas/Deployment'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  # ---------------------------------------------------------------- Phase 2: gateway nodes
+  /api/v1/environments/{environment}/gateway-nodes:
+    parameters:
+      - $ref: '#/components/parameters/EnvironmentId'
+    get:
+      tags: [Gateway nodes]
+      operationId: listGatewayNodes
+      summary: Gateway nodes as seen by this environment (desired vs applied)
+      description: |
+        Any member. One entry per Envoy node (one in Phase 2), projected through this
+        environment. `status` is never `healthy` while `stale` is true. Rules:
+        docs/GATEWAY_CONTRACT.md §11. Sorted by `node_id`.
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Cursor'
+      responses:
+        '200':
+          description: Gateway node status for this environment.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data, meta]
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/GatewayNodeStatus'
+                  meta:
+                    $ref: '#/components/schemas/CursorMeta'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
 
 components:
   securitySchemes:
@@ -787,6 +1573,42 @@ components:
         type: string
         enum: [name, -name, created_at, -created_at]
         default: name
+    ServiceId:
+      name: service
+      in: path
+      required: true
+      schema:
+        $ref: '#/components/schemas/Uuid'
+    RouteId:
+      name: route
+      in: path
+      required: true
+      schema:
+        $ref: '#/components/schemas/Uuid'
+    ConfigurationId:
+      name: configuration
+      in: path
+      required: true
+      schema:
+        $ref: '#/components/schemas/Uuid'
+    DeploymentId:
+      name: deployment
+      in: path
+      required: true
+      schema:
+        $ref: '#/components/schemas/Uuid'
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      description: |
+        Client-generated key (use a UUID). Scope (user, environment, endpoint, key), retained
+        24 h. Missing or invalid → 400 `idempotency_key_required`.
+      schema:
+        type: string
+        minLength: 1
+        maxLength: 128
+        pattern: '^[A-Za-z0-9_-]{1,128}$'
 
   responses:
     NoContent:
@@ -839,7 +1661,10 @@ components:
     Conflict:
       description: |
         Conflicts with current state. `code` is one of `stale_version` (details.current_version),
-        `last_owner`, `resource_not_empty`, `conflict` (e.g. unique slug lost a race).
+        `last_owner`, `resource_not_empty`, `conflict` (e.g. unique name/slug lost a race).
+        Phase 2 adds `resource_in_use` (service referenced by routes; details.route_ids),
+        `environment_published`, `no_changes` (details.configuration_version_id = effective
+        version), `idempotency_key_in_flight`.
       headers:
         X-Request-Id:
           $ref: '#/components/headers/X-Request-Id'
@@ -891,6 +1716,103 @@ components:
         application/json:
           schema:
             $ref: '#/components/schemas/ErrorResponse'
+
+    UnprocessableEntity:
+      description: |
+        Semantic or validation failure. `code` is one of `validation_failed` (field errors),
+        `destination_not_allowed` (field errors on `targets.N.host`/`targets.N.port`,
+        `details.targets[] = {index, reason}`), `limit_exceeded` (`details.limit`,
+        `details.max`), `configuration_invalid` (`details.problems[]`, items
+        `ConfigurationProblem`), `idempotency_key_reused`.
+      headers:
+        X-Request-Id:
+          $ref: '#/components/headers/X-Request-Id'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          examples:
+            destination_not_allowed:
+              value:
+                error:
+                  code: destination_not_allowed
+                  message: One or more upstream targets are not allowed destinations.
+                  request_id: 0193a6b2-7c1e-7a3b-9f10-2b6f4b8e2d11
+                  fields:
+                    targets.0.host:
+                      - This destination is not allowed (resolves to a non-public address).
+                  details:
+                    targets:
+                      - index: 0
+                        reason: resolves_to_denied_range
+            configuration_invalid:
+              value:
+                error:
+                  code: configuration_invalid
+                  message: The configuration is invalid and was not published.
+                  request_id: 0193a6b2-7c1e-7a3b-9f10-2b6f4b8e2d11
+                  details:
+                    problems:
+                      - code: destination_not_allowed
+                        message: This destination is not allowed (not on the allowlist).
+                        resource_type: service
+                        resource_id: 01938f4e-1a00-7000-8000-00000000b001
+                        field: targets.0.host
+                        reason: not_on_allowlist
+    RouteConflict:
+      description: |
+        `code` = `route_conflict` (another route has the same priority, path_match and path
+        with overlapping methods; `details.conflicts` sorted by `route_id`), or
+        `stale_version` on PATCH.
+      headers:
+        X-Request-Id:
+          $ref: '#/components/headers/X-Request-Id'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          example:
+            error:
+              code: route_conflict
+              message: Another route in this environment matches the same requests.
+              request_id: 0193a6b2-7c1e-7a3b-9f10-2b6f4b8e2d11
+              details:
+                conflicts:
+                  - route_id: 01938f4e-1a00-7000-8000-00000000c001
+                    name: users
+                    priority: 10
+                    path_match: prefix
+                    path: /api/users
+                    overlapping_methods: [GET]
+    IdempotencyKeyRequired:
+      description: '`Idempotency-Key` header missing or invalid. `code` = `idempotency_key_required` (or `bad_request` for malformed JSON).'
+      headers:
+        X-Request-Id:
+          $ref: '#/components/headers/X-Request-Id'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    DeploymentAccepted:
+      description: Accepted. Body is the queued deployment; poll `Location`.
+      headers:
+        Location:
+          description: '`/api/v1/deployments/{id}`'
+          schema:
+            type: string
+            format: uri-reference
+        Retry-After:
+          $ref: '#/components/headers/Retry-After'
+        X-Request-Id:
+          $ref: '#/components/headers/X-Request-Id'
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [data]
+            properties:
+              data:
+                $ref: '#/components/schemas/Deployment'
 
   schemas:
     Uuid:
@@ -1149,7 +2071,7 @@ components:
 
     Environment:
       type: object
-      required: [id, organization_id, project_id, name, slug, description, version, created_at, updated_at]
+      required: [id, organization_id, project_id, name, slug, description, gateway_hostname, version, created_at, updated_at]
       properties:
         id:
           $ref: '#/components/schemas/Uuid'
@@ -1166,6 +2088,14 @@ components:
         description:
           type: [string, 'null']
           maxLength: 1000
+        gateway_hostname:
+          type: string
+          readOnly: true
+          maxLength: 132
+          description: |
+            Phase 2. Derived, read-only gateway host `{environment.slug}.{project.slug}.{organization.slug}.localhost`
+            (send requests to `http://<gateway_hostname>:8080`). Not stored; all slugs are immutable.
+          examples: [dev.payments.acme.localhost]
         version:
           $ref: '#/components/schemas/Version'
         created_at:
@@ -1199,3 +2129,714 @@ components:
           maxLength: 1000
         version:
           $ref: '#/components/schemas/Version'
+
+    # ------------------------------------------------------------ Phase 2 schemas
+    Sha256Hex:
+      type: string
+      pattern: '^[0-9a-f]{64}$'
+      description: Lower-case hex SHA-256.
+    UserRef:
+      type: [object, 'null']
+      required: [id, name]
+      description: Actor reference; `null` for system actions or if the user is not visible.
+      properties:
+        id:
+          $ref: '#/components/schemas/Uuid'
+        name:
+          type: string
+
+    UpstreamHost:
+      type: string
+      minLength: 1
+      maxLength: 253
+      pattern: '^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*$'
+      description: |
+        Lower-case RFC 1123 hostname or canonical dotted-quad IPv4 (a host whose last label is
+        numeric must be four decimal octets without leading zeros). No IPv6, port, scheme,
+        userinfo, trailing dot or IDN. Destination rules (allowlist, denied ranges, DNS,
+        internal names, denied ports) are applied on top: docs/GATEWAY_CONTRACT.md §9.
+      examples: [upstream-rest]
+    UpstreamTarget:
+      type: object
+      required: [host, port, weight]
+      properties:
+        host:
+          $ref: '#/components/schemas/UpstreamHost'
+        port:
+          type: integer
+          minimum: 1
+          maximum: 65535
+          description: 'Denied: 22, 23, 25, 2375, 2376, 3000, 5432, 6379, 8000, 9901 (422 `destination_not_allowed`, reason `port_denied`).'
+        weight:
+          type: integer
+          minimum: 1
+          maximum: 100
+          default: 100
+          description: Envoy endpoint `load_balancing_weight` (round robin).
+    UpstreamTargetInput:
+      type: object
+      required: [host, port]
+      properties:
+        host:
+          $ref: '#/components/schemas/UpstreamHost'
+        port:
+          type: integer
+          minimum: 1
+          maximum: 65535
+        weight:
+          type: integer
+          minimum: 1
+          maximum: 100
+          default: 100
+    UpstreamTargetList:
+      type: array
+      minItems: 1
+      maxItems: 16
+      description: Unique by (host, port). Returned sorted by (host, port).
+      items:
+        $ref: '#/components/schemas/UpstreamTargetInput'
+    ServiceProtocol:
+      type: string
+      enum: [http1]
+      description: Upstream protocol. Phase 2 supports HTTP/1.1 only; enum is extensible (`http2`, `grpc` later).
+    ConnectTimeoutMs:
+      type: integer
+      minimum: 100
+      maximum: 10000
+      default: 2000
+      description: Envoy cluster `connect_timeout`.
+    RequestTimeoutMs:
+      type: integer
+      minimum: 100
+      maximum: 300000
+      default: 15000
+      description: Envoy route `timeout` for every route targeting this service.
+
+    Service:
+      type: object
+      required: [id, organization_id, environment_id, name, description, protocol, connect_timeout_ms, request_timeout_ms, targets, route_count, version, created_at, updated_at]
+      properties:
+        id:
+          $ref: '#/components/schemas/Uuid'
+        organization_id:
+          $ref: '#/components/schemas/Uuid'
+        environment_id:
+          $ref: '#/components/schemas/Uuid'
+        name:
+          type: string
+          minLength: 1
+          maxLength: 120
+        description:
+          type: [string, 'null']
+          maxLength: 1000
+        protocol:
+          $ref: '#/components/schemas/ServiceProtocol'
+        connect_timeout_ms:
+          $ref: '#/components/schemas/ConnectTimeoutMs'
+        request_timeout_ms:
+          $ref: '#/components/schemas/RequestTimeoutMs'
+        targets:
+          type: array
+          minItems: 1
+          maxItems: 16
+          items:
+            $ref: '#/components/schemas/UpstreamTarget'
+        route_count:
+          type: integer
+          minimum: 0
+          description: Number of non-deleted routes targeting this service.
+        version:
+          $ref: '#/components/schemas/Version'
+        created_at:
+          $ref: '#/components/schemas/Timestamp'
+        updated_at:
+          $ref: '#/components/schemas/Timestamp'
+    CreateServiceRequest:
+      type: object
+      required: [name, targets]
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 120
+        description:
+          type: [string, 'null']
+          maxLength: 1000
+        protocol:
+          $ref: '#/components/schemas/ServiceProtocol'
+        connect_timeout_ms:
+          $ref: '#/components/schemas/ConnectTimeoutMs'
+        request_timeout_ms:
+          $ref: '#/components/schemas/RequestTimeoutMs'
+        targets:
+          $ref: '#/components/schemas/UpstreamTargetList'
+    UpdateServiceRequest:
+      type: object
+      required: [version]
+      minProperties: 2
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 120
+        description:
+          type: [string, 'null']
+          maxLength: 1000
+        connect_timeout_ms:
+          $ref: '#/components/schemas/ConnectTimeoutMs'
+        request_timeout_ms:
+          $ref: '#/components/schemas/RequestTimeoutMs'
+        targets:
+          $ref: '#/components/schemas/UpstreamTargetList'
+        version:
+          $ref: '#/components/schemas/Version'
+
+    RouteMethods:
+      type: array
+      minItems: 1
+      maxItems: 7
+      uniqueItems: true
+      description: |
+        Non-empty set of methods, or exactly `["*"]` for any method (`*` cannot be combined).
+        Duplicates → 422. Responses return methods sorted alphabetically.
+      items:
+        type: string
+        enum: [GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS, '*']
+      examples:
+        - [GET, POST]
+        - ['*']
+    PathMatch:
+      type: string
+      enum: [prefix, exact]
+      description: '`prefix` matches the path and its sub-paths on `/` boundaries (`/api` matches `/api`, `/api/x`, not `/apiv2`). `exact` matches only the path.'
+    RoutePath:
+      type: string
+      minLength: 1
+      maxLength: 512
+      pattern: '^(/|(/[A-Za-z0-9._~-]+)+/?)$'
+      not:
+        pattern: '(^|/)\.\.?(/|$)'
+      description: |
+        Starts with `/`; characters `A-Z a-z 0-9 . _ ~ - /` only (so no `%`-encoding, `?`, `#`,
+        `;`, `\`, spaces); no empty segment (`//`); no `.` or `..` segment. With
+        `path_match: prefix` it must not end in `/` unless it is exactly `/`. Case-sensitive.
+      examples: [/api/users]
+    PrefixRewrite:
+      type: [string, 'null']
+      maxLength: 512
+      pattern: '^(/|(/[A-Za-z0-9._~-]+)+)$'
+      description: |
+        Replaces the matched prefix in the upstream path. Only with `path_match: prefix`; same
+        grammar as `RoutePath` and no trailing `/` (except exactly `/`, which strips the
+        prefix: `/api/x` → `/x`). Must differ from `path`. Rendering: docs/GATEWAY_CONTRACT.md §5.2.
+    RoutePriority:
+      type: integer
+      minimum: 0
+      maximum: 1000
+      default: 0
+      description: Higher is evaluated first.
+
+    Route:
+      type: object
+      required: [id, organization_id, environment_id, service_id, name, description, methods, path_match, path, priority, prefix_rewrite, version, created_at, updated_at]
+      properties:
+        id:
+          $ref: '#/components/schemas/Uuid'
+        organization_id:
+          $ref: '#/components/schemas/Uuid'
+        environment_id:
+          $ref: '#/components/schemas/Uuid'
+        service_id:
+          $ref: '#/components/schemas/Uuid'
+        name:
+          type: string
+          minLength: 1
+          maxLength: 120
+        description:
+          type: [string, 'null']
+          maxLength: 1000
+        methods:
+          $ref: '#/components/schemas/RouteMethods'
+        path_match:
+          $ref: '#/components/schemas/PathMatch'
+        path:
+          $ref: '#/components/schemas/RoutePath'
+        priority:
+          $ref: '#/components/schemas/RoutePriority'
+        prefix_rewrite:
+          $ref: '#/components/schemas/PrefixRewrite'
+        version:
+          $ref: '#/components/schemas/Version'
+        created_at:
+          $ref: '#/components/schemas/Timestamp'
+        updated_at:
+          $ref: '#/components/schemas/Timestamp'
+    CreateRouteRequest:
+      type: object
+      required: [name, service_id, methods, path_match, path]
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 120
+        description:
+          type: [string, 'null']
+          maxLength: 1000
+        service_id:
+          $ref: '#/components/schemas/Uuid'
+        methods:
+          $ref: '#/components/schemas/RouteMethods'
+        path_match:
+          $ref: '#/components/schemas/PathMatch'
+        path:
+          $ref: '#/components/schemas/RoutePath'
+        priority:
+          $ref: '#/components/schemas/RoutePriority'
+        prefix_rewrite:
+          $ref: '#/components/schemas/PrefixRewrite'
+    UpdateRouteRequest:
+      type: object
+      required: [version]
+      minProperties: 2
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 120
+        description:
+          type: [string, 'null']
+          maxLength: 1000
+        service_id:
+          $ref: '#/components/schemas/Uuid'
+        methods:
+          $ref: '#/components/schemas/RouteMethods'
+        path_match:
+          $ref: '#/components/schemas/PathMatch'
+        path:
+          $ref: '#/components/schemas/RoutePath'
+        priority:
+          $ref: '#/components/schemas/RoutePriority'
+        prefix_rewrite:
+          $ref: '#/components/schemas/PrefixRewrite'
+        version:
+          $ref: '#/components/schemas/Version'
+
+    ConfigurationSource:
+      type: string
+      enum: [publish, rollback]
+    ConfigurationVersion:
+      type: object
+      required: [id, organization_id, environment_id, number, digest, source, rolled_back_from_version_id, note, renderer_version, service_count, route_count, is_applied, created_by, created_at]
+      properties:
+        id:
+          $ref: '#/components/schemas/Uuid'
+        organization_id:
+          $ref: '#/components/schemas/Uuid'
+        environment_id:
+          $ref: '#/components/schemas/Uuid'
+        number:
+          type: integer
+          minimum: 1
+          description: Per-environment sequence (1, 2, 3, …).
+        digest:
+          $ref: '#/components/schemas/Sha256Hex'
+        source:
+          $ref: '#/components/schemas/ConfigurationSource'
+        rolled_back_from_version_id:
+          type: [string, 'null']
+          format: uuid
+          description: Set iff `source` is `rollback`; always a version of the same environment.
+        note:
+          type: [string, 'null']
+          maxLength: 500
+        renderer_version:
+          type: integer
+          minimum: 1
+        service_count:
+          type: integer
+          minimum: 0
+        route_count:
+          type: integer
+          minimum: 0
+        is_applied:
+          type: boolean
+          description: True iff this is the environment's current applied version.
+        created_by:
+          $ref: '#/components/schemas/UserRef'
+        created_at:
+          $ref: '#/components/schemas/Timestamp'
+    ConfigurationVersionDetail:
+      allOf:
+        - $ref: '#/components/schemas/ConfigurationVersion'
+        - type: object
+          required: [spec, fragment]
+          properties:
+            spec:
+              $ref: '#/components/schemas/ConfigurationSpec'
+            fragment:
+              type: object
+              description: |
+                Rendered Envoy environment fragment, parsed from the canonical bytes
+                (`{"clusters": [...], "virtual_host": {...} | null}`). Shape:
+                docs/GATEWAY_CONTRACT.md §5.2. `digest` is SHA-256 of the canonical bytes, not of
+                this JSON re-serialized.
+              required: [clusters, virtual_host]
+              properties:
+                clusters:
+                  type: array
+                  items:
+                    type: object
+                virtual_host:
+                  type: [object, 'null']
+    ConfigurationSpec:
+      type: object
+      description: Domain-level snapshot, schema_version 1 (docs/DOMAIN_MODEL.md §5.5).
+      required: [schema_version, environment, services, routes]
+      properties:
+        schema_version:
+          type: integer
+          const: 1
+        environment:
+          type: object
+          required: [id, hostname]
+          properties:
+            id:
+              $ref: '#/components/schemas/Uuid'
+            hostname:
+              type: string
+        services:
+          type: array
+          items:
+            $ref: '#/components/schemas/ServiceSnapshot'
+        routes:
+          type: array
+          items:
+            $ref: '#/components/schemas/RouteSnapshot'
+    ServiceSnapshot:
+      type: object
+      required: [id, name, protocol, connect_timeout_ms, request_timeout_ms, targets]
+      properties:
+        id:
+          $ref: '#/components/schemas/Uuid'
+        name:
+          type: string
+        protocol:
+          $ref: '#/components/schemas/ServiceProtocol'
+        connect_timeout_ms:
+          type: integer
+        request_timeout_ms:
+          type: integer
+        targets:
+          type: array
+          items:
+            $ref: '#/components/schemas/UpstreamTarget'
+    RouteSnapshot:
+      type: object
+      required: [id, name, service_id, methods, path_match, path, priority, prefix_rewrite]
+      properties:
+        id:
+          $ref: '#/components/schemas/Uuid'
+        name:
+          type: string
+        service_id:
+          $ref: '#/components/schemas/Uuid'
+        methods:
+          $ref: '#/components/schemas/RouteMethods'
+        path_match:
+          $ref: '#/components/schemas/PathMatch'
+        path:
+          $ref: '#/components/schemas/RoutePath'
+        priority:
+          type: integer
+        prefix_rewrite:
+          $ref: '#/components/schemas/PrefixRewrite'
+
+    FieldChange:
+      type: object
+      required: [field, before, after]
+      properties:
+        field:
+          type: string
+          description: Snapshot field name, e.g. `targets`, `request_timeout_ms`, `methods`, `path`.
+        before:
+          description: Previous value (any JSON type).
+        after:
+          description: New value (any JSON type).
+    ResourceChange:
+      type: object
+      required: [id, name, changes]
+      properties:
+        id:
+          $ref: '#/components/schemas/Uuid'
+        name:
+          type: string
+        changes:
+          type: array
+          description: Sorted by `field`.
+          items:
+            $ref: '#/components/schemas/FieldChange'
+    ServiceDiff:
+      type: object
+      required: [added, removed, changed]
+      description: Each list sorted by `id`.
+      properties:
+        added:
+          type: array
+          items:
+            $ref: '#/components/schemas/ServiceSnapshot'
+        removed:
+          type: array
+          items:
+            $ref: '#/components/schemas/ServiceSnapshot'
+        changed:
+          type: array
+          items:
+            $ref: '#/components/schemas/ResourceChange'
+    RouteDiff:
+      type: object
+      required: [added, removed, changed]
+      description: Each list sorted by `id`.
+      properties:
+        added:
+          type: array
+          items:
+            $ref: '#/components/schemas/RouteSnapshot'
+        removed:
+          type: array
+          items:
+            $ref: '#/components/schemas/RouteSnapshot'
+        changed:
+          type: array
+          items:
+            $ref: '#/components/schemas/ResourceChange'
+    DiffSide:
+      type: object
+      required: [configuration_version_id, number, digest]
+      properties:
+        configuration_version_id:
+          type: [string, 'null']
+          format: uuid
+          description: '`null` for the empty configuration or the unpublished draft.'
+        number:
+          type: [integer, 'null']
+        digest:
+          oneOf:
+            - $ref: '#/components/schemas/Sha256Hex'
+            - type: 'null'
+    ConfigurationDiff:
+      type: object
+      required: [from, to, has_changes, digest_changed, services, routes]
+      description: Domain-level diff keyed by resource id (from `spec`). `has_changes` covers names too; `digest_changed` only gateway-relevant changes.
+      properties:
+        from:
+          $ref: '#/components/schemas/DiffSide'
+        to:
+          $ref: '#/components/schemas/DiffSide'
+        has_changes:
+          type: boolean
+        digest_changed:
+          type: boolean
+        services:
+          $ref: '#/components/schemas/ServiceDiff'
+        routes:
+          $ref: '#/components/schemas/RouteDiff'
+
+    ConfigurationProblem:
+      type: object
+      required: [code, message, resource_type, resource_id, field]
+      properties:
+        code:
+          type: string
+          enum: [validation_failed, destination_not_allowed, route_conflict, reference_invalid, limit_exceeded]
+        message:
+          type: string
+        resource_type:
+          type: string
+          enum: [environment, service, route]
+        resource_id:
+          $ref: '#/components/schemas/Uuid'
+        field:
+          type: [string, 'null']
+          description: Dot path within the resource, e.g. `targets.0.host`, `service_id`.
+        reason:
+          $ref: '#/components/schemas/DestinationReason'
+    DestinationReason:
+      type: string
+      enum: [port_denied, internal_name, not_on_allowlist, ip_denied_range, resolves_to_denied_range, unresolvable]
+    ConfigurationValidation:
+      type: object
+      required: [valid, gateway_hostname, digest, fragment_size_bytes, problems, against, diff]
+      properties:
+        valid:
+          type: boolean
+        gateway_hostname:
+          type: string
+          examples: [dev.payments.acme.localhost]
+        digest:
+          description: Digest of the rendered draft fragment; `null` when invalid.
+          oneOf:
+            - $ref: '#/components/schemas/Sha256Hex'
+            - type: 'null'
+        fragment_size_bytes:
+          type: [integer, 'null']
+        problems:
+          type: array
+          description: Empty iff `valid`. Sorted by (resource_type, resource_id, field, code).
+          items:
+            $ref: '#/components/schemas/ConfigurationProblem'
+        against:
+          $ref: '#/components/schemas/DiffSide'
+        diff:
+          description: Diff from `against` to the draft; present even when invalid.
+          $ref: '#/components/schemas/ConfigurationDiff'
+    PublishConfigurationRequest:
+      type: object
+      properties:
+        note:
+          type: [string, 'null']
+          maxLength: 500
+    RollbackConfigurationRequest:
+      type: object
+      required: [configuration_version_id]
+      properties:
+        configuration_version_id:
+          $ref: '#/components/schemas/Uuid'
+        note:
+          type: [string, 'null']
+          maxLength: 500
+
+    DeploymentState:
+      type: string
+      enum: [queued, writing, observing, applied, failed, superseded]
+      description: |
+        `queued → writing → observing → applied | failed`; `queued → superseded` (a newer
+        deployment of the same environment was queued before this one started);
+        `queued|writing → failed` (render-time checks). Terminal: applied, failed, superseded.
+    DeploymentReason:
+      type: string
+      enum: [envoy_rejected, observe_timeout, gateway_unreachable, destination_not_allowed, digest_mismatch, limit_exceeded, environment_deleted, reconciler_interrupted, write_failed]
+    Deployment:
+      type: object
+      required: [id, organization_id, environment_id, configuration_version_id, configuration_version_number, kind, state, reason, message, rejected_resource, composition_digest, previous_applied_version_id, superseded_by_deployment_id, requested_by, queued_at, writing_at, observing_at, finished_at]
+      properties:
+        id:
+          $ref: '#/components/schemas/Uuid'
+        organization_id:
+          $ref: '#/components/schemas/Uuid'
+        environment_id:
+          $ref: '#/components/schemas/Uuid'
+        configuration_version_id:
+          $ref: '#/components/schemas/Uuid'
+        configuration_version_number:
+          type: integer
+          minimum: 1
+        kind:
+          $ref: '#/components/schemas/ConfigurationSource'
+        state:
+          $ref: '#/components/schemas/DeploymentState'
+        reason:
+          description: Set iff `state` is `failed`.
+          oneOf:
+            - $ref: '#/components/schemas/DeploymentReason'
+            - type: 'null'
+        message:
+          type: [string, 'null']
+          maxLength: 500
+          description: Safe human-readable detail. Never contains IP addresses or other tenants' data.
+        rejected_resource:
+          type: [string, 'null']
+          enum: [cds, rds, null]
+          description: Which Envoy file was rejected (only with reason `envoy_rejected`).
+        composition_digest:
+          description: Gateway-wide `version_info` this deployment wrote (set once composed).
+          oneOf:
+            - $ref: '#/components/schemas/Sha256Hex'
+            - type: 'null'
+        previous_applied_version_id:
+          type: [string, 'null']
+          format: uuid
+        superseded_by_deployment_id:
+          type: [string, 'null']
+          format: uuid
+        requested_by:
+          $ref: '#/components/schemas/UserRef'
+        queued_at:
+          $ref: '#/components/schemas/Timestamp'
+        writing_at:
+          type: [string, 'null']
+          format: date-time
+          description: Global lock acquired, composing.
+        observing_at:
+          type: [string, 'null']
+          format: date-time
+          description: First file renamed; observing Envoy.
+        finished_at:
+          type: [string, 'null']
+          format: date-time
+
+    GatewayNodeHealth:
+      type: string
+      enum: [healthy, stale, unreachable, config_pending, config_rejected]
+    GatewayNodeStatus:
+      type: object
+      required: [node_id, cluster, envoy_version, server_state, last_seen_at, last_attempt_at, stale, stale_after_seconds, status, applied_composition_digest, environment]
+      properties:
+        node_id:
+          type: string
+          examples: [apishield-gateway-1]
+        cluster:
+          type: string
+        envoy_version:
+          type: [string, 'null']
+        server_state:
+          type: [string, 'null']
+          description: Envoy server state from `/server_info` (e.g. `LIVE`).
+        last_seen_at:
+          type: [string, 'null']
+          format: date-time
+          description: Last successful observation.
+        last_attempt_at:
+          type: [string, 'null']
+          format: date-time
+        stale:
+          type: boolean
+          description: True when `last_seen_at` is null or older than `stale_after_seconds`.
+        stale_after_seconds:
+          type: integer
+          examples: [30]
+        status:
+          $ref: '#/components/schemas/GatewayNodeHealth'
+        applied_composition_digest:
+          description: '`version_info` the node serves for both CDS and RDS; `null` if unknown or the two differ (transition).'
+          oneOf:
+            - $ref: '#/components/schemas/Sha256Hex'
+            - type: 'null'
+        environment:
+          type: object
+          required: [desired_configuration_version_id, desired_digest, serving_configuration_version_id, serving_digest, in_sync, latest_deployment_id, latest_deployment_state]
+          properties:
+            desired_configuration_version_id:
+              type: [string, 'null']
+              format: uuid
+            desired_digest:
+              oneOf:
+                - $ref: '#/components/schemas/Sha256Hex'
+                - type: 'null'
+            serving_configuration_version_id:
+              type: [string, 'null']
+              format: uuid
+              description: Version of this environment the node actually serves (from its applied composition).
+            serving_digest:
+              oneOf:
+                - $ref: '#/components/schemas/Sha256Hex'
+                - type: 'null'
+            in_sync:
+              type: boolean
+              description: '`serving_digest == desired_digest` (both null counts as in sync).'
+            latest_deployment_id:
+              type: [string, 'null']
+              format: uuid
+            latest_deployment_state:
+              oneOf:
+                - $ref: '#/components/schemas/DeploymentState'
+                - type: 'null'
