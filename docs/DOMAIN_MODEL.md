@@ -174,6 +174,7 @@ Environment isolation (FR-02): every Phase 2+ environment-owned table references
 | resource_id | uuid | NULL (no FK: polymorphic; resources are soft-deleted, never hard-deleted while referenced) |
 | request_id | varchar(64) | NULL |
 | ip_address | inet | NULL |
+| user_agent | varchar(512) | NULL (truncated) |
 | before | jsonb | NULL, CHECK (before IS NULL OR jsonb_typeof(before) = 'object') — redacted |
 | after | jsonb | NULL, CHECK (after IS NULL OR jsonb_typeof(after) = 'object') — redacted |
 | occurred_at | timestamptz | NOT NULL DEFAULT now() |

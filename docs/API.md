@@ -83,7 +83,9 @@ Every non-2xx response:
   `message`. Initial codes: `unauthenticated`, `forbidden`, `not_found`, `csrf_token_mismatch`,
   `validation_failed`, `invalid_credentials`, `stale_version`, `last_owner`,
   `resource_not_empty`, `conflict`, `idempotency_key_required`, `idempotency_key_in_flight`,
-  `idempotency_key_reused`, `rate_limited`, `server_error`.
+  `idempotency_key_reused`, `rate_limited`, `server_error`. Added in Phase 1 implementation:
+  `bad_request` (400, malformed JSON), `method_not_allowed` (405), `payload_too_large` (413),
+  `unsupported_media_type` (415), `service_unavailable` (503).
 - `message` (string, required): human-readable, safe to display, never contains secrets, SQL,
   stack traces or other tenants' data.
 - `request_id` (string, required): same value as the `X-Request-Id` response header.

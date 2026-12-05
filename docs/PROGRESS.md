@@ -1,6 +1,47 @@
 # Progress
 
-## Current phase: 0 — architecture / design / bootstrap
+## Current phase: 1 — foundation
+
+**Gate verdict: PASS in CI; local check pending.** Every Phase 1 gate item is proven by commands that ran (evidence below). The stack has booted healthy only on GitHub's Ubuntu runners, because OrbStack is still not installed here. `make up` on the owner's Mac is the one remaining check.
+
+Last updated: 2026-12-05.
+
+### Phase 1 gate (PRD §11)
+| Gate item | Evidence | Result |
+|---|---|---|
+| Local Compose healthy | CI job `stack / compose health + e2e` (run 47515917782): 7 services built from source; postgres, redis, backend, horizon and dashboard healthy; migrate exited 0 | Pass on CI runner; not yet run on the owner's Mac |
+| Real login/logout | Playwright: owner signs in, sees the overview, signs out; `/api/v1/me` returns 200 before and 401 after (first-party headers) | Pass |
+| Two tenants isolated | Playwright: Acme owner gets 404 on Globex's organization, and Globex is absent from Acme's list. Pest: cross-tenant 404 for every resource type | Pass |
+| Frontend handles 401/403 | Vitest (91 tests) covers 401 redirect, 403 state, 419 retry; Playwright: viewer project creation → 403 | Pass |
+| Migration and seed reproducible | Fresh volumes in CI: forward-only migrate as `apishield_migrator`, then `db:seed`; Pest runs `migrate:fresh --seed` on Postgres | Pass |
+| Tests pass | 12/12 CI jobs green: Pint, Larastan L8, composer audit, Pest 165 tests on Postgres 18.7, ESLint, tsc, Vitest, build, API-contract check, npm audit, stack + Playwright (9 passed, 1 skipped by design) | Pass |
+
+### Security checks proven in CI
+- Only loopback host bindings; Postgres and Redis are not published.
+- The runtime role `apishield_app` cannot `DELETE FROM audit_logs` (permission denied), cannot drop the append-only trigger (must be owner), and cannot create tables (no CREATE on schema).
+- Redis: ACL users with SHA-256-hashed passwords, default user disabled, `noeviction`.
+
+### Problems found and fixed during Phase 1 (from CI evidence)
+1. Compose pulled `apishield/backend` instead of building it: build moved into the shared service definition.
+2. Dashboard image required a `public/` dir that git doesn't track: created at build time.
+3. Backend image: the non-root user couldn't write `/app`: ownership fixed.
+4. E2E calls without Origin/Referer were (correctly) treated as non-first-party by Sanctum: tests now send browser-equivalent headers, plus a signed-in control so the post-logout 401 is meaningful.
+5. An E2E check used a wrong trigger name with `IF EXISTS`, which would have passed vacuously: it now drops the real trigger and expects failure.
+
+### Known limitations after Phase 1
+- No local `make up` evidence until OrbStack is installed; ports 3000/8000 are taken locally (set `DASHBOARD_PORT` / `MANAGEMENT_API_PORT` in `.env`, and `SANCTUM_STATEFUL_DOMAINS` to match).
+- Contract gaps raised by the frontend: no production-like flag on environments, no organization rename endpoint, no current role on `/me` (the client derives it).
+- Not built: invitations (no API yet), scheduler readiness probe (`apishield:health scheduler`), per-user table density. Seeded rows are not audited.
+- The backend skeleton's `CLAUDE.md`/`AGENTS.md` (Laravel Boost bootstrap) remain untracked pending an owner decision.
+
+### Next: Phase 2 — real gateway (starts only on owner instruction)
+Services, upstream targets, routes, config versions, Envoy renderer and reconciler, and frontend CRUD. Gate: register an upstream, create a route, validate/publish and curl the real gateway; route collisions rejected; invalid config preserves the previous route; rollback tested. Resolve first: the global reconciler lock across environments, and the Envoy admin access mode (unix socket vs network).
+
+---
+
+# Phase 0 record
+
+## Phase 0 — architecture / design / bootstrap
 
 **Gate verdict: PARTIAL.** The documentation, contracts, version pins and app skeletons are done and verified. The gate item "verify dependencies can run locally" **fails**, because Docker/OrbStack is not installed, so no container (Postgres, Redis, Envoy, policy service) has run on this machine. MVP boundaries are awaiting owner approval.
 
