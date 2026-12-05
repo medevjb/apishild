@@ -1,7 +1,15 @@
-import { apiRequest, refreshCsrfCookie } from "./client";
+import { apiRequest, apiRequestWithResponse, refreshCsrfCookie } from "./client";
+import { parseRetryAfter } from "./errors";
 import type { QueryOf, ResponseBody } from "./types";
 import type {
   CreateEnvironmentRequest,
+  CreateRouteRequest,
+  CreateServiceRequest,
+  Deployment,
+  PublishConfigurationRequest,
+  RollbackConfigurationRequest,
+  UpdateRouteRequest,
+  UpdateServiceRequest,
   CreateProjectRequest,
   LoginRequest,
   UpdateEnvironmentRequest,
@@ -15,6 +23,19 @@ import type {
  */
 
 const enc = encodeURIComponent;
+
+/** A 202 publish/rollback response: the deployment plus where and when to poll (docs/API.md §10). */
+export interface AcceptedDeployment {
+  deployment: Deployment;
+  location: string | null;
+  retryAfterSeconds: number | null;
+}
+
+/** One poll of a deployment; `retryAfterSeconds` is set while the state is non-terminal. */
+export interface DeploymentPoll {
+  deployment: Deployment;
+  retryAfterSeconds: number | null;
+}
 
 export const api = {
   csrfCookie: (signal?: AbortSignal) => refreshCsrfCookie(signal),
@@ -103,4 +124,137 @@ export const api = {
 
   deleteEnvironment: (environmentId: string) =>
     apiRequest<void>(`/api/v1/environments/${enc(environmentId)}`, { method: "DELETE" }),
+
+  // ------------------------------------------------------------- Phase 2: services
+  listServices: (environmentId: string, query?: QueryOf<"listServices">, signal?: AbortSignal) =>
+    apiRequest<ResponseBody<"listServices", 200>>(`/api/v1/environments/${enc(environmentId)}/services`, {
+      query,
+      signal,
+    }),
+
+  createService: (environmentId: string, body: CreateServiceRequest) =>
+    apiRequest<ResponseBody<"createService", 201>>(`/api/v1/environments/${enc(environmentId)}/services`, {
+      method: "POST",
+      body,
+    }),
+
+  getService: (serviceId: string, signal?: AbortSignal) =>
+    apiRequest<ResponseBody<"getService", 200>>(`/api/v1/services/${enc(serviceId)}`, { signal }),
+
+  updateService: (serviceId: string, body: UpdateServiceRequest) =>
+    apiRequest<ResponseBody<"updateService", 200>>(`/api/v1/services/${enc(serviceId)}`, {
+      method: "PATCH",
+      body,
+    }),
+
+  deleteService: (serviceId: string) =>
+    apiRequest<void>(`/api/v1/services/${enc(serviceId)}`, { method: "DELETE" }),
+
+  // ------------------------------------------------------------- Phase 2: routes
+  listRoutes: (environmentId: string, query?: QueryOf<"listRoutes">, signal?: AbortSignal) =>
+    apiRequest<ResponseBody<"listRoutes", 200>>(`/api/v1/environments/${enc(environmentId)}/routes`, {
+      query,
+      signal,
+    }),
+
+  createRoute: (environmentId: string, body: CreateRouteRequest) =>
+    apiRequest<ResponseBody<"createRoute", 201>>(`/api/v1/environments/${enc(environmentId)}/routes`, {
+      method: "POST",
+      body,
+    }),
+
+  getRoute: (routeId: string, signal?: AbortSignal) =>
+    apiRequest<ResponseBody<"getRoute", 200>>(`/api/v1/routes/${enc(routeId)}`, { signal }),
+
+  updateRoute: (routeId: string, body: UpdateRouteRequest) =>
+    apiRequest<ResponseBody<"updateRoute", 200>>(`/api/v1/routes/${enc(routeId)}`, {
+      method: "PATCH",
+      body,
+    }),
+
+  deleteRoute: (routeId: string) => apiRequest<void>(`/api/v1/routes/${enc(routeId)}`, { method: "DELETE" }),
+
+  // ------------------------------------------------------------- Phase 2: configurations
+  listConfigurations: (environmentId: string, query?: QueryOf<"listConfigurationVersions">, signal?: AbortSignal) =>
+    apiRequest<ResponseBody<"listConfigurationVersions", 200>>(
+      `/api/v1/environments/${enc(environmentId)}/configurations`,
+      { query, signal },
+    ),
+
+  validateConfiguration: (environmentId: string, signal?: AbortSignal) =>
+    apiRequest<ResponseBody<"validateConfiguration", 200>>(
+      `/api/v1/environments/${enc(environmentId)}/configurations/validate`,
+      { method: "POST", body: {}, signal },
+    ),
+
+  publishConfiguration: (environmentId: string, body: PublishConfigurationRequest, idempotencyKey: string) =>
+    acceptDeployment(`/api/v1/environments/${enc(environmentId)}/configurations/publish`, body, idempotencyKey),
+
+  rollbackConfiguration: (environmentId: string, body: RollbackConfigurationRequest, idempotencyKey: string) =>
+    acceptDeployment(`/api/v1/environments/${enc(environmentId)}/configurations/rollback`, body, idempotencyKey),
+
+  getConfiguration: (configurationId: string, signal?: AbortSignal) =>
+    apiRequest<ResponseBody<"getConfigurationVersion", 200>>(`/api/v1/configurations/${enc(configurationId)}`, {
+      signal,
+    }),
+
+  diffConfigurations: (configurationId: string, against: string | null, signal?: AbortSignal) =>
+    apiRequest<ResponseBody<"diffConfigurationVersions", 200>>(
+      `/api/v1/configurations/${enc(configurationId)}/diff`,
+      { query: { against }, signal },
+    ),
+
+  // ------------------------------------------------------------- Phase 2: deployments, nodes
+  listDeployments: (environmentId: string, query?: QueryOf<"listDeployments">, signal?: AbortSignal) =>
+    apiRequest<ResponseBody<"listDeployments", 200>>(`/api/v1/environments/${enc(environmentId)}/deployments`, {
+      query,
+      signal,
+    }),
+
+  /** Polls a deployment by its same-origin path (from `deploymentPath`). */
+  pollDeployment: async (path: string, signal?: AbortSignal): Promise<DeploymentPoll> => {
+    const response = await apiRequestWithResponse<ResponseBody<"getDeployment", 200>>(path, { signal });
+    return {
+      deployment: response.body.data,
+      retryAfterSeconds: parseRetryAfter(response.headers.get("retry-after")),
+    };
+  },
+
+  listGatewayNodes: (environmentId: string, query?: QueryOf<"listGatewayNodes">, signal?: AbortSignal) =>
+    apiRequest<ResponseBody<"listGatewayNodes", 200>>(`/api/v1/environments/${enc(environmentId)}/gateway-nodes`, {
+      query,
+      signal,
+    }),
 };
+
+async function acceptDeployment(path: string, body: unknown, idempotencyKey: string): Promise<AcceptedDeployment> {
+  const response = await apiRequestWithResponse<ResponseBody<"publishConfiguration", 202>>(path, {
+    method: "POST",
+    body,
+    headers: { "Idempotency-Key": idempotencyKey },
+  });
+  return {
+    deployment: response.body.data,
+    location: response.headers.get("location"),
+    retryAfterSeconds: parseRetryAfter(response.headers.get("retry-after")),
+  };
+}
+
+const DEPLOYMENT_PATH = /^\/api\/v1\/deployments\/[A-Za-z0-9-]+$/;
+
+/**
+ * Same-origin poll path for a deployment. The `Location` header may be absolute (Laravel's own
+ * host); only its path is used, and only if it is a deployment path, so the client never follows
+ * an arbitrary URL. Falls back to the deployment id.
+ */
+export function deploymentPath(location: string | null | undefined, deploymentId: string): string {
+  if (location) {
+    try {
+      const { pathname } = new URL(location, "http://same-origin.invalid");
+      if (DEPLOYMENT_PATH.test(pathname)) return pathname;
+    } catch {
+      // fall through
+    }
+  }
+  return `/api/v1/deployments/${enc(deploymentId)}`;
+}

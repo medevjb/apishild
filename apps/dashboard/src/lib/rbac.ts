@@ -65,3 +65,12 @@ export function lastOwnerReason(target: MemberTarget, ownerCount: number | null)
 export function manageWorkspaceHint(role: Role | null | undefined): string {
   return `Only owners and admins can change this${role ? ` (your role: ${ROLE_LABELS[role]})` : ""}.`;
 }
+
+/** Phase 2: create/update/delete services and routes, publish and roll back (docs/API.md §11). */
+export function canEditGateway(role: Role | null | undefined): boolean {
+  return role === "owner" || role === "admin" || role === "editor";
+}
+
+export function editGatewayHint(role: Role | null | undefined): string {
+  return `Only owners, admins and editors can change gateway configuration${role ? ` (your role: ${ROLE_LABELS[role]})` : ""}.`;
+}

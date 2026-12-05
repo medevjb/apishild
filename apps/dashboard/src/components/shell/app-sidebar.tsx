@@ -34,6 +34,8 @@ import {
 import { NAV_GROUPS, isNavItemActive, type NavItem } from "@/navigation/nav-items";
 import { cn } from "@/lib/utils";
 
+import { ConfigStatusFooter } from "./config-status-footer";
+
 export function AppSidebar() {
   return (
     <Sidebar collapsible="icon">
@@ -64,9 +66,7 @@ export function AppSidebar() {
         </nav>
       </SidebarContent>
       <SidebarFooter className="border-t border-sidebar-border">
-        <p className="px-2 text-xs text-text-muted group-data-[collapsible=icon]:hidden">
-          Gateway config status arrives in Phase 2.
-        </p>
+        <ConfigStatusFooter />
         <CollapseToggle />
       </SidebarFooter>
     </Sidebar>

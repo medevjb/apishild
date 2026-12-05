@@ -10,6 +10,8 @@ import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { ROLE_LABELS, canManageWorkspace } from "@/lib/rbac";
 
+import { GatewayPanels } from "./gateway-panels";
+
 /** Metrics the PRD lists for Overview. No values are shown until real traffic exists. */
 const METRICS = [
   { id: "requests", label: "Requests", icon: ActivityIcon },
@@ -103,22 +105,13 @@ export function OverviewView() {
                 {label}
               </div>
               <p className="mt-2 text-sm font-medium">No traffic data yet</p>
-              <p className="text-xs text-text-muted">The gateway arrives in Phase 2.</p>
+              <p className="text-xs text-text-muted">Traffic metrics arrive in Phase 4.</p>
             </li>
           ))}
         </ul>
       </section>
 
-      <div className="grid gap-3 lg:grid-cols-2">
-        <EmptyState
-          title="No deployments yet"
-          description="Configuration versions, validation and publishing arrive in Phase 2."
-        />
-        <EmptyState
-          title="No gateway nodes"
-          description="Gateway node health (desired vs applied config, last heartbeat) arrives in Phase 2."
-        />
-      </div>
+      {environment ? <GatewayPanels environment={environment} /> : null}
     </div>
   );
 }

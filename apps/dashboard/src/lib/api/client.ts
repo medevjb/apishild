@@ -28,6 +28,15 @@ export interface RequestOptions {
    * The ApiError is still thrown.
    */
   skipUnauthorizedHandler?: boolean;
+  /** Extra request headers (e.g. `Idempotency-Key`). Cannot override Accept/Content-Type/XSRF. */
+  headers?: Record<string, string>;
+}
+
+/** A successful response with its status and headers (for 202 `Location` / `Retry-After`). */
+export interface ApiResponse<T> {
+  status: number;
+  body: T;
+  headers: Headers;
 }
 
 type UnauthorizedHandler = (error: ApiError) => void;
@@ -90,7 +99,7 @@ async function readBody(response: Response): Promise<unknown> {
 }
 
 async function send(method: HttpMethod, url: string, options: RequestOptions): Promise<Response> {
-  const headers: Record<string, string> = { Accept: "application/json" };
+  const headers: Record<string, string> = { ...options.headers, Accept: "application/json" };
   if (options.body !== undefined) headers["Content-Type"] = "application/json";
   if (MUTATING.has(method)) {
     const token = readCookie(XSRF_COOKIE);
@@ -116,6 +125,11 @@ async function send(method: HttpMethod, url: string, options: RequestOptions): P
  * Throws `ApiError` for every non-2xx response.
  */
 export async function apiRequest<T>(path: string, options: RequestOptions = {}): Promise<T> {
+  return (await apiRequestWithResponse<T>(path, options)).body;
+}
+
+/** Like `apiRequest`, but also returns the status and headers of the successful response. */
+export async function apiRequestWithResponse<T>(path: string, options: RequestOptions = {}): Promise<ApiResponse<T>> {
   const method = options.method ?? "GET";
   const url = buildUrl(path, options.query);
 
@@ -141,5 +155,5 @@ export async function apiRequest<T>(path: string, options: RequestOptions = {}):
     throw error;
   }
 
-  return body as T;
+  return { status: response.status, body: body as T, headers: response.headers };
 }

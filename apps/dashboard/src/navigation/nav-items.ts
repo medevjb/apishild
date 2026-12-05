@@ -40,8 +40,8 @@ export const NAV_GROUPS: NavGroup[] = [
     label: "Build",
     items: [
       { id: "overview", title: "Overview", icon: LayoutDashboardIcon, url: "/" },
-      { id: "services", title: "Services", icon: BoxesIcon, availableInPhase: 2 },
-      { id: "routes", title: "Routes", icon: WaypointsIcon, availableInPhase: 2 },
+      { id: "services", title: "Services", icon: BoxesIcon, url: "/services" },
+      { id: "routes", title: "Routes", icon: WaypointsIcon, url: "/routes" },
       { id: "consumers", title: "Consumers", icon: KeyRoundIcon, availableInPhase: 3 },
       { id: "policies", title: "Policies", icon: ShieldCheckIcon, availableInPhase: 3 },
     ],
@@ -52,14 +52,14 @@ export const NAV_GROUPS: NavGroup[] = [
     items: [
       { id: "requests", title: "Request inspector", icon: ActivityIcon, availableInPhase: 4 },
       { id: "analytics", title: "Analytics", icon: BarChart3Icon, availableInPhase: 4 },
-      { id: "gateway-nodes", title: "Gateway nodes", icon: ServerIcon, availableInPhase: 2 },
+      { id: "gateway-nodes", title: "Gateway nodes", icon: ServerIcon, url: "/gateway-nodes" },
     ],
   },
   {
     id: "manage",
     label: "Manage",
     items: [
-      { id: "configurations", title: "Configurations", icon: GitBranchIcon, availableInPhase: 2 },
+      { id: "configurations", title: "Configurations", icon: GitBranchIcon, url: "/configurations" },
       { id: "audit", title: "Audit", icon: ScrollTextIcon, availableInPhase: 4 },
       { id: "settings", title: "Settings", icon: SettingsIcon, url: "/settings" },
     ],
@@ -73,6 +73,12 @@ export const SETTINGS_SECTIONS = [
   { id: "environments", title: "Environments", url: "/settings/environments" },
 ] as const;
 
+
+/** Labels for detail sub-views (the resource name is shown in the page heading). */
+const SUB_VIEW_LABELS: Record<string, (rest: string) => string> = {
+  routes: (rest) => (rest === "new" ? "New route" : "Edit route"),
+  configurations: () => "Version",
+};
 
 export function isNavItemActive(item: NavItem, pathname: string): boolean {
   if (!item.url) return false;
@@ -103,7 +109,11 @@ export function buildBreadcrumbs(
   }
   if (context.project) crumbs.push({ label: context.project, href: "/" });
   const item = NAV_GROUPS.flatMap((g) => g.items).find((i) => isNavItemActive(i, pathname));
-  crumbs.push({ label: item?.title ?? "Not found" });
+  crumbs.push({ label: item?.title ?? "Not found", href: item?.url });
+  const sub = item?.url ? pathname.slice(item.url.length) : "";
+  if (item?.url && item.url !== "/" && sub.length > 1) {
+    crumbs.push({ label: SUB_VIEW_LABELS[item.id]?.(sub.slice(1)) ?? "Details" });
+  }
   // The last crumb is the current page.
   crumbs[crumbs.length - 1] = { label: crumbs[crumbs.length - 1].label };
   return crumbs;

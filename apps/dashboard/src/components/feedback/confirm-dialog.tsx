@@ -29,6 +29,9 @@ export function ConfirmDialog({
   pendingLabel,
   typedConfirmation,
   pending,
+  disabled,
+  tone = "danger",
+  children,
   onConfirm,
 }: {
   open: boolean;
@@ -39,6 +42,12 @@ export function ConfirmDialog({
   pendingLabel?: string;
   typedConfirmation?: string;
   pending?: boolean;
+  /** Blocks the confirm button (e.g. after a conflict that must be resolved first). */
+  disabled?: boolean;
+  /** `primary` for non-destructive but gateway-changing actions such as publish. */
+  tone?: "danger" | "primary";
+  /** Extra controls rendered above the typed confirmation (e.g. a note field). */
+  children?: ReactNode;
   onConfirm: () => void;
 }) {
   const [typed, setTyped] = useState("");
@@ -61,6 +70,7 @@ export function ConfirmDialog({
             <div className="space-y-2 text-sm text-text-muted">{description}</div>
           </AlertDialogDescription>
         </AlertDialogHeader>
+        {children}
         {typedConfirmation !== undefined ? (
           <div className="space-y-1.5">
             <Label htmlFor={inputId}>
@@ -80,8 +90,8 @@ export function ConfirmDialog({
           <AlertDialogCancel disabled={pending}>Cancel</AlertDialogCancel>
           <Button
             type="button"
-            className="bg-danger text-danger-foreground hover:bg-danger/90"
-            disabled={blocked || pending}
+            className={tone === "danger" ? "bg-danger text-danger-foreground hover:bg-danger/90" : undefined}
+            disabled={blocked || pending || disabled}
             onClick={onConfirm}
           >
             {pending ? <Loader2Icon className="animate-spin" aria-hidden /> : null}

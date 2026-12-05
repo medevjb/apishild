@@ -16,6 +16,17 @@ export type KnownErrorCode =
   | "conflict"
   | "rate_limited"
   | "server_error"
+  | "idempotency_key_required"
+  | "idempotency_key_in_flight"
+  | "idempotency_key_reused"
+  // Phase 2 (docs/API.md §13)
+  | "route_conflict"
+  | "destination_not_allowed"
+  | "no_changes"
+  | "configuration_invalid"
+  | "limit_exceeded"
+  | "resource_in_use"
+  | "environment_published"
   | "network_error"
   | "invalid_response";
 
@@ -59,6 +70,46 @@ export function isApiError(value: unknown): value is ApiError {
   return value instanceof ApiError;
 }
 
+/** One entry of `details.conflicts` on a 409 `route_conflict` (docs/API.md §13). */
+export interface RouteConflictDetail {
+  route_id: string;
+  name: string;
+  priority: number;
+  path_match: string;
+  path: string;
+  overlapping_methods: string[];
+}
+
+/** One entry of `details.targets` on a 422 `destination_not_allowed`. */
+export interface DestinationDetail {
+  index: number;
+  reason: string;
+}
+
+export function routeConflicts(error: ApiError): RouteConflictDetail[] {
+  const list = error.details.conflicts;
+  if (!Array.isArray(list)) return [];
+  return list.filter(
+    (item): item is RouteConflictDetail =>
+      isRecord(item) && typeof item.route_id === "string" && typeof item.path === "string",
+  );
+}
+
+export function destinationDetails(error: ApiError): DestinationDetail[] {
+  const list = error.details.targets;
+  if (!Array.isArray(list)) return [];
+  return list.filter(
+    (item): item is DestinationDetail =>
+      isRecord(item) && typeof item.index === "number" && typeof item.reason === "string",
+  );
+}
+
+/** `details.route_ids` of a 409 `resource_in_use`. */
+export function inUseRouteIds(error: ApiError): string[] {
+  const list = error.details.route_ids;
+  return Array.isArray(list) ? list.filter((id): id is string => typeof id === "string") : [];
+}
+
 const FALLBACK_CODE_BY_STATUS: Record<number, string> = {
   401: "unauthenticated",
   403: "forbidden",
@@ -80,7 +131,7 @@ const FALLBACK_MESSAGE_BY_CODE: Record<string, string> = {
   server_error: "The server could not complete the request.",
 };
 
-function parseRetryAfter(header: string | null): number | null {
+export function parseRetryAfter(header: string | null): number | null {
   if (!header) return null;
   const seconds = Number.parseInt(header, 10);
   if (Number.isFinite(seconds) && seconds >= 0) return seconds;
