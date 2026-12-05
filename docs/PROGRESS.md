@@ -20,7 +20,7 @@ Last updated: 2026-12-05.
 | P0-08 | Original design system, tokens, layout, preview | Design | docs/design | Done; tokens wired into dashboard |
 | P0-09 | Owner's dashboard reference: license + dependency review | Lead | docs/adr/0014 | Done (MIT, compatible) |
 | P0-10 | Local startup plan (Compose topology, networks, healthchecks) | Platform | docs/LOCAL_STARTUP.md | Done (plan only) |
-| P0-11 | Threat model, test matrix, SECURITY.md | Security/QA | docs/THREAT_MODEL.md, docs/TEST_MATRIX.md, SECURITY.md | In progress |
+| P0-11 | Threat model (108 threats), test matrix (282 cases), SECURITY.md | Security/QA | docs/THREAT_MODEL.md, docs/TEST_MATRIX.md, SECURITY.md | Done; every threat-model test ID exists in the matrix; all FR-01–FR-20 covered |
 | P0-12 | MVP boundaries | Lead | docs/MVP_SCOPE.md | Proposed, awaiting owner |
 | P0-13 | Containers run locally | Platform | — | **Blocked: OrbStack not installed** |
 
@@ -60,6 +60,16 @@ The first CI run failed on `dashboard / typecheck`: Next.js route types weren't 
 5. Playwright on the host (needs a Chromium download) or in a container.
 6. Theme and table density preferences stored in cookies (not localStorage).
 7. Install Laravel Boost in apps/backend, or delete its bootstrap CLAUDE.md/AGENTS.md.
+8. Separate Postgres roles for migrations vs runtime, so the app user cannot drop the audit append-only trigger.
+9. Envoy admin access: unix socket on a shared volume (preferred by the security review) or the dedicated internal network.
+10. Policy-service authentication: mTLS or a shared secret (Phase 3).
+11. JWKS handling: Laravel fetches through an SSRF-safe client and embeds the keys (security review recommends this) or Envoy fetches from egress-restricted clusters.
+
+## Design issues found in review (to resolve before the phase noted)
+- **Phase 2:** per-environment publishing still writes the shared Envoy cluster and listener files, so writes need a global reconciler lock. One tenant's rejected config must not block others; the ADR-0008/0009 mechanics must cover this.
+- **Phase 2:** an upstream target could point at Envoy's own admin or internal services. The destination allowlist plus network segmentation must reject it (THREAT_MODEL boundary 7).
+- **Phase 3:** Envoy's rate-limit filter fails open by default (`failure_mode_deny: false`). The fail-closed setting must be explicit and tested.
+- **Phase 1:** Horizon's dashboard must be gated even in local mode (DNS-rebinding exposure); local tests switch to Postgres once Compose runs.
 
 ## Next: Phase 1 — foundation (starts only on owner instruction)
 Prerequisite: the owner installs OrbStack (docs/LOCAL_STARTUP.md §1). Then compose.yaml + Dockerfiles verified healthy, Sanctum login/logout, organizations/memberships/projects/environments per docs/openapi.yaml, audit log, two seeded tenants with isolation tests, and the Studio Admin-based shell with real 401/403 handling.
