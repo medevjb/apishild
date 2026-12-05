@@ -1,0 +1,90 @@
+# Reusable SSH deploy workflow.
+#
+# Not triggered by anything yet: it only runs when another workflow calls it
+# (see the commented `deploy-staging` job in ci.yml). The PRD keeps the project
+# local-only for now; this exists so adding a server later is a config change.
+#
+# Required secrets (set on the GitHub Environment you deploy to):
+#   SSH_HOST         server hostname or IP
+#   SSH_USER         deploy user (no root)
+#   SSH_PRIVATE_KEY  private key for that user (ed25519 recommended)
+#   SSH_KNOWN_HOSTS  output of `ssh-keyscan -p <port> <host>`, verified out of band
+# Optional:
+#   SSH_PORT         defaults to 22
+#
+# Host keys are always verified (StrictHostKeyChecking=yes); never disable it.
+
+name: Deploy over SSH
+
+on:
+  workflow_call:
+    inputs:
+      environment:
+        description: GitHub Environment to deploy to (holds secrets and approval rules)
+        type: string
+        required: true
+      remote_command:
+        description: Command run on the server, e.g. "cd /srv/apishield && ./scripts/deploy.sh"
+        type: string
+        required: true
+      ref:
+        description: Git ref the server should deploy (defaults to the triggering commit)
+        type: string
+        required: false
+        default: ""
+    secrets:
+      SSH_HOST:
+        required: true
+      SSH_USER:
+        required: true
+      SSH_PRIVATE_KEY:
+        required: true
+      SSH_KNOWN_HOSTS:
+        required: true
+      SSH_PORT:
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    name: deploy / ${{ inputs.environment }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    environment: ${{ inputs.environment }}
+    concurrency:
+      group: deploy-${{ inputs.environment }}
+      cancel-in-progress: false
+    steps:
+      - name: Configure SSH
+        env:
+          SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+          SSH_KNOWN_HOSTS: ${{ secrets.SSH_KNOWN_HOSTS }}
+        run: |
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$SSH_PRIVATE_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          printf '%s\n' "$SSH_KNOWN_HOSTS" > ~/.ssh/known_hosts
+          chmod 644 ~/.ssh/known_hosts
+
+      - name: Run remote deploy command
+        env:
+          SSH_HOST: ${{ secrets.SSH_HOST }}
+          SSH_USER: ${{ secrets.SSH_USER }}
+          SSH_PORT: ${{ secrets.SSH_PORT }}
+          REMOTE_COMMAND: ${{ inputs.remote_command }}
+          DEPLOY_REF: ${{ inputs.ref || github.sha }}
+        run: |
+          ssh -i ~/.ssh/deploy_key \
+              -p "${SSH_PORT:-22}" \
+              -o StrictHostKeyChecking=yes \
+              -o IdentitiesOnly=yes \
+              -o BatchMode=yes \
+              -o ConnectTimeout=15 \
+              "$SSH_USER@$SSH_HOST" \
+              "DEPLOY_REF=$(printf '%q' "$DEPLOY_REF") $REMOTE_COMMAND"
+
+      - name: Remove SSH key
+        if: always()
+        run: rm -f ~/.ssh/deploy_key

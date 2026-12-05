@@ -1,0 +1,224 @@
+# APIShield CI
+#
+# Every check runs as its own parallel job so a failure points straight at the
+# cause. The final `ci-success` job is the single required status check for
+# branch protection, and the hook for a future deploy job (see the bottom of
+# this file and .github/workflows/deploy-ssh.yml).
+#
+# Third-party actions are pinned to full commit SHAs (tag in the trailing
+# comment). Bump them deliberately, never to a floating tag.
+
+name: CI
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  PHP_VERSION: "8.4"
+  NODE_VERSION: "26"
+
+jobs:
+  # ---------------------------------------------------------------- backend
+  backend-quality:
+    name: backend / ${{ matrix.check }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        check: [pint, larastan, composer-audit]
+    defaults:
+      run:
+        working-directory: apps/backend
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
+        with:
+          php-version: ${{ env.PHP_VERSION }}
+          extensions: intl, pcntl, pdo_pgsql, pgsql, redis, sodium
+          coverage: none
+          tools: composer:v2
+
+      - name: Resolve Composer cache directory
+        id: composer-cache
+        run: echo "dir=$(composer config cache-files-dir)" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.composer-cache.outputs.dir }}
+          key: composer-${{ runner.os }}-${{ hashFiles('apps/backend/composer.lock') }}
+          restore-keys: composer-${{ runner.os }}-
+
+      - name: Install dependencies
+        run: composer install --no-interaction --no-progress --prefer-dist
+
+      - name: Pint (code style)
+        if: matrix.check == 'pint'
+        run: vendor/bin/pint --test
+
+      - name: Larastan (static analysis, level 8)
+        if: matrix.check == 'larastan'
+        run: vendor/bin/phpstan analyse --memory-limit=1G --no-progress
+
+      - name: Composer audit (known vulnerabilities)
+        if: matrix.check == 'composer-audit'
+        run: composer audit --locked
+
+  backend-tests:
+    name: backend / tests (Postgres + Redis)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:18.7-trixie
+        env:
+          # Throwaway credentials for the ephemeral CI database only.
+          POSTGRES_DB: apishield_test
+          POSTGRES_USER: apishield
+          POSTGRES_PASSWORD: apishield
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U apishield -d apishield_test"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+      redis:
+        image: redis:8.12.1-alpine
+        ports: ["6379:6379"]
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    env:
+      DB_CONNECTION: pgsql
+      DB_HOST: 127.0.0.1
+      DB_PORT: "5432"
+      DB_DATABASE: apishield_test
+      DB_USERNAME: apishield
+      DB_PASSWORD: apishield
+      REDIS_HOST: 127.0.0.1
+      REDIS_PORT: "6379"
+    defaults:
+      run:
+        working-directory: apps/backend
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
+        with:
+          php-version: ${{ env.PHP_VERSION }}
+          extensions: intl, pcntl, pdo_pgsql, pgsql, redis, sodium
+          coverage: none
+          tools: composer:v2
+
+      - name: Resolve Composer cache directory
+        id: composer-cache
+        run: echo "dir=$(composer config cache-files-dir)" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.composer-cache.outputs.dir }}
+          key: composer-${{ runner.os }}-${{ hashFiles('apps/backend/composer.lock') }}
+          restore-keys: composer-${{ runner.os }}-
+
+      - name: Install dependencies
+        run: composer install --no-interaction --no-progress --prefer-dist
+
+      - name: Prepare environment
+        run: |
+          cp .env.example .env
+          php artisan key:generate --ansi
+
+      - name: Run migrations against PostgreSQL
+        run: php artisan migrate --force --no-interaction
+
+      - name: Pest
+        run: vendor/bin/pest
+
+  # -------------------------------------------------------------- dashboard
+  dashboard:
+    name: dashboard / ${{ matrix.task }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        task: [lint, typecheck, test, build, npm-audit]
+    defaults:
+      run:
+        working-directory: apps/dashboard
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: apps/dashboard/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci --no-audit --no-fund
+
+      - name: ESLint
+        if: matrix.task == 'lint'
+        run: npm run lint
+
+      - name: TypeScript (strict)
+        if: matrix.task == 'typecheck'
+        run: npm run typecheck
+
+      - name: Vitest
+        if: matrix.task == 'test'
+        run: npm test
+
+      - name: Production build
+        if: matrix.task == 'build'
+        run: npm run build
+
+      - name: npm audit (high and critical)
+        if: matrix.task == 'npm-audit'
+        run: npm audit --audit-level=high
+
+  # ------------------------------------------------------------------ gate
+  ci-success:
+    name: ci-success
+    if: always()
+    needs: [backend-quality, backend-tests, dashboard]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Fail if any required job did not succeed
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "Job results: $RESULTS"
+          for result in $RESULTS; do
+            if [ "$result" != "success" ]; then
+              echo "::error::A required CI job finished with '$result'"
+              exit 1
+            fi
+          done
+
+  # ---------------------------------------------------------------- deploy
+  # Deployment is out of scope for the current phases (PRD §0: local only).
+  # When a server exists, enable SSH deploys by uncommenting this job and
+  # adding the secrets listed in .github/workflows/deploy-ssh.yml to a GitHub
+  # Environment named "staging" (add required reviewers there for approval).
+  #
+  # deploy-staging:
+  #   needs: ci-success
+  #   if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+  #   uses: ./.github/workflows/deploy-ssh.yml
+  #   with:
+  #     environment: staging
+  #     remote_command: cd /srv/apishield && ./scripts/deploy.sh
+  #   secrets: inherit
