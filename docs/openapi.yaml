@@ -1,0 +1,1201 @@
+openapi: 3.1.0
+info:
+  title: APIShield Management API
+  version: 0.1.0-phase1
+  summary: Control-plane API for the APIShield dashboard (Phase 1 contract).
+  description: |
+    Exact contract for Phase 1 only (identity, tenancy, projects, environments).
+    Conventions (error envelope, pagination, concurrency, tenant scoping) are described in
+    docs/API.md. Endpoints for later phases are intentionally absent.
+
+    Authentication is a Laravel Sanctum SPA session cookie. Call `GET /sanctum/csrf-cookie`
+    first, then send the decoded `XSRF-TOKEN` cookie value as `X-XSRF-TOKEN` on every
+    state-changing request.
+
+    Cross-tenant access returns 404 (never 403) to avoid resource enumeration.
+    License: Apache-2.0 is proposed (ADR-0013) and pending owner approval.
+  license:
+    name: Apache-2.0
+    identifier: Apache-2.0
+servers:
+  - url: http://localhost:3000
+    description: Dashboard origin (Next.js rewrites /api/* and /sanctum/* to Laravel). Browser use.
+  - url: http://127.0.0.1:8000
+    description: Laravel management API directly (curl and tests).
+security:
+  - sessionCookie: []
+tags:
+  - name: Auth
+    description: CSRF cookie, login, logout and the current user.
+  - name: Organizations
+    description: Organizations the current user is a member of.
+  - name: Memberships
+    description: Members of an organization and their roles.
+  - name: Projects
+    description: Projects within an organization.
+  - name: Environments
+    description: Environments (e.g. dev, staging) within a project.
+
+paths:
+  /sanctum/csrf-cookie:
+    get:
+      tags: [Auth]
+      operationId: getCsrfCookie
+      summary: Initialise CSRF protection
+      description: Sets the `XSRF-TOKEN` cookie (readable by JS) and the session cookie.
+      security: []
+      responses:
+        '204':
+          description: CSRF cookie set.
+          headers:
+            Set-Cookie:
+              description: '`XSRF-TOKEN` and the session cookie.'
+              schema:
+                type: string
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+
+  /api/v1/auth/login:
+    post:
+      tags: [Auth]
+      operationId: login
+      summary: Sign in with email and password
+      description: |
+        Starts an authenticated session and regenerates the session ID. Unknown email and wrong
+        password produce the same 422 `invalid_credentials` response. Throttled per
+        (normalised email, client IP).
+      security:
+        - xsrfHeader: []
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LoginRequest'
+      responses:
+        '200':
+          description: Signed in. Returns the same body as `GET /api/v1/me`.
+          headers:
+            Set-Cookie:
+              description: Regenerated session cookie and rotated `XSRF-TOKEN`.
+              schema:
+                type: string
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MeResponse'
+        '419':
+          $ref: '#/components/responses/CsrfTokenMismatch'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+
+  /api/v1/auth/logout:
+    post:
+      tags: [Auth]
+      operationId: logout
+      summary: Sign out
+      description: Invalidates the session and rotates the CSRF token.
+      security:
+        - sessionCookie: []
+          xsrfHeader: []
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+      responses:
+        '204':
+          $ref: '#/components/responses/NoContent'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '419':
+          $ref: '#/components/responses/CsrfTokenMismatch'
+
+  /api/v1/me:
+    get:
+      tags: [Auth]
+      operationId: getMe
+      summary: Current user and memberships
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+      responses:
+        '200':
+          description: The authenticated user with all memberships.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MeResponse'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+
+  /api/v1/organizations:
+    get:
+      tags: [Organizations]
+      operationId: listOrganizations
+      summary: List organizations the user belongs to
+      description: Default sort `name`. Only organizations with a membership are returned.
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/Search'
+        - name: sort
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [name, -name, created_at, -created_at]
+            default: name
+      responses:
+        '200':
+          description: A page of organizations.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data, meta]
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Organization'
+                  meta:
+                    $ref: '#/components/schemas/CursorMeta'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+
+  /api/v1/organizations/{organization}:
+    parameters:
+      - $ref: '#/components/parameters/OrganizationId'
+    get:
+      tags: [Organizations]
+      operationId: getOrganization
+      summary: Get an organization
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+      responses:
+        '200':
+          description: The organization.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: '#/components/schemas/Organization'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /api/v1/organizations/{organization}/memberships:
+    parameters:
+      - $ref: '#/components/parameters/OrganizationId'
+    get:
+      tags: [Memberships]
+      operationId: listMemberships
+      summary: List members of an organization
+      description: Any member may list. Default sort `created_at`. `q` searches user name and email.
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/Search'
+        - name: role
+          in: query
+          required: false
+          schema:
+            $ref: '#/components/schemas/Role'
+        - name: sort
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [created_at, -created_at, role, -role]
+            default: created_at
+      responses:
+        '200':
+          description: A page of memberships.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data, meta]
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Membership'
+                  meta:
+                    $ref: '#/components/schemas/CursorMeta'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+
+  /api/v1/memberships/{membership}:
+    parameters:
+      - $ref: '#/components/parameters/MembershipId'
+    patch:
+      tags: [Memberships]
+      operationId: updateMembershipRole
+      summary: Change a member's role
+      description: |
+        Owners may set any role. Admins may change roles among admin/editor/viewer for
+        non-owner members only and cannot grant `owner` (403). The last owner cannot be
+        demoted (409 `last_owner`). Audited as `membership.role_changed`.
+      security:
+        - sessionCookie: []
+          xsrfHeader: []
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateMembershipRequest'
+      responses:
+        '200':
+          description: Updated membership.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: '#/components/schemas/Membership'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '419':
+          $ref: '#/components/responses/CsrfTokenMismatch'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+    delete:
+      tags: [Memberships]
+      operationId: removeMembership
+      summary: Remove a member (or leave)
+      description: |
+        Owners may remove anyone; admins may remove non-owner members; any member may remove
+        their own membership. The last owner cannot be removed (409 `last_owner`).
+        Audited as `membership.removed`.
+      security:
+        - sessionCookie: []
+          xsrfHeader: []
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+      responses:
+        '204':
+          $ref: '#/components/responses/NoContent'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '419':
+          $ref: '#/components/responses/CsrfTokenMismatch'
+
+  /api/v1/organizations/{organization}/projects:
+    parameters:
+      - $ref: '#/components/parameters/OrganizationId'
+    get:
+      tags: [Projects]
+      operationId: listProjects
+      summary: List projects in an organization
+      description: Any member may list. Default sort `name`.
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/Search'
+        - $ref: '#/components/parameters/NameSort'
+      responses:
+        '200':
+          description: A page of projects.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data, meta]
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Project'
+                  meta:
+                    $ref: '#/components/schemas/CursorMeta'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+    post:
+      tags: [Projects]
+      operationId: createProject
+      summary: Create a project
+      description: Owner or admin. Slug unique within the organization. Audited as `project.created`.
+      security:
+        - sessionCookie: []
+          xsrfHeader: []
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateProjectRequest'
+      responses:
+        '201':
+          description: Project created.
+          headers:
+            Location:
+              $ref: '#/components/headers/Location'
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: '#/components/schemas/Project'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '419':
+          $ref: '#/components/responses/CsrfTokenMismatch'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+
+  /api/v1/projects/{project}:
+    parameters:
+      - $ref: '#/components/parameters/ProjectId'
+    get:
+      tags: [Projects]
+      operationId: getProject
+      summary: Get a project
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+      responses:
+        '200':
+          description: The project.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: '#/components/schemas/Project'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    patch:
+      tags: [Projects]
+      operationId: updateProject
+      summary: Update a project
+      description: Owner or admin. Slug is immutable. Requires current `version`. Audited as `project.updated`.
+      security:
+        - sessionCookie: []
+          xsrfHeader: []
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateProjectRequest'
+      responses:
+        '200':
+          description: Updated project.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: '#/components/schemas/Project'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '419':
+          $ref: '#/components/responses/CsrfTokenMismatch'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+    delete:
+      tags: [Projects]
+      operationId: deleteProject
+      summary: Delete a project
+      description: |
+        Owner or admin. Soft delete. Rejected with 409 `resource_not_empty` while the project
+        still has environments. Audited as `project.deleted`.
+      security:
+        - sessionCookie: []
+          xsrfHeader: []
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+      responses:
+        '204':
+          $ref: '#/components/responses/NoContent'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '419':
+          $ref: '#/components/responses/CsrfTokenMismatch'
+
+  /api/v1/projects/{project}/environments:
+    parameters:
+      - $ref: '#/components/parameters/ProjectId'
+    get:
+      tags: [Environments]
+      operationId: listEnvironments
+      summary: List environments in a project
+      description: Any member may list. Default sort `name`.
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/Search'
+        - $ref: '#/components/parameters/NameSort'
+      responses:
+        '200':
+          description: A page of environments.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data, meta]
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Environment'
+                  meta:
+                    $ref: '#/components/schemas/CursorMeta'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+    post:
+      tags: [Environments]
+      operationId: createEnvironment
+      summary: Create an environment
+      description: Owner or admin. Slug unique within the project. Audited as `environment.created`.
+      security:
+        - sessionCookie: []
+          xsrfHeader: []
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateEnvironmentRequest'
+      responses:
+        '201':
+          description: Environment created.
+          headers:
+            Location:
+              $ref: '#/components/headers/Location'
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: '#/components/schemas/Environment'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '419':
+          $ref: '#/components/responses/CsrfTokenMismatch'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+
+  /api/v1/environments/{environment}:
+    parameters:
+      - $ref: '#/components/parameters/EnvironmentId'
+    get:
+      tags: [Environments]
+      operationId: getEnvironment
+      summary: Get an environment
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+      responses:
+        '200':
+          description: The environment.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: '#/components/schemas/Environment'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    patch:
+      tags: [Environments]
+      operationId: updateEnvironment
+      summary: Update an environment
+      description: Owner or admin. Slug is immutable. Requires current `version`. Audited as `environment.updated`.
+      security:
+        - sessionCookie: []
+          xsrfHeader: []
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateEnvironmentRequest'
+      responses:
+        '200':
+          description: Updated environment.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: '#/components/schemas/Environment'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '419':
+          $ref: '#/components/responses/CsrfTokenMismatch'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+    delete:
+      tags: [Environments]
+      operationId: deleteEnvironment
+      summary: Delete an environment
+      description: |
+        Owner or admin. Soft delete. (From Phase 2, deleting an environment with applied
+        gateway configuration will return 409 until it is unpublished.) Audited as
+        `environment.deleted`.
+      security:
+        - sessionCookie: []
+          xsrfHeader: []
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+      responses:
+        '204':
+          $ref: '#/components/responses/NoContent'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '419':
+          $ref: '#/components/responses/CsrfTokenMismatch'
+
+components:
+  securitySchemes:
+    sessionCookie:
+      type: apiKey
+      in: cookie
+      name: apishield_session
+      description: |
+        Laravel session cookie (HttpOnly, SameSite=Lax) established by Sanctum SPA login.
+        The cookie name is configuration (`SESSION_COOKIE`); `apishield_session` is the proposed value.
+    xsrfHeader:
+      type: apiKey
+      in: header
+      name: X-XSRF-TOKEN
+      description: Decoded value of the `XSRF-TOKEN` cookie. Required on all state-changing requests.
+
+  headers:
+    X-Request-Id:
+      description: Request correlation ID (echoed if valid, otherwise generated UUIDv7).
+      schema:
+        type: string
+        pattern: '^[A-Za-z0-9._-]{8,64}$'
+    Location:
+      description: URL of the created resource.
+      schema:
+        type: string
+        format: uri-reference
+    Retry-After:
+      description: Seconds until the request may be retried.
+      schema:
+        type: integer
+        minimum: 1
+
+  parameters:
+    XRequestId:
+      name: X-Request-Id
+      in: header
+      required: false
+      description: Optional client correlation ID. Ignored and replaced if it does not match the pattern.
+      schema:
+        type: string
+        pattern: '^[A-Za-z0-9._-]{8,64}$'
+    OrganizationId:
+      name: organization
+      in: path
+      required: true
+      schema:
+        $ref: '#/components/schemas/Uuid'
+    MembershipId:
+      name: membership
+      in: path
+      required: true
+      schema:
+        $ref: '#/components/schemas/Uuid'
+    ProjectId:
+      name: project
+      in: path
+      required: true
+      schema:
+        $ref: '#/components/schemas/Uuid'
+    EnvironmentId:
+      name: environment
+      in: path
+      required: true
+      schema:
+        $ref: '#/components/schemas/Uuid'
+    Limit:
+      name: limit
+      in: query
+      required: false
+      description: Page size. Values outside 1..100 return 422.
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 100
+        default: 25
+    Cursor:
+      name: cursor
+      in: query
+      required: false
+      description: Opaque cursor from `meta.next_cursor` / `meta.prev_cursor`. Bound to sort and filters.
+      schema:
+        type: string
+        maxLength: 512
+    Search:
+      name: q
+      in: query
+      required: false
+      description: Case-insensitive substring search on name and slug; for memberships, on user name and email.
+      schema:
+        type: string
+        maxLength: 100
+    NameSort:
+      name: sort
+      in: query
+      required: false
+      description: Sort field; `-` prefix for descending. `id` is always appended as a tie-breaker.
+      schema:
+        type: string
+        enum: [name, -name, created_at, -created_at]
+        default: name
+
+  responses:
+    NoContent:
+      description: Success, no body.
+      headers:
+        X-Request-Id:
+          $ref: '#/components/headers/X-Request-Id'
+    Unauthenticated:
+      description: Not authenticated (no or expired session). `code` = `unauthenticated`.
+      headers:
+        X-Request-Id:
+          $ref: '#/components/headers/X-Request-Id'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          example:
+            error:
+              code: unauthenticated
+              message: Unauthenticated.
+              request_id: 0193a6b2-7c1e-7a3b-9f10-2b6f4b8e2d11
+    Forbidden:
+      description: Member of the owning organization, but the role does not permit this action. `code` = `forbidden`.
+      headers:
+        X-Request-Id:
+          $ref: '#/components/headers/X-Request-Id'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          example:
+            error:
+              code: forbidden
+              message: You do not have permission to perform this action.
+              request_id: 0193a6b2-7c1e-7a3b-9f10-2b6f4b8e2d11
+    NotFound:
+      description: Resource does not exist or belongs to an organization the user is not a member of. `code` = `not_found`.
+      headers:
+        X-Request-Id:
+          $ref: '#/components/headers/X-Request-Id'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          example:
+            error:
+              code: not_found
+              message: Resource not found.
+              request_id: 0193a6b2-7c1e-7a3b-9f10-2b6f4b8e2d11
+    Conflict:
+      description: |
+        Conflicts with current state. `code` is one of `stale_version` (details.current_version),
+        `last_owner`, `resource_not_empty`, `conflict` (e.g. unique slug lost a race).
+      headers:
+        X-Request-Id:
+          $ref: '#/components/headers/X-Request-Id'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          example:
+            error:
+              code: stale_version
+              message: This resource was changed by someone else. Reload and try again.
+              request_id: 0193a6b2-7c1e-7a3b-9f10-2b6f4b8e2d11
+              details:
+                current_version: 4
+    CsrfTokenMismatch:
+      description: CSRF token missing or invalid (Laravel status 419). `code` = `csrf_token_mismatch`.
+      headers:
+        X-Request-Id:
+          $ref: '#/components/headers/X-Request-Id'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    ValidationFailed:
+      description: Validation failed. `code` = `validation_failed` (or `invalid_credentials` on login).
+      headers:
+        X-Request-Id:
+          $ref: '#/components/headers/X-Request-Id'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ValidationErrorResponse'
+          example:
+            error:
+              code: validation_failed
+              message: The given data was invalid.
+              request_id: 0193a6b2-7c1e-7a3b-9f10-2b6f4b8e2d11
+              fields:
+                slug:
+                  - The slug has already been taken.
+    TooManyRequests:
+      description: Throttled. `code` = `rate_limited`.
+      headers:
+        Retry-After:
+          $ref: '#/components/headers/Retry-After'
+        X-Request-Id:
+          $ref: '#/components/headers/X-Request-Id'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+
+  schemas:
+    Uuid:
+      type: string
+      format: uuid
+      description: UUIDv7. Opaque to clients.
+      examples: [0193a6b2-7c1e-7a3b-9f10-2b6f4b8e2d11]
+    Timestamp:
+      type: string
+      format: date-time
+      description: RFC 3339 UTC timestamp with `Z`.
+      examples: ['2026-12-05T14:03:07.123Z']
+    Slug:
+      type: string
+      description: Lower-case DNS label, 1-40 chars. Immutable after creation.
+      pattern: '^[a-z0-9]([a-z0-9-]{0,38}[a-z0-9])?$'
+      minLength: 1
+      maxLength: 40
+    Version:
+      type: integer
+      minimum: 1
+      description: Optimistic-concurrency version; incremented on every update.
+    Role:
+      type: string
+      enum: [owner, admin, editor, viewer]
+
+    Error:
+      type: object
+      required: [code, message, request_id]
+      properties:
+        code:
+          type: string
+          description: Stable machine-readable code (see docs/API.md).
+          examples: [not_found]
+        message:
+          type: string
+          description: Human-readable, safe to display.
+        request_id:
+          type: string
+        fields:
+          type: object
+          description: Field path to list of messages (validation errors only).
+          additionalProperties:
+            type: array
+            items:
+              type: string
+        details:
+          type: object
+          description: Code-specific details, e.g. `current_version` for `stale_version`.
+          additionalProperties: true
+    ErrorResponse:
+      type: object
+      required: [error]
+      properties:
+        error:
+          $ref: '#/components/schemas/Error'
+    ValidationErrorResponse:
+      type: object
+      required: [error]
+      properties:
+        error:
+          allOf:
+            - $ref: '#/components/schemas/Error'
+            - type: object
+              required: [fields]
+
+    CursorMeta:
+      type: object
+      required: [limit, next_cursor, prev_cursor]
+      properties:
+        limit:
+          type: integer
+          minimum: 1
+          maximum: 100
+        next_cursor:
+          type: [string, 'null']
+        prev_cursor:
+          type: [string, 'null']
+
+    LoginRequest:
+      type: object
+      required: [email, password]
+      properties:
+        email:
+          type: string
+          format: email
+          maxLength: 254
+        password:
+          type: string
+          minLength: 1
+          maxLength: 1024
+          writeOnly: true
+        remember:
+          type: boolean
+          default: false
+
+    User:
+      type: object
+      required: [id, name, email, created_at, updated_at]
+      properties:
+        id:
+          $ref: '#/components/schemas/Uuid'
+        name:
+          type: string
+          maxLength: 120
+        email:
+          type: string
+          format: email
+        created_at:
+          $ref: '#/components/schemas/Timestamp'
+        updated_at:
+          $ref: '#/components/schemas/Timestamp'
+    UserSummary:
+      type: object
+      required: [id, name, email]
+      properties:
+        id:
+          $ref: '#/components/schemas/Uuid'
+        name:
+          type: string
+        email:
+          type: string
+          format: email
+    OrganizationSummary:
+      type: object
+      required: [id, name, slug]
+      properties:
+        id:
+          $ref: '#/components/schemas/Uuid'
+        name:
+          type: string
+        slug:
+          $ref: '#/components/schemas/Slug'
+    MeMembership:
+      type: object
+      required: [id, role, organization]
+      properties:
+        id:
+          $ref: '#/components/schemas/Uuid'
+        role:
+          $ref: '#/components/schemas/Role'
+        organization:
+          $ref: '#/components/schemas/OrganizationSummary'
+    MeResponse:
+      type: object
+      required: [data]
+      properties:
+        data:
+          type: object
+          required: [user, memberships]
+          properties:
+            user:
+              $ref: '#/components/schemas/User'
+            memberships:
+              type: array
+              items:
+                $ref: '#/components/schemas/MeMembership'
+
+    Organization:
+      type: object
+      required: [id, name, slug, current_user_role, version, created_at, updated_at]
+      properties:
+        id:
+          $ref: '#/components/schemas/Uuid'
+        name:
+          type: string
+          maxLength: 120
+        slug:
+          $ref: '#/components/schemas/Slug'
+        current_user_role:
+          $ref: '#/components/schemas/Role'
+        version:
+          $ref: '#/components/schemas/Version'
+        created_at:
+          $ref: '#/components/schemas/Timestamp'
+        updated_at:
+          $ref: '#/components/schemas/Timestamp'
+
+    Membership:
+      type: object
+      required: [id, organization_id, user, role, version, created_at, updated_at]
+      properties:
+        id:
+          $ref: '#/components/schemas/Uuid'
+        organization_id:
+          $ref: '#/components/schemas/Uuid'
+        user:
+          $ref: '#/components/schemas/UserSummary'
+        role:
+          $ref: '#/components/schemas/Role'
+        version:
+          $ref: '#/components/schemas/Version'
+        created_at:
+          $ref: '#/components/schemas/Timestamp'
+        updated_at:
+          $ref: '#/components/schemas/Timestamp'
+    UpdateMembershipRequest:
+      type: object
+      required: [role, version]
+      properties:
+        role:
+          $ref: '#/components/schemas/Role'
+        version:
+          $ref: '#/components/schemas/Version'
+
+    Project:
+      type: object
+      required: [id, organization_id, name, slug, description, version, created_at, updated_at]
+      properties:
+        id:
+          $ref: '#/components/schemas/Uuid'
+        organization_id:
+          $ref: '#/components/schemas/Uuid'
+        name:
+          type: string
+          minLength: 1
+          maxLength: 120
+        slug:
+          $ref: '#/components/schemas/Slug'
+        description:
+          type: [string, 'null']
+          maxLength: 1000
+        version:
+          $ref: '#/components/schemas/Version'
+        created_at:
+          $ref: '#/components/schemas/Timestamp'
+        updated_at:
+          $ref: '#/components/schemas/Timestamp'
+    CreateProjectRequest:
+      type: object
+      required: [name, slug]
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 120
+        slug:
+          $ref: '#/components/schemas/Slug'
+        description:
+          type: [string, 'null']
+          maxLength: 1000
+    UpdateProjectRequest:
+      type: object
+      required: [version]
+      minProperties: 2
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 120
+        description:
+          type: [string, 'null']
+          maxLength: 1000
+        version:
+          $ref: '#/components/schemas/Version'
+
+    Environment:
+      type: object
+      required: [id, organization_id, project_id, name, slug, description, version, created_at, updated_at]
+      properties:
+        id:
+          $ref: '#/components/schemas/Uuid'
+        organization_id:
+          $ref: '#/components/schemas/Uuid'
+        project_id:
+          $ref: '#/components/schemas/Uuid'
+        name:
+          type: string
+          minLength: 1
+          maxLength: 120
+        slug:
+          $ref: '#/components/schemas/Slug'
+        description:
+          type: [string, 'null']
+          maxLength: 1000
+        version:
+          $ref: '#/components/schemas/Version'
+        created_at:
+          $ref: '#/components/schemas/Timestamp'
+        updated_at:
+          $ref: '#/components/schemas/Timestamp'
+    CreateEnvironmentRequest:
+      type: object
+      required: [name, slug]
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 120
+        slug:
+          $ref: '#/components/schemas/Slug'
+        description:
+          type: [string, 'null']
+          maxLength: 1000
+    UpdateEnvironmentRequest:
+      type: object
+      required: [version]
+      minProperties: 2
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 120
+        description:
+          type: [string, 'null']
+          maxLength: 1000
+        version:
+          $ref: '#/components/schemas/Version'
