@@ -16,7 +16,7 @@ RUN install-php-extensions pdo_pgsql pgsql redis pcntl intl zip opcache bcmath s
  && useradd --uid "${UID}" --gid app --create-home --shell /usr/sbin/nologin app \
  && setcap -r /usr/local/bin/frankenphp \
  && mkdir -p /data/caddy /config/caddy \
- && chown -R app:app /data /config
+ && mkdir -p /app && chown -R app:app /data /config /app
 COPY --from=composer /usr/bin/composer /usr/bin/composer
 WORKDIR /app
 
