@@ -28,6 +28,8 @@ final class DeleteRoute
             $locked = GatewayRoute::query()->whereKey($route->id)->lockForUpdate()->firstOrFail();
             $before = RouteRules::snapshot($locked);
 
+            // Attachments are hard-deleted with the route (DOMAIN_MODEL §6.5).
+            RouteRules::syncPolicies($locked, []);
             $locked->delete();
             $locked->refresh();
 

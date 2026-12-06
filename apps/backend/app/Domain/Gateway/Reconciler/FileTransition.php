@@ -14,8 +14,9 @@ use Closure;
 use Illuminate\Support\Sleep;
 
 /**
- * Moves the files on disk to a target composition with the CDS/RDS ordering of
- * GATEWAY_CONTRACT §1.2, observing each write through the admin socket (§7.2).
+ * Moves the files on disk to a target composition with the CDS/JWT/RDS ordering of
+ * GATEWAY_CONTRACT §1.2 and §13.3, observing each write through the admin socket (§7.2,
+ * ECDS counters for jwt.json).
  * Used for deployments and, with the same table, for LKG restores (§7.3).
  */
 final class FileTransition
@@ -30,35 +31,68 @@ final class FileTransition
     ) {}
 
     /**
-     * The write steps from the clusters currently on disk to $target.
+     * The write steps from the files currently on disk to $target (contract §1.2 amended
+     * by §13.3). CDS is classified by cluster names, JWT independently by provider names;
+     * a name set that only grows (or is unchanged) is written before RDS, one that only
+     * shrinks after it, and a mixed change writes a union before RDS and the final file
+     * after it.
      *
      * @return list<array{resource: string, bytes: string, version: string}>
      */
     public function plan(Composition $target): array
     {
-        $onDisk = $this->files->clustersOnDisk() ?? [];
-        $old = array_map('strval', array_keys($onDisk));
-        $new = $target->clusterNames();
+        $clustersOnDisk = $this->files->clustersOnDisk() ?? [];
+        $providersOnDisk = $this->files->providersOnDisk() ?? [];
+
+        $cdsCase = self::classify(array_map('strval', array_keys($clustersOnDisk)), $target->clusterNames());
+        $jwtCase = self::classify(array_map('strval', array_keys($providersOnDisk)), $target->providerNames());
 
         $cds = ['resource' => 'cds', 'bytes' => $target->cdsBytes(), 'version' => $target->digest];
         $rds = ['resource' => 'rds', 'bytes' => $target->rdsBytes(), 'version' => $target->digest];
+        $jwt = ['resource' => 'jwt', 'bytes' => $target->jwtBytes(), 'version' => $target->digest];
 
+        $steps = [];
+
+        if ($cdsCase === 'grow') {
+            $steps[] = $cds;
+        } elseif ($cdsCase === 'mixed') {
+            $steps[] = ['resource' => 'cds', 'bytes' => $target->transitionalCdsBytes($clustersOnDisk), 'version' => 't:'.$target->digest];
+        }
+
+        if ($jwtCase === 'grow') {
+            $steps[] = $jwt;
+        } elseif ($jwtCase === 'mixed') {
+            $steps[] = ['resource' => 'jwt', 'bytes' => $target->transitionalJwtBytes($providersOnDisk), 'version' => 't:'.$target->digest];
+        }
+
+        $steps[] = $rds;
+
+        if ($cdsCase === 'shrink' || $cdsCase === 'mixed') {
+            $steps[] = $cds;
+        }
+
+        if ($jwtCase === 'shrink' || $jwtCase === 'mixed') {
+            $steps[] = $jwt;
+        }
+
+        return $steps;
+    }
+
+    /**
+     * @param  list<string>  $old
+     * @param  list<string>  $new
+     * @return 'grow'|'shrink'|'mixed'
+     */
+    private static function classify(array $old, array $new): string
+    {
         $added = array_diff($new, $old);
         $removed = array_diff($old, $new);
 
         if ($removed === []) {
-            return [$cds, $rds];            // pure add, or no cluster change
+            return 'grow';      // pure add, or no name change
         }
 
-        if ($added === []) {
-            return [$rds, $cds];            // pure removal
-        }
-
-        return [                            // mixed: union first
-            ['resource' => 'cds', 'bytes' => $target->transitionalCdsBytes($onDisk), 'version' => 't:'.$target->digest],
-            $rds,
-            $cds,
-        ];
+        return $added === [] ? 'shrink' : 'mixed';
     }
 
     /**
@@ -73,8 +107,10 @@ final class FileTransition
         foreach ($this->plan($target) as $step) {
             $resource = $step['resource'];
 
-            if ($this->files->read($resource) === $step['bytes'] && (! $observe || $this->servedVersion($resource) === $step['version'])) {
-                continue;   // identical bytes already loaded by Envoy: nothing to do
+            // Identical bytes already loaded by Envoy: nothing to do. ECDS has no version
+            // readout, so jwt.json is compared by bytes only (contract §13.3).
+            if ($this->files->read($resource) === $step['bytes'] && (! $observe || $resource === 'jwt' || $this->servedVersion($resource) === $step['version'])) {
+                continue;
             }
 
             // Fencing: never write without owning the global lock.
@@ -139,7 +175,8 @@ final class FileTransition
                     return TransitionResult::failure(true, 'envoy_rejected', "Envoy rejected the {$label} update.", $resource);
                 }
 
-                if ($current->versionText === $expected) {
+                // ECDS (jwt): accepted when config_reload moved and config_fail did not.
+                if ($resource === 'jwt' ? $current->updateSuccess > $baseline->updateSuccess : $current->versionText === $expected) {
                     return null;
                 }
             }

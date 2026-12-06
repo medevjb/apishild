@@ -5,32 +5,85 @@ use App\Domain\Gateway\Composition\FragmentEntry;
 use App\Domain\Gateway\Rendering\CanonicalJson;
 use App\Domain\Gateway\Rendering\Duration;
 use App\Domain\Gateway\Rendering\EnvoyFragmentRenderer;
+use App\Domain\Gateway\Rendering\RenderedFragment;
 use App\Domain\Gateway\Spec\Spec;
 use Tests\Support\Gateway\GoldenFixture;
+use Tests\Support\Gateway\GoldenFixtureV2;
 
 /*
-| CFG-04: the renderer and composer reproduce GATEWAY_CONTRACT §6 byte for byte.
+| CFG-04 / CFG-19: the renderer and composer reproduce the contract goldens byte for byte.
+| Renderer 2 adds `typed_per_filter_config` to every route (GATEWAY_CONTRACT §13.4); with
+| that member removed, a Phase 2 spec still renders exactly the §6 (renderer 1) bytes.
 */
 
-it('CFG-04 renders fragment A to the exact golden canonical bytes and digest', function () {
+/** Renderer-2 output of a Phase 2 spec minus the per-route filter config = renderer-1 bytes. */
+function v1Bytes(RenderedFragment $fragment): string
+{
+    $doc = $fragment->decode();
+
+    foreach ($doc['virtual_host']['routes'] ?? [] as $i => $route) {
+        expect($route['typed_per_filter_config'])->toBe(['envoy.filters.http.ext_authz' => [
+            '@type' => 'type.googleapis.com/envoy.extensions.filters.http.ext_authz.v3.ExtAuthzPerRoute',
+            'disabled' => true,
+        ]]);
+        unset($doc['virtual_host']['routes'][$i]['typed_per_filter_config']);
+    }
+
+    return CanonicalJson::encode($doc);
+}
+
+it('CFG-19 renders the §13.11 fragment byte for byte (4,396 bytes, documented digest)', function () {
+    $fragment = (new EnvoyFragmentRenderer)->render(GoldenFixtureV2::spec());
+
+    expect($fragment->size())->toBe(GoldenFixtureV2::FRAGMENT_BYTES)
+        ->and($fragment->digest)->toBe(GoldenFixtureV2::FRAGMENT_DIGEST)
+        ->and((new EnvoyFragmentRenderer)->version())->toBe(2);
+
+    $doc = $fragment->decode();
+    expect(array_column($doc['virtual_host']['routes'], 'name'))->toBe([
+        'rt_01938f4e1a007000800000000000c012', 'rt_01938f4e1a007000800000000000c010', 'rt_01938f4e1a007000800000000000c011',
+    ])->and($doc['jwt_providers'][0]['name'])->toBe('iss_01938f4e1a007000800000000000e001');
+});
+
+it('CFG-19 composes the §13.11 composition digest and jwt.json bytes, and the empty jwt.json', function () {
+    $fragment = (new EnvoyFragmentRenderer)->render(GoldenFixtureV2::spec());
+    $composition = (new Composer)->compose([new FragmentEntry(GoldenFixtureV2::ENV, $fragment->digest, $fragment->bytes)]);
+
+    expect($composition->digest)->toBe(GoldenFixtureV2::COMPOSITION_DIGEST)
+        ->and(hash('sha256', $composition->jwtBytes()))->toBe(GoldenFixtureV2::JWT_SHA256)
+        ->and(json_decode($composition->cdsBytes(), true)['version_info'])->toBe(GoldenFixtureV2::COMPOSITION_DIGEST)
+        ->and(json_decode($composition->rdsBytes(), true)['version_info'])->toBe(GoldenFixtureV2::COMPOSITION_DIGEST)
+        ->and($composition->providerNames())->toBe(['iss_01938f4e1a007000800000000000e001']);
+
+    $empty = (new Composer)->compose([]);
+    expect($empty->jwtBytes())->toBe(GoldenFixtureV2::EMPTY_JWT)
+        ->and(hash('sha256', $empty->jwtBytes()))->toBe(GoldenFixtureV2::EMPTY_JWT_SHA256);
+
+    // A transitional (union) document keeps old providers and is versioned "t:"+digest.
+    $union = json_decode($empty->transitionalJwtBytes($composition->providers), true);
+    expect($union['version_info'])->toBe('t:'.$empty->digest)
+        ->and(array_keys($union['resources'][0]['typed_config']['providers']))->toBe(['iss_01938f4e1a007000800000000000e001']);
+});
+
+it('CFG-04 renders fragment A to the §6 golden bytes once the per-route filter config is removed', function () {
     $fragment = (new EnvoyFragmentRenderer)->render(GoldenFixture::specA());
 
-    expect($fragment->bytes)->toBe(GoldenFixture::FRAGMENT_A)
-        ->and($fragment->digest)->toBe(GoldenFixture::DIGEST_A)
+    expect(v1Bytes($fragment))->toBe(GoldenFixture::FRAGMENT_A)
         ->and(hash('sha256', GoldenFixture::FRAGMENT_A))->toBe(GoldenFixture::DIGEST_A);
 });
 
-it('CFG-04 renders fragment B to the golden digest (regex_rewrite for prefix_rewrite "/")', function () {
+it('CFG-04 renders fragment B to the §6 golden digest (regex_rewrite for prefix_rewrite "/")', function () {
     $fragment = (new EnvoyFragmentRenderer)->render(GoldenFixture::specB());
 
-    expect($fragment->digest)->toBe(GoldenFixture::DIGEST_B)
+    expect(hash('sha256', v1Bytes($fragment)))->toBe(GoldenFixture::DIGEST_B)
         ->and($fragment->bytes)->toContain('"regex_rewrite":{"pattern":{"regex":"^/gql/?"},"substitution":"/"}');
 });
 
 it('CFG-04 composes the golden composition digest, cds.json digest and rds.json document', function () {
+    // The composer takes stored bytes as they are: the §6 renderer-1 fragments.
     $renderer = new EnvoyFragmentRenderer;
-    $a = $renderer->render(GoldenFixture::specA());
-    $b = $renderer->render(GoldenFixture::specB());
+    $a = new RenderedFragment(v1Bytes($renderer->render(GoldenFixture::specA())));
+    $b = new RenderedFragment(v1Bytes($renderer->render(GoldenFixture::specB())));
 
     // Input order must not matter.
     $composition = (new Composer)->compose([
@@ -63,6 +116,7 @@ it('CFG-04 the empty gateway is exactly §6.1 and the empty fragment has the doc
         ->and($composition->cdsBytes())->toBe(GoldenFixture::EMPTY_CDS)
         ->and($composition->rdsBytes())->toBe(GoldenFixture::EMPTY_RDS);
 
+    // The empty fragment (and its digest) is unchanged by renderer 2 (§13.4.1).
     $empty = (new EnvoyFragmentRenderer)->render(Spec::empty(GoldenFixture::ENV_A, 'dev.payments.acme.localhost'));
     expect($empty->bytes)->toBe(Composer::EMPTY_FRAGMENT)
         ->and($empty->digest)->toBe(Composer::EMPTY_FRAGMENT_DIGEST);
@@ -83,14 +137,14 @@ it('CFG-04 rendering is deterministic regardless of input order and across proce
     $renderer = new EnvoyFragmentRenderer;
     expect($renderer->render($shuffled)->bytes)->toBe($renderer->render($spec)->bytes);
 
-    // A second PHP process renders the same bytes.
+    // A second PHP process renders the same bytes (v2 golden, including JWKS and policies).
     $script = sprintf(
         'require %s; echo (new App\Domain\Gateway\Rendering\EnvoyFragmentRenderer)->render(json_decode(%s, true))->digest;',
         var_export(dirname(__DIR__, 3).'/vendor/autoload.php', true),
-        var_export(json_encode($spec), true),
+        var_export(json_encode(GoldenFixtureV2::spec()), true),
     );
     $digest = shell_exec(escapeshellarg(PHP_BINARY).' -r '.escapeshellarg($script));
-    expect($digest)->toBe(GoldenFixture::DIGEST_A);
+    expect($digest)->toBe(GoldenFixtureV2::FRAGMENT_DIGEST);
 });
 
 it('CFG-04 canonical JSON matches Python json.dumps(sort_keys=True, separators=(",", ":"), ensure_ascii=False)', function () {
@@ -99,14 +153,26 @@ it('CFG-04 canonical JSON matches Python json.dumps(sort_keys=True, separators=(
         $this->markTestSkipped('python3 is not installed.');
     }
 
-    $doc = json_decode(GoldenFixture::FRAGMENT_A, true);
+    // The v2 golden carries a JSON document inside a string (local_jwks.inline_string).
+    $doc = (new EnvoyFragmentRenderer)->render(GoldenFixtureV2::spec())->decode();
     $doc['unicode'] = 'größe/€';
     $file = tempnam(sys_get_temp_dir(), 'cfg04');
     file_put_contents($file, json_encode($doc));
     $out = shell_exec(escapeshellarg($python).' -I -c '.escapeshellarg('import json,sys; sys.stdout.write(json.dumps(json.load(open(sys.argv[1], encoding="utf-8")), sort_keys=True, separators=(",", ":"), ensure_ascii=False))').' '.escapeshellarg($file));
     unlink($file);
 
-    expect($out)->toBe(CanonicalJson::encode($doc));
+    expect($out)->toBe(CanonicalJson::encode($doc))
+        ->and(hash('sha256', CanonicalJson::encode((new EnvoyFragmentRenderer)->render(GoldenFixtureV2::spec())->decode())))->toBe(GoldenFixtureV2::FRAGMENT_DIGEST);
+
+    // jwt.json (§13.11) re-canonicalised by Python hashes to the documented digest.
+    $fragment = (new EnvoyFragmentRenderer)->render(GoldenFixtureV2::spec());
+    $jwt = (new Composer)->compose([new FragmentEntry(GoldenFixtureV2::ENV, $fragment->digest, $fragment->bytes)])->jwtBytes();
+    $file = tempnam(sys_get_temp_dir(), 'cfg19');
+    file_put_contents($file, json_encode(json_decode($jwt, true), JSON_PRETTY_PRINT));
+    $jwtOut = shell_exec(escapeshellarg($python).' -I -c '.escapeshellarg('import json,sys; sys.stdout.write(json.dumps(json.load(open(sys.argv[1], encoding="utf-8")), sort_keys=True, separators=(",", ":"), ensure_ascii=False))').' '.escapeshellarg($file));
+    unlink($file);
+
+    expect(hash('sha256', (string) $jwtOut))->toBe(GoldenFixtureV2::JWT_SHA256);
 });
 
 it('formats durations per the contract', function (int $ms, string $expected) {

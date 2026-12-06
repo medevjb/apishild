@@ -57,7 +57,7 @@ final class GatewayRecovery
             // interrupted write). Observed when Envoy is up; written blind when it is not.
             $lkg = $this->reconciler->lastKnownGood();
 
-            if ($this->files->read('cds') !== $lkg->cdsBytes() || $this->files->read('rds') !== $lkg->rdsBytes()) {
+            if ($this->files->read('cds') !== $lkg->cdsBytes() || $this->files->read('rds') !== $lkg->rdsBytes() || $this->files->read('jwt') !== $lkg->jwtBytes()) {
                 $this->transition->apply($lkg, 'sync-'.Str::lower((string) Str::uuid7()), null, $this->tryStats() !== null);
                 $report['files_rewritten'] = true;
             }
@@ -78,8 +78,10 @@ final class GatewayRecovery
     {
         $digest = $deployment->composition_digest;
 
-        // The worker died after Envoy accepted: record it (never applied twice).
-        if ($digest !== null && $stats !== null && $stats->cds->versionText === $digest && $stats->rds->versionText === $digest) {
+        // The worker died after Envoy accepted: record it (never applied twice). jwt.json
+        // has no version readout, so its bytes must equal the candidate's (§13.3).
+        if ($digest !== null && $stats !== null && $stats->cds->versionText === $digest && $stats->rds->versionText === $digest
+            && $this->files->read('jwt') === $this->reconciler->candidateFor($deployment)?->jwtBytes()) {
             $this->deployments->applied($deployment);
 
             return 'applied';

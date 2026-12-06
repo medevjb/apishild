@@ -10,7 +10,7 @@ use Illuminate\Validation\Validator;
 
 final class UpdateRouteRequest extends FormRequest
 {
-    private const FIELDS = ['name', 'description', 'service_id', 'methods', 'path_match', 'path', 'priority', 'prefix_rewrite'];
+    private const FIELDS = ['name', 'description', 'service_id', 'methods', 'path_match', 'path', 'priority', 'prefix_rewrite', 'auth', 'jwt_issuer_id', 'policy_ids', 'retries'];
 
     public function authorize(): bool
     {
@@ -62,6 +62,18 @@ final class UpdateRouteRequest extends FormRequest
 
         if (isset($changes['methods']) && is_array($changes['methods'])) {
             $changes['methods'] = array_values($changes['methods']);
+        }
+
+        if (array_key_exists('retries', $changes)) {
+            $changes['retries'] = GatewayRules::retries($changes['retries']);
+        }
+
+        if (array_key_exists('policy_ids', $changes)) {
+            $changes['policy_ids'] = GatewayRules::policyIds($changes['policy_ids']);
+        }
+
+        if (isset($changes['jwt_issuer_id']) && is_string($changes['jwt_issuer_id'])) {
+            $changes['jwt_issuer_id'] = strtolower($changes['jwt_issuer_id']);
         }
 
         return $changes;

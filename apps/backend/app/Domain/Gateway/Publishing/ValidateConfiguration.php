@@ -7,6 +7,7 @@ namespace App\Domain\Gateway\Publishing;
 use App\Domain\Gateway\Composition\Composer;
 use App\Domain\Gateway\FragmentRenderer;
 use App\Domain\Gateway\GatewayState;
+use App\Domain\Gateway\Rendering\RendererInvariantViolated;
 use App\Domain\Gateway\Spec\ConfigurationProblem;
 use App\Domain\Gateway\Spec\ConfigurationValidator;
 use App\Domain\Gateway\Spec\Limits;
@@ -43,6 +44,8 @@ final class ValidateConfiguration
 
         try {
             $rendered = $this->renderer->render($spec);
+        } catch (RendererInvariantViolated $e) {
+            throw $e;   // a renderer bug: 500, never a "valid" answer (CFG-16)
         } catch (Throwable) {
             // Unrenderable drafts (e.g. a dangling reference) are already reported as problems.
         }
@@ -76,6 +79,8 @@ final class ValidateConfiguration
                 'digest_changed' => $rendered !== null ? $rendered->digest !== $fromDigest : $diff['has_changes'],
                 'services' => $diff['services'],
                 'routes' => $diff['routes'],
+                'jwt_issuers' => $diff['jwt_issuers'],
+                'policies' => $diff['policies'],
             ],
         ];
     }

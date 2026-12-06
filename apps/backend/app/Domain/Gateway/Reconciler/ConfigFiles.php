@@ -7,8 +7,8 @@ namespace App\Domain\Gateway\Reconciler;
 use RuntimeException;
 
 /**
- * The Envoy config directory (GATEWAY_CONTRACT §1): `cds.json` and `rds.json`, written
- * atomically (§1.1) by the reconciler only.
+ * The Envoy config directory (GATEWAY_CONTRACT §1, §13.3): `cds.json`, `rds.json` and the
+ * ECDS document `jwt.json`, written atomically (§1.1) by the reconciler only.
  *
  * Procedure per file: build bytes in memory; open `.<name>.tmp-<tag>` with
  * O_CREAT|O_EXCL|O_WRONLY ("x" mode), mode 0644; write all bytes; fflush + fsync; close;
@@ -19,7 +19,7 @@ use RuntimeException;
  */
 final class ConfigFiles
 {
-    public const NAMES = ['cds' => 'cds.json', 'rds' => 'rds.json'];
+    public const NAMES = ['cds' => 'cds.json', 'rds' => 'rds.json', 'jwt' => 'jwt.json'];
 
     public function __construct(private readonly string $directory) {}
 
@@ -141,6 +141,41 @@ final class ConfigFiles
         ksort($clusters, SORT_STRING);
 
         return $clusters;
+    }
+
+    /**
+     * JWT provider definitions in jwt.json (name => JwtProvider), or null when the file is
+     * missing or unreadable.
+     *
+     * @return array<string, array<string, mixed>>|null
+     */
+    public function providersOnDisk(): ?array
+    {
+        $bytes = $this->read('jwt');
+        $doc = $bytes === null ? null : json_decode($bytes, true);
+
+        if (! is_array($doc) || ! is_array($doc['resources'] ?? null) || ! is_array($doc['resources'][0] ?? null)) {
+            return null;
+        }
+
+        $config = $doc['resources'][0]['typed_config'] ?? null;
+
+        if (! is_array($config)) {
+            return null;
+        }
+
+        $providers = [];
+
+        foreach (is_array($config['providers'] ?? null) ? $config['providers'] : [] as $name => $provider) {
+            if (is_array($provider)) {
+                /** @var array<string, mixed> $provider */
+                $providers[(string) $name] = $provider;
+            }
+        }
+
+        ksort($providers, SORT_STRING);
+
+        return $providers;
     }
 
     private function path(string $resource): string

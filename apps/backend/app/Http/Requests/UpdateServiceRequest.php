@@ -10,7 +10,7 @@ use Illuminate\Validation\Validator;
 
 final class UpdateServiceRequest extends FormRequest
 {
-    private const FIELDS = ['name', 'description', 'connect_timeout_ms', 'request_timeout_ms', 'targets'];
+    private const FIELDS = ['name', 'description', 'connect_timeout_ms', 'request_timeout_ms', 'targets', 'health_check'];
 
     public function authorize(): bool
     {
@@ -50,7 +50,7 @@ final class UpdateServiceRequest extends FormRequest
     }
 
     /**
-     * @return array{name?: string, description?: string|null, connect_timeout_ms?: int, request_timeout_ms?: int}
+     * @return array{name?: string, description?: string|null, connect_timeout_ms?: int, request_timeout_ms?: int, health_check?: array{path: string, interval_seconds: int, timeout_ms: int, healthy_threshold: int, unhealthy_threshold: int}|null}
      */
     public function changes(): array
     {
@@ -62,7 +62,11 @@ final class UpdateServiceRequest extends FormRequest
             }
         }
 
-        /** @var array{name?: string, description?: string|null, connect_timeout_ms?: int, request_timeout_ms?: int} */
+        if ($this->exists('health_check')) {
+            $data['health_check'] = GatewayRules::healthCheck($this->validated('health_check'));
+        }
+
+        /** @var array{name?: string, description?: string|null, connect_timeout_ms?: int, request_timeout_ms?: int, health_check?: array{path: string, interval_seconds: int, timeout_ms: int, healthy_threshold: int, unhealthy_threshold: int}|null} */
         return $data;
     }
 

@@ -67,5 +67,5 @@ it('AUD-02 gateway audit snapshots are allow-listed', function () {
     $client->post('/api/v1/environments/'.Tenants::environment('acme', 'staging').'/services', ['name' => 'Snap', 'targets' => [['host' => 'upstream-graphql', 'port' => 8080]]])->assertCreated();
 
     $after = AuditLog::query()->where('action', 'service.created')->sole()->after;
-    expect(array_keys($after))->toEqualCanonicalizing(['id', 'organization_id', 'environment_id', 'name', 'description', 'protocol', 'connect_timeout_ms', 'request_timeout_ms', 'targets', 'version', 'created_at', 'updated_at', 'deleted_at']);
+    expect(array_keys($after))->toEqualCanonicalizing(['id', 'organization_id', 'environment_id', 'name', 'description', 'protocol', 'connect_timeout_ms', 'request_timeout_ms', 'targets', 'health_check', 'version', 'created_at', 'updated_at', 'deleted_at']);
 });

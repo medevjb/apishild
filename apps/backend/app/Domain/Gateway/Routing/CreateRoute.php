@@ -33,6 +33,7 @@ final class CreateRoute
      */
     public function handle(User $actor, Environment $environment, array $data): GatewayRoute
     {
+        $data += ['auth' => 'none', 'jwt_issuer_id' => null, 'retries' => null, 'policy_ids' => []];
         $data['methods'] = Spec::canonicalMethods($data['methods']);
         RouteRules::assertGrammar($data);
 
@@ -51,11 +52,16 @@ final class CreateRoute
 
                 RouteRules::assertNameAvailable($parent->id, $data['name']);
                 RouteRules::assertNoCollision($parent->id, $data);
+                $policies = RouteRules::assertSecurity($parent->id, $data, null, ['policy_ids']);
+
+                $attributes = $data;
+                unset($attributes['policy_ids']);
 
                 $route = GatewayRoute::query()->create([
                     'organization_id' => $parent->organization_id,
                     'environment_id' => $parent->id,
-                ] + $data);
+                ] + $attributes);
+                RouteRules::syncPolicies($route, $policies);
                 $route->refresh();
 
                 $this->audit->record(

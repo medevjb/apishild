@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Domain\Gateway\Publishing;
 
+use App\Domain\Gateway\Spec\Spec;
 use App\Http\Errors\ApiException;
 use App\Models\ConfigurationDeployment;
 use App\Models\ConfigurationVersion;
@@ -41,7 +42,9 @@ final class RollbackConfiguration
             $actor,
             $environment,
             static function (Environment $locked) use ($source): array {
-                $spec = $source->spec;
+                // schema_version 1 snapshots get the documented defaults and are rendered
+                // with the current renderer (GATEWAY_CONTRACT §13.12 step 3).
+                $spec = Spec::upgrade($source->spec);
                 // The hostname is re-derived with the current rules; it cannot point elsewhere.
                 $spec['environment'] = ['id' => $locked->id, 'hostname' => $locked->gatewayHostname()];
 

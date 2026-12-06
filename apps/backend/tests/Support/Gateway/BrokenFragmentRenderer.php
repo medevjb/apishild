@@ -18,12 +18,18 @@ use InvalidArgumentException;
  *
  *   rds_invalid_regex   first route's :method matcher becomes safe_regex "^(GET$" (RE2 compile error)
  *   cds_invalid_cluster first cluster's connect_timeout becomes "-1s" (proto validation error)
+ *   jwt_invalid_provider first JWT provider's clock_skew_seconds becomes -1 (not a uint32), so
+ *                        jwt.json (ECDS, §13.3) is rejected while CDS and RDS stay valid
  */
 final class BrokenFragmentRenderer implements FragmentRenderer
 {
     public const RDS_INVALID_REGEX = 'rds_invalid_regex';
 
     public const CDS_INVALID_CLUSTER = 'cds_invalid_cluster';
+
+    public const JWT_INVALID_PROVIDER = 'jwt_invalid_provider';
+
+    public const INVALID_CLOCK_SKEW = -1;
 
     public const INVALID_REGEX = '^(GET$';
 
@@ -33,7 +39,7 @@ final class BrokenFragmentRenderer implements FragmentRenderer
         private readonly string $mode,
         private readonly FragmentRenderer $inner = new EnvoyFragmentRenderer,
     ) {
-        if (! in_array($mode, [self::RDS_INVALID_REGEX, self::CDS_INVALID_CLUSTER], true)) {
+        if (! in_array($mode, [self::RDS_INVALID_REGEX, self::CDS_INVALID_CLUSTER, self::JWT_INVALID_PROVIDER], true)) {
             throw new InvalidArgumentException("Unknown broken-renderer mode [{$mode}].");
         }
     }
@@ -55,6 +61,16 @@ final class BrokenFragmentRenderer implements FragmentRenderer
                 'string_match' => ['safe_regex' => ['regex' => self::INVALID_REGEX]],
             ]];
             $fragment['virtual_host'] = $host;
+        } elseif ($this->mode === self::JWT_INVALID_PROVIDER) {
+            /** @var list<array{name: string, provider: array<string, mixed>}> $providers */
+            $providers = $fragment['jwt_providers'] ?? [];
+
+            if ($providers === []) {
+                throw new InvalidArgumentException('jwt_invalid_provider needs at least one jwt route.');
+            }
+
+            $providers[0]['provider']['clock_skew_seconds'] = self::INVALID_CLOCK_SKEW;
+            $fragment['jwt_providers'] = $providers;
         } else {
             /** @var list<array<string, mixed>> $clusters */
             $clusters = $fragment['clusters'] ?? [];

@@ -26,7 +26,7 @@ final class UpdateRoute
     ) {}
 
     /**
-     * @param  array<string, mixed>  $changes  subset of name, description, service_id, methods, path_match, path, priority, prefix_rewrite
+     * @param  array<string, mixed>  $changes  subset of name, description, service_id, methods, path_match, path, priority, prefix_rewrite, auth, jwt_issuer_id, policy_ids, retries
      */
     public function handle(User $actor, GatewayRoute $route, array $changes, int $expectedVersion): GatewayRoute
     {
@@ -49,7 +49,9 @@ final class UpdateRoute
 
                 $before = RouteRules::snapshot($locked);
 
-                /** @var array{name: string, description: string|null, service_id: string, methods: list<string>, path_match: string, path: string, priority: int, prefix_rewrite: string|null} $state */
+                $locked->load('policyLinks');
+
+                /** @var array{name: string, description: string|null, service_id: string, methods: list<string>, path_match: string, path: string, priority: int, prefix_rewrite: string|null, auth: string, jwt_issuer_id: string|null, retries: array{num_retries: int, per_try_timeout_ms: int}|null, policy_ids: list<string>} $state */
                 $state = array_replace([
                     'name' => $locked->name,
                     'description' => $locked->description,
@@ -59,6 +61,10 @@ final class UpdateRoute
                     'path' => $locked->path,
                     'priority' => $locked->priority,
                     'prefix_rewrite' => $locked->prefix_rewrite,
+                    'auth' => $locked->auth,
+                    'jwt_issuer_id' => $locked->jwt_issuer_id,
+                    'retries' => $locked->retries,
+                    'policy_ids' => $locked->policyIds(),
                 ], $changes);
 
                 RouteRules::assertGrammar($state);
@@ -72,12 +78,20 @@ final class UpdateRoute
                 }
 
                 RouteRules::assertNoCollision($locked->environment_id, $state, $locked->id);
+                $policies = RouteRules::assertSecurity($locked->environment_id, $state, $locked->id, array_keys($changes));
 
-                // The text[] cast is applied by the model, so set attributes through it.
-                // (Only the changed keys: a new model also carries its default attributes.)
+                // The text[] and jsonb casts are applied by the model, so set attributes
+                // through it. (Only the changed keys: a new model also carries its default
+                // attributes.)
                 $changed = array_intersect_key($state, $changes);
+                unset($changed['policy_ids']);
                 $dirty = array_intersect_key((new GatewayRoute)->forceFill($changed)->getAttributes(), $changed);
                 OptimisticLock::update($locked, $expectedVersion, $dirty);
+
+                if (array_key_exists('policy_ids', $changes)) {
+                    RouteRules::syncPolicies($locked, $policies);
+                }
+
                 $locked->refresh();
 
                 $this->audit->record(

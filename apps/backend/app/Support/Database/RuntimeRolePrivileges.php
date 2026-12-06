@@ -21,6 +21,7 @@ final class RuntimeRolePrivileges
         'audit_logs' => ['UPDATE', 'DELETE', 'TRUNCATE'],
         'configuration_versions' => ['UPDATE', 'DELETE', 'TRUNCATE'],
         'configuration_deployments' => ['DELETE', 'TRUNCATE'],
+        'api_keys' => ['DELETE', 'TRUNCATE'],
     ];
 
     public static function revokeIfRoleExists(ConnectionInterface $db, string $role, string $table): void
