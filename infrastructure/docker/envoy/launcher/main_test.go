@@ -23,7 +23,9 @@ func TestDefaults(t *testing.T) {
 	if !reflect.DeepEqual(p.argv, want) {
 		t.Fatalf("argv %q", p.argv)
 	}
-	if len(p.waitFiles) != 2 || p.wait != 60*time.Second {
+	wantFiles := []string{"/var/lib/apishield/envoy-config/cds.json", "/var/lib/apishield/envoy-config/rds.json",
+		"/var/lib/apishield/envoy-config/jwt.json"}
+	if !reflect.DeepEqual(p.waitFiles, wantFiles) || p.wait != 60*time.Second {
 		t.Fatalf("wait %v %v", p.waitFiles, p.wait)
 	}
 }

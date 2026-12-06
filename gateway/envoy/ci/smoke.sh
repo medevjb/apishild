@@ -1,14 +1,18 @@
 #!/usr/bin/env bash
-# Gateway smoke test: proves the Envoy side of GATEWAY_CONTRACT §12 against a
-# real Envoy v1.40.2 (no backend). Needs docker + compose v2, curl, python3,
-# sha256sum. Run from anywhere:
+# Gateway smoke test: proves the Envoy side of GATEWAY_CONTRACT §12 (Phase 2)
+# and the data-plane side of §13 (Phase 3: policy service, Redis, jwt_authn via
+# ECDS, rbac, cors, health checks, retries) against a real Envoy v1.40.2, the
+# real policy service and a real Redis (no backend). Needs docker + compose v2,
+# curl, python3, openssl, sha256sum. Run from anywhere:
 #
 #   gateway/envoy/ci/smoke.sh            # build, test, tear down
 #   KEEP=1 gateway/envoy/ci/smoke.sh     # leave the stack up afterwards
 #
 # Lines starting "PASS" are hard assertions (script exits non-zero on the first
 # failure). Lines starting "RESULT" record [CI] observations whose outcome the
-# contract leaves open (items 2 and 3); copy them into GATEWAY_CONTRACT §12.
+# contract leaves open (§12 items 2 and 3, §13.13 items); copy them into the
+# contract. Secrets (pepper, Redis passwords, RSA keys) are generated at runtime
+# into a temp dir and never written to the repository.
 set -euo pipefail
 
 cd "$(dirname "$0")/../../.."
@@ -23,6 +27,25 @@ SOCK=/var/run/apishield/envoy-admin.sock
 WORK=$(mktemp -d)
 chmod 0755 "$WORK"
 BODY="$WORK/body"
+CI=gateway/envoy/ci
+
+# --- runtime secrets for the Phase 3 stack (GATEWAY_CONTRACT §13.5.2, §13.6.3)
+PEPPER=$(openssl rand -hex 32)
+POLICY_PW=$(openssl rand -hex 24)
+MIN_PW=$(openssl rand -hex 24)
+ADMIN_PW=$(openssl rand -hex 24)
+shapw() { printf '%s' "$1" | sha256sum | cut -d' ' -f1; }
+# Exactly the §13.6.3 line for apishield_policy. apishield_policy_min is the same
+# line minus +hello +client|setinfo (PS-08 [CI]). smoke_admin plays Laravel's
+# `runtime` connection that writes key records.
+{
+  echo "user default off"
+  echo "user smoke_admin on #$(shapw "$ADMIN_PW") ~* &* +@all"
+  echo "user apishield_policy on #$(shapw "$POLICY_PW") resetkeys %R~apikey:* ~rl:* resetchannels -@all +get +eval +evalsha +incr +pexpire +pttl +ping +hello +client|setinfo"
+  echo "user apishield_policy_min on #$(shapw "$MIN_PW") resetkeys %R~apikey:* ~rl:* resetchannels -@all +get +eval +evalsha +incr +pexpire +pttl +ping"
+} > "$WORK/redis.acl"
+chmod 0644 "$WORK/redis.acl"
+export SMOKE_PEPPER="$PEPPER" SMOKE_POLICY_PASSWORD="$POLICY_PW" SMOKE_ADMIN_PASSWORD="$ADMIN_PW" SMOKE_REDIS_ACL="$WORK/redis.acl"
 
 dc() { docker compose -f "$F" -p "$P" "$@"; }
 pass() { echo "PASS  $*"; }
@@ -31,11 +54,13 @@ fail() {
   echo "FAIL  $*" >&2
   echo "--- last response body:" >&2; cat "$BODY" >&2 2>/dev/null || true; echo >&2
   echo "--- envoy logs:" >&2; dc logs --no-color --tail=150 envoy >&2 || true
+  echo "--- policy logs:" >&2; dc logs --no-color --tail=60 policy >&2 || true
+  echo "--- redis logs:" >&2; dc logs --no-color --tail=20 redis >&2 || true
   exit 1
 }
 cleanup() {
-  docker rm -f "${P}-noearly" >/dev/null 2>&1 || true
-  if [[ "${KEEP:-0}" != 1 ]]; then dc down -v --remove-orphans >/dev/null 2>&1 || true; fi
+  docker rm -f "${P}-noearly" "${P}-envoy6" >/dev/null 2>&1 || true
+  if [[ "${KEEP:-0}" != 1 ]]; then dc --profile ipv6 down -v --remove-orphans >/dev/null 2>&1 || true; fi
   rm -rf "$WORK"
 }
 trap cleanup EXIT
@@ -69,6 +94,8 @@ publish() {
 echo "== build"
 dc build --pull
 IMG=apishield/envoy:local
+PIMG=apishield/policy:local
+docker build -q --target redistest -f infrastructure/docker/policy/Dockerfile -t apishield/policy-redistest:local gateway/policy >/dev/null
 
 echo "== 0. static validation of the bootstrap with the §6.1 empty files"
 docker run --rm --entrypoint /usr/local/bin/envoy \
@@ -282,6 +309,12 @@ code=$(dc exec -T writer curl -sS -o /tmp/b -w '%{http_code}' -H "Host: $H" \
 [[ "$code" == 200 ]] || fail "external x-envoy-upstream-rq-timeout-ms took effect (got $code)"
 pass "external x-envoy-upstream-rq-timeout-ms has no effect without early removal (GW-HDR-03)"
 result "item6-names-seen-upstream-without-early-removal: $(dc exec -T writer sh -c "curl -sS -H 'Host: $H' -H 'x-envoy-retry-on: 5xx' -H 'x-apishield-tenant: f' http://${P}-noearly:8080/api/echo" | python3 -c 'import json,sys; print(json.load(sys.stdin)["reserved_header_names"])')"
+
+# ============================================================================
+# Phase 3 (GATEWAY_CONTRACT §13): same stack, same helpers.
+# ============================================================================
+# shellcheck source=gateway/envoy/ci/smoke-p3.sh
+source "$CI/smoke-p3.sh"
 
 echo
 echo "ALL GATEWAY SMOKE CHECKS PASSED"

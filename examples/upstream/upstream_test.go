@@ -159,6 +159,8 @@ func TestRESTEcho(t *testing.T) {
 		"X-Apishield-Tenant":      "forged",
 		"X-Envoy-Retry-On":        "5xx",
 		"Cookie":                  "session=abc",
+		"X-Apishield-Jwt-Sub":     "user-1",
+		"X-Api-Key":               "ask_secret_value",
 	})
 	if r.status != 200 {
 		t.Fatalf("%d %s", r.status, r.raw)
@@ -176,19 +178,23 @@ func TestRESTEcho(t *testing.T) {
 		t.Fatalf("echo leaked a non-allowlisted header value: %s", r.raw)
 	}
 	h := r.body["headers"].(map[string]any)
-	if h["x-request-id"] != "rid-1" || h["x-forwarded-for"] != "203.0.113.9" || h["x-apishield-consumer-id"] != "c-1" {
+	if h["x-request-id"] != "rid-1" || h["x-forwarded-for"] != "203.0.113.9" || h["x-apishield-consumer-id"] != "c-1" ||
+		h["x-apishield-jwt-sub"] != "user-1" {
 		t.Fatalf("allowlisted headers: %v", h)
 	}
 	if _, ok := h["cookie"]; ok {
 		t.Fatal("cookie must not be echoed")
 	}
 	names := fmt.Sprint(r.body["reserved_header_names"])
-	if names != "[x-apishield-consumer-id x-apishield-tenant x-envoy-retry-on]" {
+	if r.body["api_key_present"] != true || strings.Contains(string(r.raw), "ask_secret_value") {
+		t.Fatalf("x-api-key must be reported as present only: %s", r.raw)
+	}
+	if names != "[x-apishield-consumer-id x-apishield-jwt-sub x-apishield-tenant x-envoy-retry-on]" {
 		t.Fatalf("reserved names: %s", names)
 	}
 
 	r = do(t, "GET", srv.URL+"/v1/echo", nil, nil)
-	if r.body["authorization_present"] != false || fmt.Sprint(r.body["reserved_header_names"]) != "[]" {
+	if r.body["authorization_present"] != false || r.body["api_key_present"] != false || fmt.Sprint(r.body["reserved_header_names"]) != "[]" {
 		t.Fatalf("plain echo: %s", r.raw)
 	}
 }
@@ -244,6 +250,9 @@ func TestRESTMutationsAndFlaky(t *testing.T) {
 	}
 	if r := do(t, "POST", srv.URL+"/v1/mutations", nil, nil); r.status != 400 {
 		t.Fatalf("missing key: %d", r.status)
+	}
+	if r := do(t, "POST", srv.URL+"/v1/mutations?fail=1", nil, h); r.status != 503 || r.body["count"].(float64) != 3 {
+		t.Fatalf("fail=1 must count then answer 503: %d %s", r.status, r.raw)
 	}
 	u := srv.URL + "/v1/flaky?key=f&fail_first=2"
 	for i, want := range []int{503, 503, 200, 200} {
@@ -398,5 +407,24 @@ func TestGracefulShutdown(t *testing.T) {
 	}
 	if code := <-done; code != 200 {
 		t.Fatalf("in-flight request got %d", code)
+	}
+}
+
+func TestRESTHits(t *testing.T) {
+	srv := newTestServer(t, "rest")
+	for i, m := range []string{"GET", "OPTIONS", "POST", "DELETE"} {
+		r := do(t, m, srv.URL+"/v1/hits/h-1", nil, nil)
+		if r.status != 200 || int(r.body["count"].(float64)) != i+1 || r.body["method"] != m {
+			t.Fatalf("%s: %d %s", m, r.status, r.raw)
+		}
+	}
+	if r := do(t, "GET", srv.URL+"/v1/hitcount/h-1", nil, nil); r.status != 200 || r.body["count"].(float64) != 4 {
+		t.Fatalf("hitcount: %d %s", r.status, r.raw)
+	}
+	if r := do(t, "GET", srv.URL+"/v1/hitcount/never", nil, nil); r.body["count"].(float64) != 0 {
+		t.Fatalf("unknown key: %s", r.raw)
+	}
+	if r := do(t, "GET", srv.URL+"/v1/hits/bad%20key", nil, nil); r.status != 400 {
+		t.Fatalf("bad key: %d", r.status)
 	}
 }
