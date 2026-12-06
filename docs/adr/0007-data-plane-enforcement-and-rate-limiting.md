@@ -1,7 +1,11 @@
 # ADR-0007: Data-plane enforcement and rate limiting
 
 - Status: Enforcement design **Accepted** (owner, 2026-12-05). Rate-limit implementation
-  **Proposed** — decided by a Phase 3 spike.
+  **Accepted: option (b)**, Redis fixed-window counters in the Go policy service, decided by the
+  lead on 2026-12-06 and recorded in [ADR-0016](0016-phase3-enforcement-mechanics.md). ADR-0016
+  also fixes the filter order (`rbac` → `cors` → `jwt_authn` → `ext_authz` → `router`, with no
+  separate rate-limit filter) and `status_on_error: 503`. The spike exit criteria below are now
+  the Phase 3 gate tests (GW-RL-01 … GW-RL-08), not a precondition.
 - Date: 2026-12-05
 
 ## Context
@@ -28,7 +32,7 @@ security-required policies (PRD §3, §10).
 - Filter order (proposed): header sanitation → rbac (IP) → cors → jwt_authn / ext_authz →
   rate limit → router. Exact order validated by Phase 3 bypass tests.
 
-## Rate limiting (proposed — Phase 3 spike)
+## Rate limiting (options as evaluated; outcome: option b, see ADR-0016)
 Requirements (FR-07): atomic under concurrency; documented burst semantics; 429 + `Retry-After`;
 keys scoped by environment, route, policy and **verified** consumer identity (or trusted client
 IP); bounded timeout and fail-closed option; low operational cost.

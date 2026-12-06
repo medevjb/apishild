@@ -1,6 +1,6 @@
 # APIShield management API conventions
 
-Status: Phase 2 contract. Exact Phase 1 and Phase 2 operations are in [`openapi.yaml`](openapi.yaml)
+Status: Phase 3 contract. Exact Phase 1, 2 and 3 operations are in [`openapi.yaml`](openapi.yaml) (0.3.0)
 (OpenAPI 3.1), which wins over this document if they disagree. The backend↔Envoy contract is
 [`GATEWAY_CONTRACT.md`](GATEWAY_CONTRACT.md). Endpoints for later phases are
 listed here as **planned** only; their exact contract is defined at the start of their phase.
@@ -88,7 +88,11 @@ Every non-2xx response:
   `bad_request` (400, malformed JSON), `method_not_allowed` (405), `payload_too_large` (413),
   `unsupported_media_type` (415), `service_unavailable` (503). Added in Phase 2 (§13):
   `route_conflict`, `destination_not_allowed`, `no_changes`, `configuration_invalid`,
-  `limit_exceeded`, `resource_in_use`, `environment_published`.
+  `limit_exceeded`, `resource_in_use`, `environment_published`. Added in Phase 3 (§14):
+  `key_not_active`, `key_already_rotated`, `retries_require_safe_methods`,
+  `rate_limit_requires_auth`, `cors_requires_options`, `policy_type_conflict`,
+  `cidr_not_canonical`, `cors_credentials_wildcard`, `jwks_fetch_failed`, `jwks_invalid`,
+  `jwks_source_inline`.
 - `message` (string, required): human-readable, safe to display, never contains secrets, SQL,
   stack traces or other tenants' data.
 - `request_id` (string, required): same value as the `X-Request-Id` response header.
@@ -184,6 +188,19 @@ Phase 2 (gateway resources):
 | Publish, roll back | yes | yes | yes | no |
 | Delete an environment (409 `environment_published` while published) | yes | yes | no | no |
 
+Phase 3 (security and traffic):
+
+| Action | owner | admin | editor | viewer |
+|---|---|---|---|---|
+| Read consumers, API key **metadata** (prefix, status, expiry), policies, JWT issuers (public JWKS) | yes | yes | yes | yes |
+| Create/update/delete consumers | yes | yes | yes | no |
+| Create, rotate, revoke API keys (the secret is returned only in those 201 responses) | yes | yes | yes | no |
+| Create/update/delete policies and JWT issuers; `refresh-keys` | yes | yes | yes | no |
+| Set route `auth`, `jwt_issuer_id`, `policy_ids`, `retries`; service `health_check` | yes | yes | yes | no |
+
+Rationale: editors already change routes and publish, which decides who reaches an upstream;
+issuing keys is the same level of trust. No role can read a key's secret or digest after creation.
+
 ## 12. Resource families and contract phase
 Paths are relative to `/api/v1`. "Phase" is the phase in which the exact contract is added to
 `openapi.yaml`.
@@ -202,8 +219,9 @@ Paths are relative to `/api/v1`. "Phase" is the phase in which the exact contrac
 | Deployments | `GET /environments/{id}/deployments`, `GET /deployments/{id}` | Backend (reconciler job); Gateway (observation contract) | 2 |
 | Gateway nodes | `GET /environments/{id}/gateway-nodes` | Backend (heartbeat job, API); Gateway (bootstrap node id, admin socket) | 2 |
 | Hostnames (later) | `/environments/{id}/hostnames` (custom hosts; Phase 2 uses only the derived `gateway_hostname`) | Backend + Gateway | later |
-| Consumers & keys (planned) | `/environments/{id}/consumers`, `/consumers/{id}`, `/consumers/{id}/keys`, `/keys/{id}/rotate`, `/keys/{id}/revoke` | Backend | 3 |
-| Policies (planned) | `/environments/{id}/policies`, `/policies/{id}`, route attach/detach, rate-limit/IP/CORS/JWT config, `/environments/{id}/jwt-issuers` | Backend + Gateway | 3 |
+| Consumers & keys | `GET`/`POST /environments/{id}/consumers`, `GET`/`PATCH`/`DELETE /consumers/{id}`, `GET`/`POST /consumers/{id}/keys`, `GET /keys/{id}`, `POST /keys/{id}/rotate`, `POST /keys/{id}/revoke` | Backend (API, Redis sync); Gateway (policy service) | 3 |
+| Policies | `GET`/`POST /environments/{id}/policies`, `GET`/`PATCH`/`DELETE /policies/{id}`; attachment through route `policy_ids` (no separate attach endpoint) | Backend (API, renderer); Gateway (filters, policy service) | 3 |
+| JWT issuers | `GET`/`POST /environments/{id}/jwt-issuers`, `GET`/`PATCH`/`DELETE /jwt-issuers/{id}`, `POST /jwt-issuers/{id}/refresh-keys` | Backend (API, SSRF-safe fetcher, renderer); Gateway (`jwt_authn` via ECDS) | 3 |
 | Logs (planned) | `/environments/{id}/logs`, `/logs/{id}` | Backend | 4 |
 | Metrics (planned) | `/environments/{id}/metrics` | Backend | 4 |
 | Audit (planned read API; writes start in Phase 1) | `/organizations/{id}/audit-logs`, `/environments/{id}/audit` | Backend | 4 |
@@ -237,3 +255,39 @@ Deployment failure `reason` codes (schema `DeploymentReason`, not HTTP errors):
 `envoy_rejected`, `observe_timeout`, `gateway_unreachable`, `destination_not_allowed`
 (render-time re-resolution), `digest_mismatch`, `limit_exceeded`, `environment_deleted`,
 `reconciler_interrupted`, `write_failed`.
+
+## 14. Phase 3 error codes and conventions
+
+| Code | Status | When | `details` / `fields` |
+|---|---|---|---|
+| `key_not_active` | 409 | Rotating a revoked or expired key | `details.status` |
+| `key_already_rotated` | 409 | Rotating a key that was already rotated | `details.rotated_to_key_id` |
+| `jwks_source_inline` | 409 | `refresh-keys` on an issuer with `jwks_source = inline` | none |
+| `resource_in_use` | 409 | Deleting a policy or JWT issuer that a non-deleted route uses (extends Phase 2) | `details.route_ids[]` (sorted) |
+| `retries_require_safe_methods` | 422 | Route `retries` non-null while methods are not a subset of GET, HEAD, OPTIONS (including `*`) | `fields.retries` |
+| `rate_limit_requires_auth` | 422 | A `rate_limit` policy with `key_by: consumer` on a route with `auth = none` (route write or policy update) | `fields.policy_ids` or `fields["config.key_by"]`; `details.route_ids[]` |
+| `cors_requires_options` | 422 | A `cors` policy on a route whose methods include neither `OPTIONS` nor `*` | `fields.policy_ids` or `fields.methods`; `details.route_ids[]` |
+| `policy_type_conflict` | 422 | Two policies of the same type in one route's `policy_ids` | `fields.policy_ids`; `details.type` |
+| `cidr_not_canonical` | 422 | An ip policy CIDR is not canonical (host bits, IPv4-mapped IPv6, non-RFC 5952 text, missing prefix length) | `fields["config.allow.N"]`/`["config.deny.N"]`; `details.entries[] = {field, value, canonical}` (`canonical` null if none exists) |
+| `cors_credentials_wildcard` | 422 | Origin `*` together with `allow_credentials: true`, or `*` combined with other origins | `fields["config.allow_origins"]` |
+| `jwks_fetch_failed` | 422 | Issuer create/update with `jwks_source = url`, or `refresh-keys`: the SSRF-safe fetch failed | `fields.jwks_url`; `details.reason` (`JwksFetchReason`). Never contains resolved IPs or response bodies |
+| `jwks_invalid` | 422 | Inline or fetched JWKS has no usable key after normalisation, more than 20, or is not a JWKS | `fields.jwks`; `details.reason` ∈ `invalid_json`, `invalid_jwks`, `no_usable_keys`, `too_many_keys`; `details.dropped` (count) |
+| `limit_exceeded` | 422 | Phase 3 limits (DOMAIN_MODEL §6.9) | `details.limit` ∈ `consumers`, `active_keys_per_consumer`, `jwt_issuers`, `policies`, `cidrs`, `cors_origins`, `jwks_keys`; `details.max` |
+
+Cross-environment references (`jwt_issuer_id`, `policy_ids` naming an issuer or policy of another
+environment or tenant) are 422 `validation_failed` on that field, with the same message as for
+unknown IDs (T-API-02).
+
+Conventions:
+- **Secrets shown once.** `POST /consumers/{id}/keys` and `POST /keys/{id}/rotate` return the full
+  key in `secret` (schema `ApiKeyWithSecret`) with `Cache-Control: no-store`. Every other response
+  uses `ApiKey`, which has no secret and no digest. The secret never appears in logs, audit rows,
+  error messages or later responses (KEY-02, KEY-03).
+- **Runtime propagation.** Key create, rotate and revoke return `meta.propagation` (`synced` |
+  `pending`). Consumers and keys never need a publish. Policies, issuers, route auth, retries and
+  health checks are configuration: they reach the gateway on the next publish, and validate shows
+  them in the diff (`jwt_issuers`, `policies` sections).
+- **Revoke is idempotent** (200 with the unchanged key, no second audit row).
+- **Gateway (data-plane) responses** are not management API errors. 401/403/429/503 from the
+  gateway carry the gateway's generic body (GATEWAY_CONTRACT §3 `local_reply_config`, §13.7.4,
+  §13.10). A 429 carries `Retry-After` in integer seconds.

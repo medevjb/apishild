@@ -1,4 +1,4 @@
-# APIShield gateway contract (backend ↔ Envoy), Phase 2
+# APIShield gateway contract (backend ↔ Envoy), Phases 2 and 3
 
 Status: **Phase 2 contract, locked before implementation.** The backend (renderer, reconciler,
 heartbeat) and the gateway (Envoy bootstrap, Compose wiring) both build against this document.
@@ -15,6 +15,13 @@ passes its gate. Do not "fix" a [CI] item by guessing. Write the test, then upda
 
 Scope (Phase 2): HTTP/1.1 only, downstream and upstream. No auth policies, rate limits, health
 checks or retries (Phase 3). One Envoy node.
+
+Scope (Phase 3, **§13**, [ADR-0016](adr/0016-phase3-enforcement-mechanics.md)): API keys through
+ext_authz and the Go policy service, JWT through `jwt_authn` (providers delivered by ECDS from a
+third file, `jwt.json`), Redis fixed-window rate limits, IP (`rbac`) and CORS policies, health
+checks and retries. §13 amends §1.2 (write ordering), §3 (bootstrap filters and the policy
+cluster), §5 (renderer version 2), §7 (ECDS observation) and §8.3 (recovery). Where they differ,
+§13 wins for Phase 3.
 
 ---
 
@@ -724,3 +731,1139 @@ A node is never reported `healthy` while `stale` (HLTH-02). `in_sync` in the API
 6. External `x-envoy-*` headers have no effect (GW-HDR-03), even without the early removal.
 7. `rds_invalid_regex` and `cds_invalid_cluster` are rejections (stats `update_rejected` +1), not crashes.
 8. `strip_matching_host_port` with the `127.0.0.1:8080 → 8080` port mapping.
+
+---
+
+## 13. Phase 3: security and traffic policies
+
+Status: **Phase 3 contract, locked before implementation** (lead decisions in
+[ADR-0016](adr/0016-phase3-enforcement-mechanics.md)). §1 to §12 still apply. Where this section
+amends them (§1.2 ordering, §3 bootstrap, §5 rendering, §7 observation, §8.3 recovery), it says
+so explicitly. Markers: **[V]** = checked on 2026-12-06 against the v1.40.2 docs listed in §13.13;
+**[CI]** = not verified, so a gateway integration test must confirm it before the Phase 3 gate.
+Each [CI] item names its fallback. Do not "fix" a [CI] item by guessing.
+
+Owners: the **gateway engineer** owns `gateway/envoy/bootstrap.json`, `gateway/policy/` (Go
+policy service), its Dockerfile and the Compose blocks (handed to the lead as in Phase 2). The
+**backend engineer** owns the renderer (version 2), the reconciler changes, key lifecycle, the
+JWKS fetcher and the Redis sync. The **dashboard engineer** builds against openapi.yaml 0.3.0 only.
+
+### 13.1 Processes, volumes, sockets, networks (additions to §1)
+
+| Item | Value |
+|---|---|
+| Policy service container | `policy` (image `apishield/policy:local`, Go static binary `/usr/local/bin/apishield-policy`, `USER 65532:65532`, `read_only: true`, `cap_drop: [ALL]`, `no-new-privileges`) |
+| Policy socket volume | named volume `policy-socket`, mounted at `/var/run/apishield-policy` in `policy` (rw; the service creates the socket) and in `envoy` (**ro**, `nocopy: true`). No other service mounts it. |
+| Policy socket | `/var/run/apishield-policy/policy.sock`, mode `0666` (access is restricted by the volume, the same pattern as the admin socket, §3). The volume root is `65532:65532 0755` through copy-up from the policy image (same technique as `envoy-admin`, COMPOSE_INTEGRATION §2). |
+| Policy networks | `cache` only. **No TCP listener of any kind** (no gRPC port, no metrics port, no pprof). |
+| Envoy networks | unchanged: `edge`, `upstreams`. Envoy never joins `cache`. |
+| Third config file | `/var/lib/apishield/envoy-config/jwt.json` (ECDS, §13.3), written by horizon like `cds.json`/`rds.json` (§1.1 procedure unchanged) |
+| Startup | `envoy` does **not** depend on `policy` (OUT-PS-03: Envoy must start and serve non-protected routes without it). The Envoy launcher waits for **three** files (`cds.json`, `rds.json`, `jwt.json`). `gateway-init` runs `php artisan gateway:upgrade-renderer` (§13.12) and then `php artisan gateway:sync-files`. |
+
+That connecting to a unix socket on a read-only mount works is **[CI]** (PS-03). On Linux,
+`connect(2)` needs write permission on the socket inode, and the read-only check does not apply
+to sockets. Fallback: mount `policy-socket` rw in `envoy`.
+
+### 13.2 Bootstrap additions (normative; amends §3)
+
+The listener's `http_filters` list becomes exactly this, in this order (decision ADR-0016 §12).
+The early header mutation (§3) still runs before all of them.
+
+```json
+"http_filters": [
+  {"name": "envoy.filters.http.rbac",
+   "typed_config": {"@type": "type.googleapis.com/envoy.extensions.filters.http.rbac.v3.RBAC"}},
+  {"name": "envoy.filters.http.cors",
+   "typed_config": {"@type": "type.googleapis.com/envoy.extensions.filters.http.cors.v3.Cors"}},
+  {"name": "envoy.filters.http.jwt_authn",
+   "config_discovery": {
+     "config_source": {
+       "resource_api_version": "V3",
+       "path_config_source": {"path": "/var/lib/apishield/envoy-config/jwt.json"}
+     },
+     "default_config": {"@type": "type.googleapis.com/envoy.extensions.filters.http.jwt_authn.v3.JwtAuthentication"},
+     "apply_default_config_without_warming": false,
+     "type_urls": ["type.googleapis.com/envoy.extensions.filters.http.jwt_authn.v3.JwtAuthentication"]
+   }},
+  {"name": "envoy.filters.http.ext_authz",
+   "typed_config": {
+     "@type": "type.googleapis.com/envoy.extensions.filters.http.ext_authz.v3.ExtAuthz",
+     "grpc_service": {"envoy_grpc": {"cluster_name": "apishield_policy"}, "timeout": "0.250s"},
+     "transport_api_version": "V3",
+     "failure_mode_allow": false,
+     "status_on_error": {"code": "ServiceUnavailable"},
+     "metadata_context_namespaces": ["envoy.filters.http.jwt_authn"],
+     "allowed_headers": {"patterns": [{"exact": "x-api-key"}]},
+     "include_peer_certificate": false,
+     "clear_route_cache": false
+   }},
+  {"name": "envoy.filters.http.router",
+   "typed_config": {"@type": "type.googleapis.com/envoy.extensions.filters.http.router.v3.Router",
+                    "suppress_envoy_headers": true}}
+]
+```
+
+`static_resources.clusters` gains exactly one cluster (Phase 2 had none):
+
+```json
+{"name": "apishield_policy",
+ "type": "STATIC",
+ "connect_timeout": "0.250s",
+ "typed_extension_protocol_options": {
+   "envoy.extensions.upstreams.http.v3.HttpProtocolOptions": {
+     "@type": "type.googleapis.com/envoy.extensions.upstreams.http.v3.HttpProtocolOptions",
+     "explicit_http_config": {"http2_protocol_options": {}}
+   }},
+ "load_assignment": {"cluster_name": "apishield_policy", "endpoints": [{"lb_endpoints": [
+   {"endpoint": {"address": {"pipe": {"path": "/var/run/apishield-policy/policy.sock"}}}}]}]}}
+```
+
+Field notes:
+- `failure_mode_allow` defaults to false; it is set explicitly so the CFG-16 invariant check can
+  assert it **[V]**. `status_on_error` would default to 403 **[V]**. 503 separates "could not
+  decide" from "decided no" (T-PS-01). The JSON enum spelling `"ServiceUnavailable"`
+  (`envoy.type.v3.StatusCode`) is **[CI]** (OUT-PS-01). Fallback: the numeric value `503`.
+- `grpc_service.timeout` defaults to 200 ms **[V]**; 250 ms is the lead's decision.
+- `allowed_headers`: with a gRPC server, all client headers are sent when it is unset. The
+  "additionally included" Host, Method, Path, Content-Length and Authorization apply to **HTTP**
+  authorization servers only **[V]**. Whether the gRPC `CheckRequest` still carries pseudo-headers
+  (`:path`, `:method`, `:authority`) in `attributes.request.http.headers` is **[CI]** (GW-KEY-09).
+  The JSON shape `{"patterns":[…]}` (a `ListStringMatcher`) is **[CI]** (Envoy refuses to start on
+  a wrong shape, so the smoke test catches it).
+  The policy service ignores every header except `x-api-key` either way. `Authorization`,
+  `Cookie` and every other client header must be absent from the Check; GW-KEY-09 asserts that.
+- `metadata_context_namespaces` applies to the gRPC service only **[V]**. It carries the
+  `jwt_authn` verified payload (§13.7.3).
+- `with_request_body` is unset (no body buffering) **[V field]**. `clear_route_cache: false`, so
+  the authorization decision can never change the matched route (T-GW-04) **[V]**.
+- A `pipe` endpoint address in a `STATIC` cluster's `load_assignment` is **[CI]** (OUT-PS-01).
+  `core.v3.Address` has a `pipe` member **[V, §12]**. There is deliberately no TCP fallback
+  (ADR-0016 §1). If the test fails, the decision goes back to the lead.
+- `jwt_authn` through ECDS is explained in §13.3.
+
+**No-op behaviour of each filter when a route has no per-route config.** This is what makes the
+filters safe for Phase 2-style routes:
+
+| Filter | Filter-level config | Route without per-route config | Source |
+|---|---|---|---|
+| `rbac` | no `rules`, no `matcher` | "If absent, no RBAC enforcement occurs." **[V]** A per-route `RBACPerRoute` "overrides the global RBAC configuration" **[V]** | rbac.proto |
+| `cors` | `Cors` (empty) | The filter acts on a route's `CorsPolicy` from `typed_per_filter_config`. With none, nothing is added and nothing is answered: "should be configured in the RouteConfiguration as typed_per_filter_config at some level" **[V]**. That a route without a policy passes untouched is **[CI]** (GW-CORS-06). | cors.proto, cors_filter |
+| `jwt_authn` | providers + `requirement_map`, **no `rules`** | No rule and no `requirement_name` means no requirement, so the request passes and `Authorization` is untouched. **[CI]** (GW-JWT-12): the docs say only that the "first matched requirement will be applied". Fallback: the renderer emits `PerRouteConfig{"disabled": true}` on every non-jwt route, which is **[V]** ("Disable Jwt Authentication for this route"); that change bumps `renderer_version`. | config.proto |
+| `ext_authz` | enabled for every route | **Not a no-op: the route is checked.** The renderer therefore emits `ExtAuthzPerRoute` on **every** route (§13.4.4). A route without it reaches the policy service with no context and is denied 503 (fail closed, GW-EXT-01). | ext_authz.proto |
+
+`typed_per_filter_config` keys "should match the filter config name" **[V]**. They are therefore
+the four `name` values above. That the key for the ECDS-delivered filter is its `HttpFilter.name`
+(`envoy.filters.http.jwt_authn`) is **[CI]** (GW-ECDS-01).
+
+### 13.3 JWT provider delivery: ECDS from `jwt.json` (amends §1.2, §7, §8.3)
+
+**Problem.** `jwt_authn` providers live in the filter config (`JwtAuthentication.providers`,
+`requirement_map`). The per-route `PerRouteConfig` only has `disabled` and `requirement_name`
+**[V]**. A route cannot carry its own provider, so all environments' providers must be in the
+listener's single `jwt_authn` config, and that config must change when a tenant publishes.
+
+**Decision.** The filter is declared with `config_discovery` (ECDS, §13.2), and its config source
+is a `path_config_source` on `jwt.json`. `ExtensionConfigSource.config_source` is an ordinary
+`ConfigSource`, which "may either be sourced from the filesystem or from an xDS API source" **[V]**.
+That ECDS actually accepts a `path_config_source` and reloads on rename in v1.40.2 is **[CI]**
+(GW-ECDS-01). The docs only name a management server. **Fallback** (contract amendment, bump
+`renderer_version`): the listener moves from `static_resources` to `dynamic_resources.lds_config`
+with a `path_config_source` on `lds.json`. The reconciler then renders the full listener (§3 HCM
+plus the composed `JwtAuthentication` inline) instead of `jwt.json`, with the same ordering slot as
+`jwt.json` below. Every JWT change then drains listener connections.
+
+**File format.** `jwt.json` is a `DiscoveryResponse`, canonical JSON (§5.1), with exactly one resource:
+```json
+{"resources":[{"@type":"type.googleapis.com/envoy.config.core.v3.TypedExtensionConfig",
+  "name":"envoy.filters.http.jwt_authn",
+  "typed_config":{"@type":"type.googleapis.com/envoy.extensions.filters.http.jwt_authn.v3.JwtAuthentication",
+    "providers":{"<provider name>":<JwtProvider>...},
+    "requirement_map":{"<provider name>":{"provider_name":"<provider name>"}...}}}],
+ "version_info":"<composition digest, or t:+digest for a union file>"}
+```
+- `providers` = the union of every included fragment's `jwt_providers` (§13.4.6), keyed by name.
+  `requirement_map` has one entry per provider with the same name. Both keys are **omitted** when
+  there are no providers (§5.1 forbids `{}`).
+- The resource `name` equals the `HttpFilter.name`, because "the name field in the extension
+  configuration acts as the resource identifier" **[V]**.
+- Empty gateway (fresh install, add to `gateway/envoy/empty/`), byte-exact, sha256
+  `ccf76d1ba7bd973200c476f799ab564746078293662f0cde5ea46cdc4d159273`:
+  ```
+  {"resources":[{"@type":"type.googleapis.com/envoy.config.core.v3.TypedExtensionConfig","name":"envoy.filters.http.jwt_authn","typed_config":{"@type":"type.googleapis.com/envoy.extensions.filters.http.jwt_authn.v3.JwtAuthentication"}}],"version_info":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"}
+  ```
+- That an empty `JwtAuthentication` (no providers) is a valid config is **[CI]** (GW-ECDS-01).
+  `default_config` uses the same empty config, so a missing or not-yet-loaded `jwt.json` never
+  produces the 500 that a missing ECDS config causes for HTTP filters **[V: "If the configuration
+  is missing a local HTTP response with '500' status code will be returned"]**.
+- **Fail closed when a requirement is missing.** If a route names a requirement that is not in the
+  loaded `requirement_map` (for example the default config is active, or `jwt.json` was rejected),
+  "the requests using this route will be rejected with 403" **[V]**. GW-JWT-13 asserts this.
+
+**Write ordering (amends §1.2).** `jwt.json` is classified with the §1.2 table independently of
+CDS, using **provider names** where §1.2 uses cluster names (`P_old` on disk, `P_new` in the
+candidate). A provider whose definition changed but whose name did not (for example a JWKS change)
+counts as `P_new ⊇ P_old`. The union file contains every provider of old and new, with the new
+definition for names in both, and has `version_info = "t:" + composition digest`. Steps, each
+skipped if its bytes equal the file on disk:
+
+1. **pre-RDS**: CDS (new, or union when mixed), then JWT (new, or union when mixed). Each is written
+   only if its own case is "⊇" or "mixed".
+2. RDS (new).
+3. **post-RDS**: CDS (new) if its case is "⊂" or "mixed", then JWT (new) if its case is "⊂" or "mixed".
+
+Every write is observed (below) before the next. With no provider anywhere, the JWT file is the
+empty file above and its steps are usually skipped. LKG restore (§7.3) transitions back to LKG
+with the same procedure. The §7.3 invariant now covers all three files.
+
+**Observation (amends §7).** ECDS stats are rooted at
+`extension_config_discovery.http_filter.<extension_config_name>` with counters `config_reload`
+("successful configuration updates") and `config_fail` ("failed configuration updates") **[V]**.
+Here the full names are
+`extension_config_discovery.http_filter.envoy.filters.http.jwt_authn.config_reload` and
+`….config_fail`. The §7.2 algorithm applies with these signals:
+- baseline `config_reload` (L0) and `config_fail` (F0);
+- **accepted**: `config_reload > L0` and `config_fail == F0`. Where available, confirm with
+  `GET /config_dump?resource=ecds_filters` that the `version_info` of the
+  `envoy.filters.http.jwt_authn` entry equals the expected version (**[CI]**: resource name and
+  shape of the ECDS dump);
+- **rejected**: `config_fail > F0` → reason `envoy_rejected`, `rejected_resource = jwt` (new value
+  of `configuration_deployments.rejected_resource`, DOMAIN_MODEL §6.8);
+- neither counter moved by the deadline → `observe_timeout`.
+Whether the ECDS subscription also exposes `update_rejected`/`version_text` is **[CI]**. If it
+does, prefer those, exactly as for CDS/RDS. The stats regex of §7.1 is extended with
+`|extension_config_discovery\.http_filter\.envoy\.filters\.http\.jwt_authn\.(config_reload|config_fail)`.
+
+**Recovery and heartbeat (amends §8.3, §11).** `gateway:recover` treats `jwt.json` like the other
+two files. If any of the three files is missing or has a `version_info` other than the LKG
+composition digest (and nothing is in flight), it rewrites all three with LKG. A deployment found
+in flight is `applied` only if CDS and RDS `version_text` equal its composition digest **and** the
+bytes of `jwt.json` on disk equal its candidate JWT bytes. Otherwise LKG is restored. The heartbeat
+(§11) is unchanged: the node's applied composition digest still comes from CDS and RDS. A JWT-only
+rejection is caught and restored by the reconciler, so no separate node status is needed.
+
+### 13.4 Rendering rules (renderer_version 2; amends §5.2)
+
+`EnvoyFragmentRenderer::VERSION = 2`. Everything in §5.1 still applies (sorted keys, integers
+only, no `{}`, optional fields omitted, canonical bytes). Phase 2 output changes in two ways: every
+route gains `typed_per_filter_config` (§13.4.4), and the fragment may gain `jwt_providers`.
+
+#### 13.4.1 Fragment
+```json
+{"clusters":[<Cluster>...], "jwt_providers":[{"name":"iss_<hex>","provider":<JwtProvider>}...], "virtual_host": <VirtualHost>|null}
+```
+- `jwt_providers` lists the issuers **referenced by at least one non-deleted route** of the
+  environment, sorted by `name`. The key is **omitted** when the list would be empty, so the empty
+  fragment and its digest `274c17c4…` (§5.2) are unchanged. Unreferenced issuers are never
+  rendered, so a JWKS refresh of an unused issuer changes no digest.
+- Provider and requirement name: `iss_` + issuer UUID hex (32 chars), the §4 naming pattern.
+  Issuer UUIDs are unique, so names cannot collide across tenants (CFG-05).
+
+New rows for the §4 naming table:
+
+| Envoy object | Name |
+|---|---|
+| JWT provider and requirement (one per referenced issuer) | `iss_` + jwt_issuer UUID hex |
+| RBAC policy name inside an `RBACPerRoute` | `ip` (fixed) |
+| ECDS resource | `envoy.filters.http.jwt_authn` |
+| Policy service cluster (static) | `apishield_policy` |
+
+#### 13.4.2 Cluster additions (service `health_check`)
+When `health_check` is non-null, the cluster gains (key order per §5.1):
+```json
+"health_checks":[{"healthy_threshold":<healthy_threshold>,
+  "http_health_check":{"path":"<path>"},
+  "interval":"<dur(interval_seconds*1000)>",
+  "no_traffic_interval":"<same as interval>",
+  "timeout":"<dur(timeout_ms)>",
+  "unhealthy_threshold":<unhealthy_threshold>}]
+```
+- `timeout`, `interval`, `unhealthy_threshold`, `healthy_threshold` and `http_health_check.path`
+  are required **[V]**. `expected_statuses` is omitted, so only 200 is healthy **[V]**. `host` is
+  omitted, so the Host header is the cluster name `svc_<hex>` **[V]**. The sample upstream's
+  `GET /healthz` ignores Host.
+- `no_traffic_interval` defaults to 60 s **[V]** and replaces `interval` while a cluster has no
+  traffic. It is pinned to `interval` so HLTH-05 ("unhealthy within interval × threshold") holds
+  for idle clusters.
+- Envoy panic mode is left at its default (50 % healthy panic threshold, not rendered). With two
+  equal targets and one down, traffic shifts to the healthy one (GW-UP-02). If every target is
+  unhealthy, Envoy still tries them all (panic). This is documented, not a bug.
+- The interaction with CDS warming (initial health check before a new cluster becomes active) is
+  **[CI]** (GW-UP-08). It must stay within the 15 s observe deadline for `interval_seconds ≤ 300`,
+  because the first check runs immediately.
+
+#### 13.4.3 Route additions
+In key order inside a Route object: `match`, `name`, `request_headers_to_remove`, `route`,
+`typed_per_filter_config`.
+- `auth = api_key` adds `"request_headers_to_remove":["x-api-key"]`, so the key never reaches the
+  upstream (T-UP-05, GW-KEY-10). The policy service also lists `x-api-key` in
+  `OkHttpResponse.headers_to_remove` (§13.7.4), as defence in depth.
+- `retries` non-null adds, inside `route`:
+  `"retry_policy":{"num_retries":<n>,"per_try_timeout":"<dur(per_try_timeout_ms)>","retry_on":"5xx,reset,connect-failure"}`.
+  `num_retries` "defaults to 1", `per_try_timeout` falls back to the route timeout when unset, and
+  `retry_on` values follow `x-envoy-retry-on` **[V]**. Validation guarantees methods ⊆ {GET,
+  HEAD, OPTIONS} (never `*`), so POST is never retried (GW-UP-06).
+
+#### 13.4.4 `typed_per_filter_config` (every route)
+Keys appear only when they have a value, sorted (§5.1). `envoy.filters.http.ext_authz` is
+**always** present.
+
+| Key | When | Value |
+|---|---|---|
+| `envoy.filters.http.cors` | a `cors` policy is attached | `CorsPolicy`, §13.4.8 |
+| `envoy.filters.http.ext_authz` | always | `auth = api_key` **or** a `rate_limit` policy attached → `{"@type":"type.googleapis.com/envoy.extensions.filters.http.ext_authz.v3.ExtAuthzPerRoute","check_settings":{"context_extensions":{…§13.7.2…}}}`; otherwise `{"@type":"type.googleapis.com/envoy.extensions.filters.http.ext_authz.v3.ExtAuthzPerRoute","disabled":true}` |
+| `envoy.filters.http.jwt_authn` | `auth = jwt` | `{"@type":"type.googleapis.com/envoy.extensions.filters.http.jwt_authn.v3.PerRouteConfig","requirement_name":"iss_<issuer hex>"}` |
+| `envoy.filters.http.rbac` | an `ip` policy is attached | `RBACPerRoute`, §13.4.7 |
+
+Nothing is rendered at virtual-host level. `CheckSettings.context_extensions` merges "in order,
+keys from more specific configs override" **[V]**, so with no vhost-level config the route's map
+is the whole context.
+
+#### 13.4.5 Invariants (CFG-16, enforced by a renderer self-check before the fragment is returned)
+1. Every route has exactly one `envoy.filters.http.ext_authz` entry, and it is either
+   `{"disabled":true}` or has `context_extensions` containing `env` = the fragment's environment
+   ID and `route` = that route's ID.
+2. `auth = jwt` ⇔ a `jwt_authn` `requirement_name` is present, and its provider is in this
+   fragment's `jwt_providers`.
+3. No output contains `failure_mode_allow`, `allow_missing`, `allow_missing_or_failed`,
+   `from_params`, `forward: true`, `remote_jwks` or `bypass_cors_preflight`.
+4. `retry_policy` only on routes whose methods are a non-empty subset of `GET`, `HEAD`, `OPTIONS`.
+5. No API key, digest, pepper or consumer ID anywhere in the fragment (CFG-14 canary).
+
+A failed invariant is a renderer bug: validate returns 500 and publish fails, never a silent write.
+
+#### 13.4.6 JwtProvider
+```json
+{"audiences":[<sorted, unique>],
+ "claim_to_headers":[{"claim_name":"sub","header_name":"x-apishield-jwt-sub"}],
+ "clock_skew_seconds":<0..300>,
+ "forward":false,
+ "from_headers":[{"name":"Authorization","value_prefix":"Bearer "}],
+ "issuer":"<issuer>",
+ "local_jwks":{"inline_string":"<canonical JSON of the rendered JWKS>"},
+ "payload_in_metadata":"jwt_payload"}
+```
+- `issuer` and non-empty `audiences` are always set; otherwise Envoy skips those checks **[V]**.
+  `clock_skew_seconds` is always emitted (Envoy default 60 **[V]**).
+- `from_headers` is explicit. Envoy's defaults (Bearer header **and** the `access_token` query
+  parameter) apply only "if no explicit location is specified" **[V]**, so the query parameter is
+  never read (GW-JWT-09). `from_params` is never emitted.
+- `forward: false` removes the JWT after successful verification **[V]** (T-JWT-07).
+- `payload_in_metadata` writes verified payloads to dynamic metadata **[V]**. The namespace being
+  `envoy.filters.http.jwt_authn` and the key `jwt_payload` is **[CI]** (GW-RL-09). Fallback: the
+  renderer and policy service switch to whatever namespace the test shows, through a contract
+  amendment.
+- `claim_to_headers` copies string claims verbatim **[V]**. A client-sent
+  `x-apishield-jwt-sub` was removed by the early header mutation (§3). A token without `sub` sets
+  no header.
+- **Algorithm allowlist (ADR-0016 §18).** `jwt_authn` has no algorithm field **[V: none in
+  config.proto]**. The renderer derives the rendered JWKS from the issuer's stored public keys
+  (§13.4.6.1) and `algorithms`:
+  - compatible algorithms: `kty=RSA` → {RS256, RS384, RS512, PS256}; `kty=EC, crv=P-256` → {ES256};
+    `kty=EC, crv=P-384` → {ES384};
+  - `allowed = issuer.algorithms ∩ compatible`;
+  - a key that has `alg` is kept iff `alg ∈ allowed`; a key without `alg` is emitted once per
+    algorithm in `allowed` (sorted), each copy with that `alg`;
+  - result sorted by (`kid` or `""`, `alg`, `kty`, `n` or `x`), duplicates removed.
+  If the result is empty, that is the configuration problem `jwks_no_usable_keys` on the issuer
+  (validate shows it; publish → 422 `configuration_invalid`). That Envoy rejects a token whose
+  header `alg` differs from the selected key's `alg`, and that duplicate `kid`s with different
+  `alg` work, is **[CI]** (GW-JWT-03, GW-JWT-14). Fallback: require exactly one compatible
+  algorithm per `kty` family in `algorithms` (422 otherwise), and document that RSA keys without
+  `alg` accept every RSA algorithm Envoy supports.
+
+##### 13.4.6.1 Stored JWKS (normalised by Laravel at write and refresh time, before storage)
+Input: a JSON object with a `keys` array, ≤ 65,536 bytes raw, ≤ 50 entries. Each entry is
+processed as follows, and dropped entries are counted in `details.dropped`:
+- dropped unless `kty ∈ {RSA, EC}` (so `oct`, `OKP` and unknown key types are dropped, T-JWT-02);
+- dropped if `use` is present and not `"sig"`, or `key_ops` is present and lacks `"verify"`;
+- RSA: `n`, `e` must be unpadded base64url (`^[A-Za-z0-9_-]+$`), and `n` must decode to ≥ 256
+  bytes (2048 bits), otherwise the key is dropped;
+- EC: `crv ∈ {P-256, P-384}`, `x`, `y` unpadded base64url decoding to 32 or 48 bytes respectively;
+- `kid` optional, kept if it is 1–128 printable ASCII (`^[\x21-\x7E]{1,128}$`), otherwise dropped;
+- `alg` kept if it is one of the six supported values for that key type, otherwise the key is dropped;
+- **every other member is removed**: `d`, `p`, `q`, `dp`, `dq`, `qi`, `oth`, `k`, `x5c`, `x5t`,
+  `x5u`, `ext`, `key_ops`; `use` is set to `"sig"`.
+Stored: `{"keys":[…]}` with RSA members `{alg?, e, kid?, kty, n, use}` and EC members
+`{alg?, crv, kid?, kty, use, x, y}`, sorted as above, 1–20 keys. Zero keys → 422 `jwks_invalid`
+(`details.reason = no_usable_keys`); more than 20 → 422 `jwks_invalid` (`too_many_keys`).
+`jwks_digest` = sha256 of the canonical bytes of the stored object.
+
+#### 13.4.7 RBACPerRoute (ip policy)
+`allow` and `deny` are canonical CIDR lists (§13.4.9), each sorted by byte order of the string.
+Let `P(c)` = `{"remote_ip":{"address_prefix":"<address>","prefix_len":<len>}}`. Use `remote_ip`,
+not `direct_remote_ip`. The two are the same with `xff_num_trusted_hops: 0` **[V semantics]**, and
+`remote_ip` stays correct if trusted hops are added later.
+
+| allow | deny | `rbac.rules` |
+|---|---|---|
+| non-empty | empty | `{"action":"ALLOW","policies":{"ip":{"permissions":[{"any":true}],"principals":[P(a)…]}}}` |
+| empty | non-empty | `{"action":"DENY","policies":{"ip":{"permissions":[{"any":true}],"principals":[P(d)…]}}}` |
+| non-empty | non-empty | `{"action":"ALLOW","policies":{"ip":{"permissions":[{"any":true}],"principals":[{"and_ids":{"ids":[{"or_ids":{"ids":[P(a)…]}},{"not_id":{"or_ids":{"ids":[P(d)…]}}}]}}]}}}` |
+
+Wrapped as `{"@type":"type.googleapis.com/envoy.extensions.filters.http.rbac.v3.RBACPerRoute","rbac":{"rules":…}}`.
+Semantics **[V]**: ALLOW grants iff a policy matches and denies the rest; DENY denies iff a policy
+matches; principals are OR'd; `and_ids` needs all; `not_id` negates. This implements "deny wins;
+a non-empty allow list admits only listed addresses". `prefix_len` is a `UInt32Value` and is
+always emitted, including `0`. An ip policy with both lists empty is a 422 (DOMAIN_MODEL §6.4).
+The RBAC denial is a 403 local reply; its body is replaced by `local_reply_config` (§13.10).
+
+#### 13.4.8 CorsPolicy
+```json
+{"@type":"type.googleapis.com/envoy.extensions.filters.http.cors.v3.CorsPolicy",
+ "allow_credentials":<bool>,
+ "allow_headers":"<sorted lower-case names joined by ','>",          (omitted if empty)
+ "allow_methods":"<sorted methods joined by ','>",
+ "allow_origin_string_match":[{"exact":"<origin>"}...sorted],        ("*" → [{"safe_regex":{"regex":".*"}}])
+ "expose_headers":"<sorted lower-case names joined by ','>",         (omitted if empty)
+ "forward_not_matching_preflights":true,
+ "max_age":"<decimal seconds>"}                                       (omitted if null)
+```
+Field names and types are **[V]** (`max_age` is a string; `allow_credentials` and
+`forward_not_matching_preflights` are BoolValue). `forward_not_matching_preflights: true` is the
+documented default **[V]**, emitted explicitly: a preflight whose origin does not match is not
+answered by the cors filter, falls through to `jwt_authn`/`ext_authz` and is authenticated like
+any request (GW-CORS-04). Valid preflights are answered by the cors filter before authentication,
+which is correct because browsers send preflights without credentials. Routes need `OPTIONS` in
+their methods for preflights to match at all (ADR-0016 §23).
+
+#### 13.4.9 Canonical CIDR
+- IPv4: `a.b.c.d/len`, decimal octets without leading zeros, `0 ≤ len ≤ 32`, no host bits set.
+- IPv6: RFC 5952 text (lower-case, longest zero run compressed, no leading zeros), `0 ≤ len ≤ 128`,
+  no host bits set. IPv4-mapped (`::ffff:0:0/96` and inside it) and IPv4-compatible forms are
+  rejected: use the IPv4 form.
+- The prefix length is always explicit. Non-canonical input → 422 `cidr_not_canonical`,
+  `details.entries[] = {field, value, canonical}` (canonical is `null` when no canonical form
+  exists, for example mapped addresses). Duplicates → 422 `validation_failed`.
+
+### 13.5 API keys: format, storage, Redis record, propagation
+
+#### 13.5.1 Format and generation (KEY-01, KEY-10)
+```
+ask_{env_tag}_{prefix}_{secret}
+regex: ^ask_[0-9a-f]{8}_[0-9A-Za-z]{8}_[0-9A-Za-z]{43}$      (exactly 65 ASCII characters)
+```
+- `env_tag` = the **last 8** lower-case hex characters of the environment UUID (the random
+  `rand_b` part of a UUIDv7; the first 8 characters are a timestamp and would be shared by
+  environments created close together). It is a hint for humans and secret scanners and a cheap
+  early reject, not a security boundary.
+- `prefix` = 8 characters, `secret` = 43 characters, both from the alphabet
+  `0-9A-Za-z` (62 symbols), drawn uniformly from a CSPRNG by rejection sampling (`random_bytes`;
+  reject bytes ≥ 248, use `byte % 62`). 43 × log2(62) ≈ 256.03 bits.
+- `prefix` is unique per environment (DB unique index, never reused, even after revocation). On a
+  collision the generator retries up to 3 times, then fails with 500. The probability is negligible.
+- `digest` = lower-case hex `HMAC-SHA256(key = pepper bytes, message = the full 65-byte key string)`.
+- The raw key exists only in memory during the create/rotate request and in that 201 response
+  (`Cache-Control: no-store`). It is never logged, audited, stored or put in Redis (KEY-02).
+
+#### 13.5.2 Pepper (KEY-09)
+- `APISHIELD_API_KEY_PEPPER`: exactly 64 lower-case hex characters, decoded to 32 bytes, which are
+  the HMAC key. Generated by `make setup` (`scripts/setup-secrets.sh`, `openssl rand -hex 32`) into
+  `.env` and passed to `backend`, `horizon`, `scheduler` and `policy`. Never in the DB, snapshots,
+  logs, Redis or API responses.
+- Laravel (config boot) and the policy service (startup) **refuse to start** if it is missing or not
+  64 hex characters. They never fall back to an unpeppered or empty key.
+- Phase 3 has one pepper: every key is written with `pepper_version = 1`. A record whose
+  `pepper_version` is not 1 is rejected (401). Pepper rotation (several versions) is deferred, and
+  the column exists for it.
+
+#### 13.5.3 Redis record (runtime state, never in snapshots)
+- Key: `apikey:{environment_id}:{prefix}`, with `environment_id` as a lower-case hyphenated UUID
+  and `prefix` as 8 base62 characters.
+- Value: canonical JSON (§5.1) with **exactly** these 7 members:
+```json
+{"consumer_id":"<uuid>","digest":"<64 hex>","env":"<uuid>","expires_at":<unix seconds integer>|null,"pepper_version":1,"revoked":false,"v":1}
+```
+- Written with `SET key value` when `expires_at` is null, or `SET key value EXAT <expires_at>`
+  otherwise, so Redis drops it at expiry. The policy service still checks `expires_at` itself
+  (KEY-06).
+- The policy service accepts a record only if it parses as a JSON object with exactly these member
+  names and types: `v` = 1, `revoked` = false, `env` equal to the context `env`, `digest` 64
+  lower-case hex characters, `consumer_id` a UUID, `pepper_version` = 1, `expires_at` null or an
+  integer. Anything else is malformed → 401 (an allowlist, T-PS-02 / invariant 10).
+- Laravel writes through a dedicated Redis connection `runtime` (`config/database.php`
+  `redis.runtime`: same host and ACL user as `default`, database 0, **`prefix` = `''`**). The
+  default connections add the `REDIS_PREFIX` (`apishield-database-`), which would put keys where
+  the policy service never looks.
+
+#### 13.5.4 Write paths (KEY-05, KEY-07, OUT-REDIS-03, OUT-WORKER-02)
+| Event | DB (one transaction, with audit) | Redis (after commit) |
+|---|---|---|
+| create | insert `api_keys` row | `DB::afterCommit` → `SET` record, synchronously in the request |
+| revoke | set `revoked_at`, `revoked_reason='user'` (no-op if already revoked) | `DEL` record |
+| rotate | insert new key (`rotated_from_key_id` = old); old key gets `revoked_at` now (`revoked_reason='rotated'`), **or** `expires_at = least(old.expires_at, old_key_expires_at)` | `SET` new record; `DEL` old (revoked) or re-`SET` old with the new `expires_at` |
+| consumer delete | soft-delete consumer; revoke all its active keys (`revoked_reason='consumer_deleted'`) | `DEL` each |
+
+- If the synchronous Redis call fails (timeout 500 ms, error), the API still returns success,
+  because the DB is the source of truth. It dispatches `SyncApiKeyRecord` (`afterCommit`, `tries =
+  10`, backoff `[1, 2, 5, 10, 30, 60, 60, 60, 60, 60]` s, `timeout = 10`), which re-reads the row
+  and writes or deletes accordingly (idempotent), and reports `meta.propagation = "pending"`. On
+  success `meta.propagation = "synced"`.
+- A rolled-back transaction runs no after-commit callback, so Redis is unchanged (KEY-05).
+- **Full resync** `api-keys:resync`, scheduled every minute (`withoutOverlapping`): the desired
+  set = keys with `revoked_at IS NULL AND (expires_at IS NULL OR expires_at > now())` whose consumer
+  and environment are not deleted. `SET` every desired record (overwrite), then
+  `SCAN 0 MATCH apikey:* COUNT 500` and `DEL` every key that is not desired. This repairs missed
+  writes and removes injected stale records within 60 s (KEY-07).
+- Target (ADR-0016 §7): a revoked key is rejected by the gateway ≤ 5 s after the revoke API returns
+  2xx. In the normal path it is about one Redis round trip, because there is no cache. Measured by
+  PERF-REV-01 / GW-KEY-03, and the observed p50/p95/max are recorded in PROGRESS.md.
+
+#### 13.5.5 Rotation rules
+- Request body (openapi `RotateApiKeyRequest`): `{"old_key_expires_at": <RFC 3339> | null,
+  "expires_at": <RFC 3339> | null, "name": <string> | omitted}`. `old_key_expires_at` null (the
+  default) revokes the old key immediately. Otherwise it must be > now + 60 s and ≤ now + 7 days,
+  else 422 `validation_failed` on that field. `expires_at` applies to the new key (same rule as
+  create). `name` defaults to the old key's name.
+- Only an active key (not revoked, not expired) can be rotated (else 409 `key_not_active`), and only
+  once (`rotated_from_key_id` is unique; a second rotate → 409 `key_already_rotated`).
+
+### 13.6 Policy service runtime contract
+
+#### 13.6.1 Configuration (environment variables; refuse to start on any invalid value)
+| Variable | Required | Default | Meaning |
+|---|---|---|---|
+| `APISHIELD_POLICY_SOCKET` | no | `/var/run/apishield-policy/policy.sock` | Socket path. At start, an existing file at this path is removed only if it is a socket; then `listen("unix")` and `chmod 0666`. |
+| `APISHIELD_API_KEY_PEPPER` | **yes** | none | §13.5.2 |
+| `APISHIELD_POLICY_REDIS_ADDR` | no | `redis:6379` | `host:port` |
+| `APISHIELD_POLICY_REDIS_USERNAME` | no | `apishield_policy` | ACL user |
+| `APISHIELD_POLICY_REDIS_PASSWORD` | **yes** | none | From `.env` (`REDIS_POLICY_PASSWORD`, generated by `make setup`) |
+| `APISHIELD_POLICY_REDIS_TIMEOUT_MS` | no | `100` | Dial, read, write and pool-wait timeout; `1..1000` |
+| `APISHIELD_POLICY_REDIS_POOL_SIZE` | no | `64` | `1..1024` |
+| `APISHIELD_POLICY_LOG_LEVEL` | no | `info` | `debug`, `info`, `warn`, `error` |
+
+There are no Redis retries (`MaxRetries = 0`). Every Redis call uses
+`min(APISHIELD_POLICY_REDIS_TIMEOUT_MS, remaining gRPC deadline)`. The server honours the gRPC
+deadline Envoy sends (250 ms). Allowed Go dependencies: `google.golang.org/grpc` (with
+`grpc/health`), `github.com/envoyproxy/go-control-plane/envoy` (protos), and
+`github.com/redis/go-redis/v9`. Anything else needs the lead's approval (T-SUP-02).
+`govulncheck` runs in CI.
+
+#### 13.6.2 Health
+- The server registers `grpc.health.v1.Health` on the same socket. Service `""` is `SERVING` once
+  the listener is up and the configuration was validated, and `NOT_SERVING` during graceful shutdown
+  (SIGTERM: stop accepting, drain for up to 5 s, exit). It does **not** depend on Redis (ADR-0016
+  §20).
+- `apishield-policy healthcheck` (CLI mode of the same binary, used as the Compose healthcheck):
+  dials the socket, calls `Health/Check{service:""}` with a 1 s deadline, exits 0 iff `SERVING`,
+  1 otherwise. Compose: `test: ["CMD", "/usr/local/bin/apishield-policy", "healthcheck"]`.
+
+#### 13.6.3 Redis ACL (platform adds to `scripts/setup-secrets.sh`)
+```
+user apishield_policy on #<sha256 of REDIS_POLICY_PASSWORD> resetkeys %R~apikey:* ~rl:* resetchannels -@all +get +eval +evalsha +incr +pexpire +pttl +ping +hello +client|setinfo
+```
+- `GET` reads key records. `EVALSHA` runs the rate-limit script, with `EVAL` as the fallback on
+  `NOSCRIPT`. Commands called **inside** the script (`INCR`, `PEXPIRE`, `PTTL`) are checked against
+  the same ACL, so they are listed. `PING` is for diagnostics. `HELLO` and `CLIENT SETINFO` are
+  sent by go-redis v9 during the connection handshake. Whether `+hello`/`+client|setinfo` are needed
+  or harmless is **[CI]** (PS-08); the fallback is to set go-redis `DisableIndentity`/protocol 2
+  and drop them.
+- `%R~apikey:*` makes key records read-only for this user (Redis ≥ 7 key permissions) **[CI]**,
+  checked by PS-08: `SET apikey:x …` as `apishield_policy` → NOPERM.
+- Redis runs with `maxmemory-policy noeviction` (Phase 1), so counters can never evict key
+  records (T-RL-06). When memory is full, `INCR` fails with OOM, which is a 503 (fail closed).
+
+#### 13.6.4 Logging (PS-05, LEAK-02)
+JSON lines on stdout, one per decision that is not an allow at `info` level (allows are logged at
+`debug`). Fields, exactly: `ts` (RFC 3339 UTC), `level`, `msg` (`decision`), `request_id` (from
+`attributes.request.http.id`, which Envoy fills from its generated `x-request-id`; **[CI]**, GW-KEY-09),
+`env`, `route`, `decision` (`allow` | `deny`), `status` (200/401/403/429/503), `reason` (decision
+table code, §13.9), `auth`, `key_prefix` (only when the key matched the §13.5.1 grammar; the 8-char
+prefix and nothing more), `consumer_id` (only after successful verification), `identity_kind`
+(`consumer` | `jwt` | `ip`, never the identity itself), `duration_us`.
+**Never logged**: the raw key, any header value, the digest, the pepper, JWT claims or payload,
+client IP addresses, the Redis record body, the Redis password.
+
+### 13.7 ext_authz contract
+
+#### 13.7.1 CheckRequest fields the policy service reads (and nothing else)
+| Field | Use |
+|---|---|
+| `attributes.context_extensions` | route context, §13.7.2 |
+| `attributes.request.http.headers["x-api-key"]` | the API key (the only header used) |
+| `attributes.metadata_context.filter_metadata["envoy.filters.http.jwt_authn"].fields["jwt_payload"]` | verified JWT claims `iss`, `sub` (jwt routes with `rl_key_by=consumer` only) |
+| `attributes.source.address.socket_address.address` | client IP for `rl_key_by=ip`. With `use_remote_address: true` and `xff_num_trusted_hops: 0` this is the TCP peer; client XFF is ignored (GW-RL-04). That `source` is the downstream remote address is **[CI]**. |
+| `attributes.request.http.id` | log correlation only |
+
+It **never** reads `:path`, `:authority`, `host`, the method or any other header to make a
+decision (T-GW-04). Route identity comes only from `context_extensions.route`.
+
+#### 13.7.2 `context_extensions` (rendered by Laravel; all values are strings)
+| Key | Present | Grammar |
+|---|---|---|
+| `env` | always | lower-case hyphenated UUID: `^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$` |
+| `route` | always | same UUID grammar |
+| `auth` | always | `none` \| `api_key` \| `jwt` |
+| `rl_policy` | iff a rate-limit policy is attached | UUID grammar |
+| `rl_limit` | same | decimal, no leading zero, `1..100000` |
+| `rl_window_s` | same | decimal, no leading zero, `1..86400` |
+| `rl_key_by` | same | `consumer` \| `ip` |
+
+The context is **invalid** (→ 503, reason `context_invalid`) if a key is missing or unknown, a value
+breaks its grammar, only some of the four `rl_*` keys are present, `auth=none` comes without
+`rl_*` (ext_authz should have been disabled), or `rl_key_by=consumer` comes with `auth=none`.
+Laravel validation makes these states unreachable (422 `rate_limit_requires_auth`), so a hit
+means a renderer bug, and failing closed is correct.
+
+#### 13.7.3 JWT payload
+`jwt_authn` writes the verified payload only after successful verification **[V: "successfully
+verified JWT payloads will be written"]**, and clients cannot write dynamic metadata. Identity
+`jwt` = (`iss`, `sub`), both non-empty JSON strings. Exact metadata path **[CI]** (GW-RL-09, see
+§13.4.6).
+
+#### 13.7.4 CheckResponse
+The gRPC `status` code decides: `OK` allows; "any other status indicates the request should be
+denied" **[V]**.
+
+**Allow** (`status.code = 0`, `ok_response`):
+- `headers`: on `auth=api_key` exactly one
+  `{"header":{"key":"x-apishield-consumer-id","value":"<consumer uuid>"},"append_action":"OVERWRITE_IF_EXISTS_OR_ADD"}`.
+  No other header is ever set. The name is fixed and the value is a validated UUID (PS-04, T-PS-09).
+- `headers_to_remove`: `["x-api-key"]` on `auth=api_key` **[V field]**.
+- No `response_headers_to_add`, no `dynamic_metadata`.
+
+**Deny** (`status.code = 7` PERMISSION_DENIED for 403/429, `16` UNAUTHENTICATED for 401, `14`
+UNAVAILABLE for 503; `denied_response`):
+| Case | `denied_response.status.code` | headers | body |
+|---|---|---|---|
+| unauthenticated (missing, malformed, unknown, revoked, expired key; token without `sub` where needed) | `Unauthorized` (401) | `content-type: application/json` | `{"error":{"code":"unauthorized"}}` |
+| over rate limit | `TooManyRequests` (429) | `content-type: application/json`, `retry-after: <n>` | `{"error":{"code":"rate_limited"}}` |
+| could not decide (Redis error or timeout, invalid context, missing JWT metadata, internal error) | `ServiceUnavailable` (503) | `content-type: application/json` | `{"error":{"code":"unavailable"}}` |
+
+The default denied status would be 403 **[V]**, so the status is always set explicitly. The policy
+service never returns 403 itself (403 comes from RBAC and from `jwt_authn`'s missing requirement).
+Envoy turns the denial into a local reply. Whether the §3 `local_reply_config.body_format` then
+replaces the body (expected: `{"error":{"code":"gateway_error","request_id":…,"status":…}}`), and
+whether `retry-after` survives, is **[CI]** (GW-RL-01, GW-KEY-02). Tests accept exactly one of
+the two bodies above per status and must record which one. Neither may contain internal detail.
+A gRPC transport error or timeout is not a CheckResponse: Envoy answers `status_on_error` = 503.
+
+### 13.8 Rate limiting (FR-07)
+
+- **Algorithm**: fixed windows aligned to the Unix epoch. `window_ms = rl_window_s × 1000`,
+  `now_ms` = policy-service wall clock (Unix ms), `window_start = floor(now_ms / window_ms) × window_ms`,
+  `ttl_ms = window_start + window_ms − now_ms` (≥ 1).
+- **Identity** (`identity_kind`, raw identity):
+  - `rl_key_by=consumer`, `auth=api_key` → (`consumer`, consumer UUID string, lower-case hyphenated);
+  - `rl_key_by=consumer`, `auth=jwt` → (`jwt`, `<decimal byte length of iss>:<iss><sub>`, which
+    is length-prefixed, so no (iss, sub) pair can collide with another);
+  - `rl_key_by=ip` → (`ip`, `netip.Addr.Unmap().String()` of the source address, so an
+    IPv4-mapped IPv6 peer counts as its IPv4 address). An unparseable source → 503 `context_invalid`.
+- **Key** (RL-U-01): `rl:v1:{env}:{route}:{rl_policy}:{identity_kind}:{hex(sha256(raw identity))}:{window_start}`.
+  Every component is a fixed-grammar UUID, enum, 64-hex or decimal value containing no `:`, so the
+  key is collision-proof without escaping. The route ID is part of the key, so path variants of one
+  route share a bucket (GW-RL-05) and two routes sharing a policy do not.
+- **Script** (loaded once, run with `EVALSHA`, falling back to `EVAL` on `NOSCRIPT`; `KEYS[1]` = key,
+  `ARGV[1]` = `ttl_ms`):
+```lua
+local c = redis.call('INCR', KEYS[1])
+if c == 1 then redis.call('PEXPIRE', KEYS[1], ARGV[1]) end
+local t = redis.call('PTTL', KEYS[1])
+if t < 0 then
+  redis.call('PEXPIRE', KEYS[1], ARGV[1])
+  t = tonumber(ARGV[1])
+end
+return {c, t}
+```
+  The script runs atomically, so concurrent requests get distinct counts (GW-RL-02, tolerance 0).
+  The `t < 0` branch repairs a counter that lost its TTL (RL-U-02).
+- **Decision**: allow iff `c ≤ rl_limit`. Otherwise 429 with
+  `retry-after = max(1, ceil(t / 1000))` (integer seconds ≤ the remaining window, GW-RL-01).
+  Denied requests still increment the counter (the counter counts attempts in the window), which
+  keeps the script single-step. This is documented behaviour, not a refund scheme.
+- **Burst semantics** (GW-RL-06, T-RL-04): a client can send `rl_limit` requests at the end of one
+  window and `rl_limit` more at the start of the next, so **up to 2 × rl_limit within any interval
+  of length `rl_window_s`**. Windows are aligned to the epoch, so all identities share boundaries.
+- **Ordering**: authentication runs before counting, so unauthenticated requests never consume a
+  consumer bucket. Failed authentication does not count against an IP bucket either. A
+  failed-authentication limiter is out of scope (GW-KEY-05).
+- **Clock**: a single policy-service instance uses one clock. Multiple instances would need synced
+  clocks or Redis `TIME`; that is out of scope for Phase 3 and recorded here.
+
+### 13.9 Policy service decision table (PS-01: one unit test per row, plus a fault-injecting Redis)
+
+Evaluated top to bottom; the first terminal row wins.
+
+| # | Condition | Status | `reason` (log) |
+|---|---|---|---|
+| 1 | `context_extensions` invalid (§13.7.2) | 503 | `context_invalid` |
+| 2 | `auth=api_key` and `x-api-key` absent or empty | 401 | `key_missing` |
+| 3 | `auth=api_key` and the value does not match the §13.5.1 regex (includes comma-joined duplicates, whitespace, wrong length) | 401 | `key_malformed` |
+| 4 | `auth=api_key` and `env_tag` ≠ last 8 hex of context `env` | 401 | `key_wrong_environment` |
+| 5 | `auth=api_key`: Redis `GET apikey:{env}:{prefix}` errors or times out | 503 | `redis_unavailable` |
+| 6 | record absent | 401 | `key_unknown` |
+| 7 | record malformed, `v` ≠ 1, `revoked` ≠ false, `env` ≠ context `env`, or `pepper_version` ≠ 1 | 401 | `key_record_invalid` |
+| 8 | `ConstantTimeCompare(hmac(pepper, key), hexdecode(record.digest))` fails | 401 | `key_digest_mismatch` |
+| 9 | `expires_at` not null and `expires_at ≤ now` (seconds) | 401 | `key_expired` |
+| 10 | `auth=jwt` and `rl_key_by=consumer` and metadata payload missing | 503 | `jwt_metadata_missing` |
+| 11 | `auth=jwt` and `rl_key_by=consumer` and `iss` or `sub` missing, empty or not a string | 401 | `jwt_identity_missing` |
+| 12 | no `rl_*` keys (only `auth=api_key` gets here) | 200 allow | `ok` |
+| 13 | `rl_key_by=ip` and the source address does not parse | 503 | `context_invalid` |
+| 14 | rate-limit script error or timeout (including Redis OOM) | 503 | `redis_unavailable` |
+| 15 | `c > rl_limit` | 429 | `rate_limited` |
+| 16 | otherwise | 200 allow | `ok` |
+| — | any panic or unexpected error (recovered per request) | 503 | `internal_error` |
+
+Rows 2–9 return the **same** 401 response for every reason (GW-KEY-02, T-PS-04). The reason
+appears only in the policy-service log. The HMAC is computed and compared even when the lookup is
+the only remaining step, so rows 6–8 do not leak which part failed beyond timing at Redis-lookup
+granularity (GW-KEY-06 records it).
+
+### 13.10 Gateway responses that do not come from the policy service
+
+| Situation | Status | Producer |
+|---|---|---|
+| IP denied by an ip policy | 403 | `rbac` |
+| JWT missing, malformed, bad signature, expired beyond skew, `alg` not allowed, unknown `kid`, wrong `iss` | 401 (+ `www-authenticate: Bearer …`) | `jwt_authn` ("A request failing the verification process will receive a 401" **[V]**) |
+| JWT audience not allowed | 401 or 403 **[CI]** (the docs do not say; GW-JWT-05 records which and asserts never 2xx) | `jwt_authn` |
+| jwt route whose requirement is not loaded | 403 **[V]** | `jwt_authn` |
+| valid CORS preflight | 200 with CORS headers, never reaches the upstream | `cors` |
+| ext_authz unreachable or timed out (> 250 ms) | 503 | `ext_authz` `status_on_error` |
+| no healthy upstream / connect failure | 503 | router |
+| upstream slower than `request_timeout_ms` | 504 | router |
+
+All local replies carry the §3 `local_reply_config` body. That `rbac`, `jwt_authn` and `cors`
+denials are rewritten by it is **[CI]** (GW-LEAK-01 extended to Phase 3).
+
+### 13.11 Worked example (CFG-04 golden fixture for renderer version 2)
+
+One environment, three routes: an api_key route with a consumer rate limit, a jwt route with
+retries, and an ip + cors route. All IDs below are fixture values.
+
+Spec-level input:
+- Environment `01938f4e-1a00-7000-8000-00000000a003`, host `dev.storefront.acme.localhost`.
+- Service `…b003`: connect 2000 ms, request 15000 ms, targets `upstream-rest-a:8080` w50 and
+  `upstream-rest-b:8080` w50, `health_check = {"path":"/healthz","interval_seconds":10,"timeout_ms":1000,"healthy_threshold":2,"unhealthy_threshold":3}`.
+- JWT issuer `…e001`: issuer `https://idp.example.com/`, audiences `["storefront-api"]`,
+  algorithms `["RS256"]`, clock skew 60, stored JWKS = one RSA key (`kid` `k1`, `alg` `RS256`,
+  2048-bit modulus as below, `e` `AQAB`).
+- Policy `…d001` rate_limit `{"requests":100,"window_seconds":60,"key_by":"consumer"}`.
+- Policy `…d002` ip `{"allow":["10.0.0.0/8","172.16.0.0/12","192.168.0.0/16"],"deny":["172.30.1.0/24"]}`.
+- Policy `…d003` cors `{"allow_origins":["https://app.example.com"],"allow_methods":["GET"],"allow_headers":["content-type"],"expose_headers":["x-request-id"],"max_age_seconds":600,"allow_credentials":false}`.
+- Route `…c010`: methods `[GET, POST]`, prefix `/v1/items`, priority 0, `auth=api_key`, policies `[d001]`.
+- Route `…c011`: methods `[GET]`, prefix `/v1/echo`, priority 0, `auth=jwt` (issuer e001), `retries = {"num_retries":2,"per_try_timeout_ms":2000}`.
+- Route `…c012`: methods `[GET, OPTIONS]`, exact `/v1/status/200`, priority 0, `auth=none`, policies `[d002, d003]`.
+
+Route order (§5.2): c012 (exact) first, then c010 (`/v1/items`, 9 characters) before c011
+(`/v1/echo`, 8 characters).
+
+Fragment (pretty-printed for reading; on disk and in `configuration_versions.fragment` it is
+canonical compact JSON, 4,396 bytes, digest
+`af3f8f69e23ba81ad7d095d9dcedd540d8390595e5ee6b5456abcd676713d43c`):
+```json
+{
+  "clusters": [
+    {
+      "@type": "type.googleapis.com/envoy.config.cluster.v3.Cluster",
+      "connect_timeout": "2s",
+      "dns_lookup_family": "V4_ONLY",
+      "health_checks": [
+        {
+          "healthy_threshold": 2,
+          "http_health_check": {
+            "path": "/healthz"
+          },
+          "interval": "10s",
+          "no_traffic_interval": "10s",
+          "timeout": "1s",
+          "unhealthy_threshold": 3
+        }
+      ],
+      "lb_policy": "ROUND_ROBIN",
+      "load_assignment": {
+        "cluster_name": "svc_01938f4e1a007000800000000000b003",
+        "endpoints": [
+          {
+            "lb_endpoints": [
+              {
+                "endpoint": {
+                  "address": {
+                    "socket_address": {
+                      "address": "upstream-rest-a",
+                      "port_value": 8080
+                    }
+                  }
+                },
+                "load_balancing_weight": 50
+              },
+              {
+                "endpoint": {
+                  "address": {
+                    "socket_address": {
+                      "address": "upstream-rest-b",
+                      "port_value": 8080
+                    }
+                  }
+                },
+                "load_balancing_weight": 50
+              }
+            ]
+          }
+        ]
+      },
+      "name": "svc_01938f4e1a007000800000000000b003",
+      "type": "STRICT_DNS"
+    }
+  ],
+  "jwt_providers": [
+    {
+      "name": "iss_01938f4e1a007000800000000000e001",
+      "provider": {
+        "audiences": [
+          "storefront-api"
+        ],
+        "claim_to_headers": [
+          {
+            "claim_name": "sub",
+            "header_name": "x-apishield-jwt-sub"
+          }
+        ],
+        "clock_skew_seconds": 60,
+        "forward": false,
+        "from_headers": [
+          {
+            "name": "Authorization",
+            "value_prefix": "Bearer "
+          }
+        ],
+        "issuer": "https://idp.example.com/",
+        "local_jwks": {
+          "inline_string": "{\"keys\":[{\"alg\":\"RS256\",\"e\":\"AQAB\",\"kid\":\"k1\",\"kty\":\"RSA\",\"n\":\"sH3BW-jSMNJkcTMLzfbnU8Rgakmx6FnTxepgJnxyDYE2DuojPzhK0ThJsuAJrvTWqmhQJ-S2A3gV6-dW63C4yJahvuU1gxFzWtfKeaKPPXYPn0a6pCyOfSb8EfoXEGskSgN5apMTxGLCRBTRIja1uPLfQDnuHevZKnKRD9sTQXjSW4DDIlDKeVh2iZWvuiWlS-SPksZNaAkY6tZnilk45FoYW48uwgx7BNfthOsdG0oADoWkl2CflYvLSf99V2cEwzqqgsv9cte9Jvjry4UJaor8m4eOB9tzVZbJGQevesg-hpd8rmXKaXk_S_UeMR1LmImVoe-msHYjh5-2Q2GN9Q\",\"use\":\"sig\"}]}"
+        },
+        "payload_in_metadata": "jwt_payload"
+      }
+    }
+  ],
+  "virtual_host": {
+    "domains": [
+      "dev.storefront.acme.localhost",
+      "dev.storefront.acme.localhost:8080"
+    ],
+    "name": "env_01938f4e1a007000800000000000a003",
+    "routes": [
+      {
+        "match": {
+          "headers": [
+            {
+              "name": ":method",
+              "string_match": {
+                "safe_regex": {
+                  "regex": "^(GET|OPTIONS)$"
+                }
+              }
+            }
+          ],
+          "path": "/v1/status/200"
+        },
+        "name": "rt_01938f4e1a007000800000000000c012",
+        "route": {
+          "cluster": "svc_01938f4e1a007000800000000000b003",
+          "timeout": "15s"
+        },
+        "typed_per_filter_config": {
+          "envoy.filters.http.cors": {
+            "@type": "type.googleapis.com/envoy.extensions.filters.http.cors.v3.CorsPolicy",
+            "allow_credentials": false,
+            "allow_headers": "content-type",
+            "allow_methods": "GET",
+            "allow_origin_string_match": [
+              {
+                "exact": "https://app.example.com"
+              }
+            ],
+            "expose_headers": "x-request-id",
+            "forward_not_matching_preflights": true,
+            "max_age": "600"
+          },
+          "envoy.filters.http.ext_authz": {
+            "@type": "type.googleapis.com/envoy.extensions.filters.http.ext_authz.v3.ExtAuthzPerRoute",
+            "disabled": true
+          },
+          "envoy.filters.http.rbac": {
+            "@type": "type.googleapis.com/envoy.extensions.filters.http.rbac.v3.RBACPerRoute",
+            "rbac": {
+              "rules": {
+                "action": "ALLOW",
+                "policies": {
+                  "ip": {
+                    "permissions": [
+                      {
+                        "any": true
+                      }
+                    ],
+                    "principals": [
+                      {
+                        "and_ids": {
+                          "ids": [
+                            {
+                              "or_ids": {
+                                "ids": [
+                                  {
+                                    "remote_ip": {
+                                      "address_prefix": "10.0.0.0",
+                                      "prefix_len": 8
+                                    }
+                                  },
+                                  {
+                                    "remote_ip": {
+                                      "address_prefix": "172.16.0.0",
+                                      "prefix_len": 12
+                                    }
+                                  },
+                                  {
+                                    "remote_ip": {
+                                      "address_prefix": "192.168.0.0",
+                                      "prefix_len": 16
+                                    }
+                                  }
+                                ]
+                              }
+                            },
+                            {
+                              "not_id": {
+                                "or_ids": {
+                                  "ids": [
+                                    {
+                                      "remote_ip": {
+                                        "address_prefix": "172.30.1.0",
+                                        "prefix_len": 24
+                                      }
+                                    }
+                                  ]
+                                }
+                              }
+                            }
+                          ]
+                        }
+                      }
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      {
+        "match": {
+          "headers": [
+            {
+              "name": ":method",
+              "string_match": {
+                "safe_regex": {
+                  "regex": "^(GET|POST)$"
+                }
+              }
+            }
+          ],
+          "path_separated_prefix": "/v1/items"
+        },
+        "name": "rt_01938f4e1a007000800000000000c010",
+        "request_headers_to_remove": [
+          "x-api-key"
+        ],
+        "route": {
+          "cluster": "svc_01938f4e1a007000800000000000b003",
+          "timeout": "15s"
+        },
+        "typed_per_filter_config": {
+          "envoy.filters.http.ext_authz": {
+            "@type": "type.googleapis.com/envoy.extensions.filters.http.ext_authz.v3.ExtAuthzPerRoute",
+            "check_settings": {
+              "context_extensions": {
+                "auth": "api_key",
+                "env": "01938f4e-1a00-7000-8000-00000000a003",
+                "rl_key_by": "consumer",
+                "rl_limit": "100",
+                "rl_policy": "01938f4e-1a00-7000-8000-00000000d001",
+                "rl_window_s": "60",
+                "route": "01938f4e-1a00-7000-8000-00000000c010"
+              }
+            }
+          }
+        }
+      },
+      {
+        "match": {
+          "headers": [
+            {
+              "name": ":method",
+              "string_match": {
+                "exact": "GET"
+              }
+            }
+          ],
+          "path_separated_prefix": "/v1/echo"
+        },
+        "name": "rt_01938f4e1a007000800000000000c011",
+        "route": {
+          "cluster": "svc_01938f4e1a007000800000000000b003",
+          "retry_policy": {
+            "num_retries": 2,
+            "per_try_timeout": "2s",
+            "retry_on": "5xx,reset,connect-failure"
+          },
+          "timeout": "15s"
+        },
+        "typed_per_filter_config": {
+          "envoy.filters.http.ext_authz": {
+            "@type": "type.googleapis.com/envoy.extensions.filters.http.ext_authz.v3.ExtAuthzPerRoute",
+            "disabled": true
+          },
+          "envoy.filters.http.jwt_authn": {
+            "@type": "type.googleapis.com/envoy.extensions.filters.http.jwt_authn.v3.PerRouteConfig",
+            "requirement_name": "iss_01938f4e1a007000800000000000e001"
+          }
+        }
+      }
+    ]
+  }
+}
+```
+
+Composition with only this environment: input line
+`01938f4e-1a00-7000-8000-00000000a003:af3f8f69e23ba81ad7d095d9dcedd540d8390595e5ee6b5456abcd676713d43c\n`,
+composition digest = `version_info` of all three files =
+`f4a8d07b5a228be10d47718bec864e670e0d4bfcee5d6bc014f27746d94ba7eb`.
+
+`jwt.json` (pretty-printed; canonical bytes sha256 `d573a29b8772671e34bfa5d359a99d6817c649b9dc301d330d1bbb2af306c291`):
+```json
+{
+  "resources": [
+    {
+      "@type": "type.googleapis.com/envoy.config.core.v3.TypedExtensionConfig",
+      "name": "envoy.filters.http.jwt_authn",
+      "typed_config": {
+        "@type": "type.googleapis.com/envoy.extensions.filters.http.jwt_authn.v3.JwtAuthentication",
+        "providers": {
+          "iss_01938f4e1a007000800000000000e001": {
+            "audiences": [
+              "storefront-api"
+            ],
+            "claim_to_headers": [
+              {
+                "claim_name": "sub",
+                "header_name": "x-apishield-jwt-sub"
+              }
+            ],
+            "clock_skew_seconds": 60,
+            "forward": false,
+            "from_headers": [
+              {
+                "name": "Authorization",
+                "value_prefix": "Bearer "
+              }
+            ],
+            "issuer": "https://idp.example.com/",
+            "local_jwks": {
+              "inline_string": "{\"keys\":[{\"alg\":\"RS256\",\"e\":\"AQAB\",\"kid\":\"k1\",\"kty\":\"RSA\",\"n\":\"sH3BW-jSMNJkcTMLzfbnU8Rgakmx6FnTxepgJnxyDYE2DuojPzhK0ThJsuAJrvTWqmhQJ-S2A3gV6-dW63C4yJahvuU1gxFzWtfKeaKPPXYPn0a6pCyOfSb8EfoXEGskSgN5apMTxGLCRBTRIja1uPLfQDnuHevZKnKRD9sTQXjSW4DDIlDKeVh2iZWvuiWlS-SPksZNaAkY6tZnilk45FoYW48uwgx7BNfthOsdG0oADoWkl2CflYvLSf99V2cEwzqqgsv9cte9Jvjry4UJaor8m4eOB9tzVZbJGQevesg-hpd8rmXKaXk_S_UeMR1LmImVoe-msHYjh5-2Q2GN9Q\",\"use\":\"sig\"}]}"
+            },
+            "payload_in_metadata": "jwt_payload"
+          }
+        },
+        "requirement_map": {
+          "iss_01938f4e1a007000800000000000e001": {
+            "provider_name": "iss_01938f4e1a007000800000000000e001"
+          }
+        }
+      }
+    }
+  ],
+  "version_info": "f4a8d07b5a228be10d47718bec864e670e0d4bfcee5d6bc014f27746d94ba7eb"
+}
+```
+
+What happens at the gateway (G-level expectations for the three routes):
+
+| Request | Result |
+|---|---|
+| `GET /v1/items` with no `X-API-Key` | 401 (policy, row 2) |
+| `GET /v1/items` with a valid key of a consumer in this environment | 200; upstream sees `x-apishield-consumer-id: <consumer>` and no `x-api-key` |
+| the 101st valid request of that consumer within one aligned 60 s window | 429, `retry-after` = seconds left in the window |
+| `GET /v1/items` with a key from another environment | 401 (row 4, `key_wrong_environment`) |
+| Redis stopped, `GET /v1/items` with a valid key | 503 within about 250 ms |
+| `GET /v1/echo` without `Authorization` | 401 (`jwt_authn`) |
+| `GET /v1/echo` with a valid RS256 token for `storefront-api` | 200; upstream sees `x-apishield-jwt-sub`, no `Authorization`; ext_authz not called (disabled) |
+| `GET /v1/echo?access_token=<valid token>` | 401 (query parameter never read) |
+| the same retry policy on a GET route to `/v1/flaky?key=k&fail_first=2` | 200 after 2 retries; the upstream counts 3 calls (GW-UP-06) |
+| `GET /v1/status/200` from 172.30.1.5 | 403 (deny wins) |
+| `GET /v1/status/200` from 10.1.2.3 | 200 |
+| `OPTIONS /v1/status/200` with `Origin: https://app.example.com`, `Access-Control-Request-Method: GET`, from an allowed IP | 200 from the cors filter with `access-control-allow-origin: https://app.example.com`; upstream request count unchanged |
+| the same preflight with `Origin: https://evil.example` | not answered by cors; forwarded (route has `auth=none`), no CORS headers in the response |
+
+Which client address the Docker port mapping presents to Envoy on OrbStack and on the CI runner
+(bridge gateway, or the real loopback) decides which CIDRs a G test must use. **[CI]**: GW-IP-01
+first records the observed `remote_ip`, then asserts against CIDRs built from it.
+
+### 13.12 Renderer upgrade v1 → v2 (one time; UPG-01)
+
+Phase 2 fragments (renderer 1) have no `ExtAuthzPerRoute`. Under the Phase 3 bootstrap their
+routes would reach the policy service without context and be denied with 503 (fail closed,
+§13.2). Therefore:
+
+1. `php artisan gateway:upgrade-renderer` runs in `gateway-init` **before** `gateway:sync-files`,
+   and is idempotent. Under the per-environment publish advisory lock, for every non-deleted
+   environment whose **current applied** version has `renderer_version < 2`:
+   - upgrade its `spec` to schema_version 2 (DOMAIN_MODEL §6.10 defaults: `auth=none`, no policies,
+     no issuers, `health_check=null`, `retries=null`) and render with renderer 2;
+   - insert a configuration version with `source='publish'`, `created_by_user_id = NULL` (system),
+     `note = 'renderer upgrade to v2'`, and a `queued` deployment with `requested_by_user_id = NULL`;
+   - write audit `configuration.published` with actor `system`.
+   Draft state (services, routes) is not touched.
+2. horizon then reconciles them normally (§8.2). Until each is applied, that environment's routes
+   answer 503. This window is seconds and fail closed, and it is documented in PROGRESS.md.
+3. Rollback to any version, including a schema_version 1 version, upgrades the spec the same way
+   and renders with the **current** renderer. Rollback never re-uses old fragment bytes.
+4. Environments whose applied version is the empty fragment need nothing.
+
+### 13.13 Sources (Envoy v1.40.2 docs, fetched 2026-12-06) and [CI] checklist
+
+- jwt_authn (`JwtProvider`, `JwtAuthentication`, `PerRouteConfig`, `from_headers` defaults,
+  `payload_in_metadata`, `claim_to_headers`, `clock_skew_seconds`, 401 on failure, 403 on a missing
+  requirement): https://www.envoyproxy.io/docs/envoy/v1.40.2/api-v3/extensions/filters/http/jwt_authn/v3/config.proto
+- ext_authz (`failure_mode_allow`, `status_on_error` default 403, `allowed_headers` gRPC vs HTTP,
+  `metadata_context_namespaces`, `clear_route_cache`, `ExtAuthzPerRoute`, `CheckSettings` merge):
+  https://www.envoyproxy.io/docs/envoy/v1.40.2/api-v3/extensions/filters/http/ext_authz/v3/ext_authz.proto
+- CheckResponse, `DeniedHttpResponse`, `OkHttpResponse.headers_to_remove`:
+  https://www.envoyproxy.io/docs/envoy/v1.40.2/api-v3/service/auth/v3/external_auth.proto
+- AttributeContext (`context_extensions`, `metadata_context`, `source`, lower-case header keys):
+  https://www.envoyproxy.io/docs/envoy/v1.40.2/api-v3/service/auth/v3/attribute_context.proto
+- ECDS (stats `extension_config_discovery.http_filter.<name>.config_reload|config_fail`, 500 when
+  the config is missing): https://www.envoyproxy.io/docs/envoy/v1.40.2/configuration/overview/extension
+- `ExtensionConfigSource` (`default_config`, `apply_default_config_without_warming`, `type_urls`),
+  `PathConfigSource`: https://www.envoyproxy.io/docs/envoy/v1.40.2/api-v3/config/core/v3/config_source.proto
+- RBAC filter (absent `rules` = no enforcement, `RBACPerRoute`):
+  https://www.envoyproxy.io/docs/envoy/v1.40.2/api-v3/extensions/filters/http/rbac/v3/rbac.proto
+- RBAC policy semantics (ALLOW/DENY, `and_ids`/`or_ids`/`not_id`, `remote_ip` vs `direct_remote_ip`):
+  https://www.envoyproxy.io/docs/envoy/v1.40.2/api-v3/config/rbac/v3/rbac.proto
+- CORS (`CorsPolicy` fields, per-route `typed_per_filter_config`, `forward_not_matching_preflights`
+  default true): https://www.envoyproxy.io/docs/envoy/v1.40.2/api-v3/extensions/filters/http/cors/v3/cors.proto,
+  https://www.envoyproxy.io/docs/envoy/v1.40.2/configuration/http/http_filters/cors_filter
+- Per-filter config keys = filter config name; disabling per route:
+  https://www.envoyproxy.io/docs/envoy/v1.40.2/intro/arch_overview/http/http_filters
+- Health checks (required fields, `expected_statuses` default 200, `host` default, `no_traffic_interval` 60 s):
+  https://www.envoyproxy.io/docs/envoy/v1.40.2/api-v3/config/core/v3/health_check.proto
+- `RetryPolicy` (`num_retries` default 1, `per_try_timeout`, `retry_on`), `typed_per_filter_config`,
+  deprecated route-level `cors`: https://www.envoyproxy.io/docs/envoy/v1.40.2/api-v3/config/route/v3/route_components.proto
+
+**Phase 3 [CI] checklist** (each needs a gateway integration test before the Phase 3 gate):
+1. Filesystem ECDS: `config_discovery` with `path_config_source` loads `jwt.json`, reloads on
+   rename, rejects an invalid file (`config_fail` +1) and keeps the previous config; the per-route
+   key is `envoy.filters.http.jwt_authn`; an empty `JwtAuthentication` is valid; the ECDS
+   `config_dump` resource name and `version_info`; whether ECDS has `version_text`. (GW-ECDS-01;
+   fallback LDS, §13.3)
+2. A `pipe` endpoint in a STATIC cluster with HTTP/2; `status_on_error` enum spelling. (OUT-PS-01)
+3. A unix socket on a read-only mount accepts connections. (PS-03)
+4. The gRPC Check carries only `x-api-key` among client headers (plus which pseudo-headers);
+   `attributes.request.http.id` equals the gateway `x-request-id`. (GW-KEY-09)
+5. `jwt_authn` with no rules and no per-route config is a pass-through. (GW-JWT-12)
+6. The JWT payload metadata path `envoy.filters.http.jwt_authn` / `jwt_payload`. (GW-RL-09)
+7. `alg` pinning on keys; duplicate `kid` with different `alg`. (GW-JWT-03, GW-JWT-14)
+8. The audience-mismatch status (401 or 403). (GW-JWT-05)
+9. A route without a CORS policy passes the cors filter untouched. (GW-CORS-06)
+10. `local_reply_config` rewrites the bodies of ext_authz, rbac and jwt_authn denials and keeps
+    `retry-after`. (GW-RL-01, GW-KEY-02, GW-LEAK-01)
+11. `attributes.source` is the downstream remote address. (GW-RL-04)
+12. Route-level `request_headers_to_remove` strips `x-api-key` before the upstream. (GW-KEY-10)
+13. Health-check warming stays within the observe deadline. (GW-UP-08)
+14. Redis ACL: `%R~` read-only key permission; whether `HELLO`/`CLIENT SETINFO` are needed. (PS-08)
+15. The client address seen behind the Docker port mapping. (GW-IP-01)

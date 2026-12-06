@@ -1,6 +1,6 @@
 # APIShield domain model
 
-Status: Phase 1 and Phase 2 tables are specified exactly (§3, §5). Later tables are
+Status: Phase 1, Phase 2 and Phase 3 tables are specified exactly (§3, §5, §6). Later tables are
 entity-level and get exact columns at the start of the phase that introduces them. Phase 2
 mechanics (rendering, composition, observation) are in [GATEWAY_CONTRACT.md](GATEWAY_CONTRACT.md). Source: PRD §6 and
 ADRs [0005](adr/0005-identifiers-and-time.md), [0008](adr/0008-config-delivery-and-reconciliation.md),
@@ -35,8 +35,7 @@ erDiagram
   environments ||--o{ policies : "P3"
   policies ||--o{ route_policies : "P3"
   routes ||--o{ route_policies : "P3"
-  policies ||--o| rate_limit_rules : "P3"
-  policies ||--o{ ip_rules : "P3"
+  jwt_issuers ||--o{ routes : "P3 auth=jwt"
 
   environments ||--o{ request_logs : "P4"
   environments ||--o{ metric_aggregates : "P4"
@@ -68,11 +67,11 @@ erDiagram
   on tables with append-only triggers.
 - **Deletes:**
   - Soft delete (`deleted_at timestamptz NULL`): projects, environments, and later services,
-    routes, consumers, policies — they are referenced by history (audit, logs, config versions).
+    routes, consumers, jwt_issuers, policies — they are referenced by history (audit, logs, config versions).
     Unique indexes on soft-deletable tables are partial: `WHERE deleted_at IS NULL`.
   - Hard delete: memberships (the removal is recorded in `audit_logs`), upstream_targets
-    (replaced as a set on service update), expired idempotency_keys, route_policies, ip_rules.
-  - Never deleted in V1: users, organizations, audit_logs, configuration_versions.
+    (replaced as a set on service update), expired idempotency_keys, route_policies.
+  - Never deleted in V1: users, organizations, audit_logs, configuration_versions, api_keys (revoked, never removed).
   - Retention delete only: request_logs, metric_aggregates (scheduled job, bounded retention).
 - **Append-only / immutable:**
   - `audit_logs`: no UPDATE/DELETE/TRUNCATE — app guard + Postgres trigger (Phase 1).
@@ -214,13 +213,7 @@ framework defaults, adjusted so any user reference is `uuid`. Sessions use the R
 |---|---|---|
 | environment_hostnames | later | Custom hostnames. Phase 2 uses only the derived host `{env}.{project}.{org}.localhost` (ADR-0015 §5), so the table is not created in Phase 2 |
 | services, upstream_targets, routes, configuration_versions, configuration_deployments, gateway_nodes, idempotency_keys | 2 | Exact in §5 |
-| consumers | 3 | API consumer per environment; soft delete |
-| api_keys | 3 | prefix (UNIQUE per environment), HMAC digest, pepper_version, expires_at, revoked_at; never raw key (ADR-0010) |
-| jwt_issuers | 3 | issuer, audiences, allowed algorithms, JWKS URL (SSRF-validated) |
-| policies | 3 | Typed policy (rate_limit, ip, cors, jwt, api_key) with JSONB config + schema check |
-| route_policies | 3 | Attachment of policy to route with explicit precedence |
-| rate_limit_rules | 3 | requests/window, key scope (consumer / trusted client IP) — exact shape after ADR-0007 spike |
-| ip_rules | 3 | CIDR allow/deny entries, precedence |
+| consumers, api_keys, jwt_issuers, policies, route_policies | 3 | Exact in §6. `rate_limit_rules` and `ip_rules` are **not created**: typed `policies.config` replaces them; route auth is a route column, so there are no `jwt`/`api_key` policy types (§6 decisions) |
 | request_logs | 4 | Time, request_id, org/environment/route, status, duration, bytes, safe error metadata; no bodies; indexed `(environment_id, occurred_at DESC)`; bounded retention, partitioning evaluated |
 | metric_aggregates | 4 | Fixed histogram bucket counts per (environment, route, time bucket, status class) + boundary-set version (ADR-0011) |
 | openapi_imports | 4 | Uploaded document metadata, size-limited, preview result |
@@ -564,3 +557,337 @@ All are written in the same transaction as the change. `resource_type` is in par
 - system actor: `deployment.applied`, `deployment.failed` (`after` holds reason and
   rejected_resource), `deployment.superseded` (configuration_deployment).
 - Not audited: validate (no side effects), reads, gateway heartbeats.
+
+## 6. Phase 3 tables (exact)
+
+Conventions are those of §3 and §5: raw-SQL migrations, named CHECK constraints
+(`<table>_<rule>`), `timestamptz(6)`, UUIDv7 primary keys, composite tenant FKs, and
+`ON DELETE RESTRICT` unless stated. The backend migration owner creates them in
+`2026_12_xx_000400_create_policy_tables.php` (tables and column additions) and
+`2026_12_xx_000410_create_policy_triggers.php`. Mechanics: [GATEWAY_CONTRACT.md](GATEWAY_CONTRACT.md)
+§13 and [ADR-0016](adr/0016-phase3-enforcement-mechanics.md).
+
+Decisions:
+- **Policies are one table with typed JSONB `config`**, not `rate_limit_rules`/`ip_rules` tables.
+  §1 and §4 list those two tables, but they are not created. Each policy config is small, always
+  replaced whole, validated by a per-type JSON schema (§6.4), and rendered as a unit. Child tables
+  would add joins without adding integrity that matters.
+- **Route auth is a route column** (`auth`, `jwt_issuer_id`), not a policy type. A route has
+  exactly one auth mode, and that is easier to enforce as a column than as "at most one auth
+  policy". The `jwt` and `api_key` policy types listed in §4 are therefore not used.
+- **Consumers and API keys are runtime state.** They never enter `spec` or `fragment`.
+  Revocation never needs a publish (ADR-0010).
+
+Shared rule: every create, update and delete of consumers, keys, issuers, policies, route policy
+sets, route auth fields and service health checks runs inside the existing per-environment
+advisory lock `pg_advisory_xact_lock(hashtextextended('env-routes:' || environment_id::text, 0))`
+(§5.3), so reference checks ("in use") and attachment checks cannot race.
+
+### 6.1 consumers
+| Column | Type | Constraints |
+|---|---|---|
+| id | uuid | PK |
+| organization_id | uuid | NOT NULL, FK organizations(id) |
+| environment_id | uuid | NOT NULL |
+| name | varchar(120) | NOT NULL, CHECK (length(trim(name)) > 0) |
+| description | text | NULL, CHECK (char_length(description) <= 1000) |
+| version | integer | NOT NULL DEFAULT 1, CHECK (version >= 1) |
+| created_at / updated_at | timestamptz | NOT NULL |
+| deleted_at | timestamptz | NULL |
+
+Constraints: FK `(environment_id, organization_id)` → `environments(id, organization_id)`;
+UNIQUE `(id, organization_id)`; UNIQUE `(id, environment_id, organization_id)` (target of the
+api_keys FK). Indexes: partial UNIQUE `(environment_id, lower(name)) WHERE deleted_at IS NULL`;
+`(environment_id, name, id) WHERE deleted_at IS NULL` (default list sort); `(organization_id)`.
+Delete: soft. In the same transaction, every active key of the consumer is revoked
+(`revoked_reason = 'consumer_deleted'`, one `api_key.revoked` audit row each), and the Redis records
+are deleted after commit (GATEWAY_CONTRACT §13.5.4). A deleted consumer's keys are never reactivated.
+
+### 6.2 api_keys
+| Column | Type | Constraints |
+|---|---|---|
+| id | uuid | PK |
+| organization_id | uuid | NOT NULL, FK organizations(id) |
+| environment_id | uuid | NOT NULL |
+| consumer_id | uuid | NOT NULL |
+| name | varchar(120) | NOT NULL, CHECK (length(trim(name)) > 0) |
+| env_tag | char(8) | NOT NULL, CHECK (env_tag ~ '^[0-9a-f]{8}$') (= last 8 hex of environment_id; checked by the app) |
+| prefix | char(8) | NOT NULL, CHECK (prefix ~ '^[0-9A-Za-z]{8}$') |
+| digest | char(64) | NOT NULL, CHECK (digest ~ '^[0-9a-f]{64}$') — HMAC-SHA256(pepper, raw key); **never serialized** |
+| pepper_version | smallint | NOT NULL DEFAULT 1, CHECK (pepper_version >= 1) |
+| expires_at | timestamptz | NULL |
+| revoked_at | timestamptz | NULL |
+| revoked_reason | varchar(16) | NULL, CHECK (revoked_reason IN ('user','rotated','consumer_deleted')) |
+| rotated_from_key_id | uuid | NULL |
+| created_by_user_id | uuid | NOT NULL, FK users(id) |
+| revoked_by_user_id | uuid | NULL, FK users(id) |
+| created_at / updated_at | timestamptz | NOT NULL |
+
+Constraints: FK `(consumer_id, environment_id, organization_id)` →
+`consumers(id, environment_id, organization_id)`; FK `(environment_id, organization_id)` →
+environments; UNIQUE `(id, environment_id, organization_id)`; FK
+`(rotated_from_key_id, environment_id, organization_id)` → `api_keys(id, environment_id,
+organization_id)`; CHECK `api_keys_revocation_pair` `((revoked_at IS NULL) = (revoked_reason IS
+NULL))`; CHECK `(revoked_by_user_id IS NULL OR revoked_at IS NOT NULL)`.
+Indexes: **UNIQUE `(environment_id, prefix)`** (not partial: prefixes are never reused);
+UNIQUE `(digest)`; partial UNIQUE `(rotated_from_key_id) WHERE rotated_from_key_id IS NOT NULL`
+(a key is rotated at most once); `(consumer_id, created_at DESC, id DESC)` (list);
+partial `(environment_id) WHERE revoked_at IS NULL` (resync); `(organization_id)`.
+No `version` column: keys are not edited, they are created, rotated and revoked through actions.
+No `deleted_at`: keys are never deleted (history and audit).
+Status is derived, never stored: `revoked` if `revoked_at IS NOT NULL`, else `expired` if
+`expires_at <= now()`, else `active`.
+
+Guard trigger (KEY-02, immutability of the credential columns):
+```sql
+CREATE FUNCTION api_keys_guard() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF TG_OP <> 'UPDATE' THEN
+    RAISE EXCEPTION 'api_keys rows cannot be deleted' USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  IF (NEW.id, NEW.organization_id, NEW.environment_id, NEW.consumer_id, NEW.env_tag, NEW.prefix,
+      NEW.digest, NEW.pepper_version, NEW.rotated_from_key_id, NEW.created_by_user_id, NEW.created_at)
+     IS DISTINCT FROM
+     (OLD.id, OLD.organization_id, OLD.environment_id, OLD.consumer_id, OLD.env_tag, OLD.prefix,
+      OLD.digest, OLD.pepper_version, OLD.rotated_from_key_id, OLD.created_by_user_id, OLD.created_at) THEN
+    RAISE EXCEPTION 'api_keys credential columns are immutable' USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  IF OLD.revoked_at IS NOT NULL AND (NEW.revoked_at IS DISTINCT FROM OLD.revoked_at
+      OR NEW.expires_at IS DISTINCT FROM OLD.expires_at) THEN
+    RAISE EXCEPTION 'revoked api key is immutable' USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  IF NEW.expires_at IS DISTINCT FROM OLD.expires_at AND NOT (
+       NEW.expires_at IS NOT NULL AND (OLD.expires_at IS NULL OR NEW.expires_at <= OLD.expires_at)) THEN
+    RAISE EXCEPTION 'api key expiry can only be shortened' USING ERRCODE = 'check_violation';
+  END IF;
+  RETURN NEW;
+END $$;
+CREATE TRIGGER api_keys_guard_update BEFORE UPDATE OR DELETE ON api_keys
+  FOR EACH ROW EXECUTE FUNCTION api_keys_guard();
+CREATE TRIGGER api_keys_no_truncate BEFORE TRUNCATE ON api_keys
+  FOR EACH STATEMENT EXECUTE FUNCTION api_keys_guard();
+```
+`name` and `updated_at` remain mutable (rename is not exposed in Phase 3, but nothing forbids it).
+Test resets use the privileged-truncate helper, as for `audit_logs`.
+
+### 6.3 jwt_issuers
+| Column | Type | Constraints |
+|---|---|---|
+| id | uuid | PK |
+| organization_id | uuid | NOT NULL, FK organizations(id) |
+| environment_id | uuid | NOT NULL |
+| name | varchar(120) | NOT NULL, CHECK (length(trim(name)) > 0) |
+| description | text | NULL, CHECK (char_length(description) <= 1000) |
+| issuer | varchar(512) | NOT NULL, CHECK (issuer ~ '^[\x21-\x7E]{1,512}$') — exact `iss` value |
+| audiences | text[] | NOT NULL, CHECK `jwt_issuers_audiences_valid` (1–5 items, each `^[\x21-\x7E]{1,256}$`, unique, stored sorted) |
+| algorithms | text[] | NOT NULL, CHECK (cardinality(algorithms) >= 1 AND algorithms <@ ARRAY['RS256','RS384','RS512','ES256','ES384','PS256']::text[]) — stored unique and sorted |
+| clock_skew_seconds | smallint | NOT NULL DEFAULT 60, CHECK (clock_skew_seconds BETWEEN 0 AND 300) |
+| jwks_source | varchar(8) | NOT NULL, CHECK (jwks_source IN ('inline','url')) |
+| jwks_url | varchar(2048) | NULL, CHECK (jwks_url IS NULL OR jwks_url ~ '^https://') |
+| jwks | jsonb | NOT NULL, CHECK (jsonb_typeof(jwks) = 'object') — normalised public keys only (GATEWAY_CONTRACT §13.4.6.1) |
+| jwks_digest | char(64) | NOT NULL, CHECK (jwks_digest ~ '^[0-9a-f]{64}$') — sha256 of the canonical bytes of `jwks` |
+| jwks_key_count | smallint | NOT NULL, CHECK (jwks_key_count BETWEEN 1 AND 20) |
+| jwks_fetched_at | timestamptz | NULL — last successful fetch (url only) |
+| jwks_last_attempt_at | timestamptz | NULL — last fetch attempt (url only) |
+| jwks_last_error | varchar(32) | NULL, CHECK (jwks_last_error IN ('not_https','port_not_allowed','internal_name','ip_denied_range','resolves_to_denied_range','unresolvable','connect_failed','tls_failed','timeout','redirect_not_allowed','http_status','too_large','invalid_json','invalid_jwks','no_usable_keys','too_many_keys')) (openapi `JwksFetchReason`) — cleared on success |
+| version | integer | NOT NULL DEFAULT 1, CHECK (version >= 1) |
+| created_at / updated_at | timestamptz | NOT NULL |
+| deleted_at | timestamptz | NULL |
+
+```sql
+CONSTRAINT jwt_issuers_audiences_valid CHECK (
+  cardinality(audiences) BETWEEN 1 AND 5
+  AND array_to_string(audiences, E'\n') ~ '^[\x21-\x7E]{1,256}(\n[\x21-\x7E]{1,256})*$'),
+CONSTRAINT jwt_issuers_source_url CHECK ((jwks_source = 'url') = (jwks_url IS NOT NULL)),
+CONSTRAINT jwt_issuers_fetch_fields CHECK (jwks_source = 'url' OR (jwks_fetched_at IS NULL AND jwks_last_attempt_at IS NULL AND jwks_last_error IS NULL))
+```
+Constraints: FK `(environment_id, organization_id)` → environments; UNIQUE `(id, organization_id)`;
+UNIQUE `(id, environment_id, organization_id)` (target of the routes FK).
+Indexes: partial UNIQUE `(environment_id, lower(name)) WHERE deleted_at IS NULL`; partial UNIQUE
+`(environment_id, issuer) WHERE deleted_at IS NULL` (byte-exact `iss`); `(environment_id, name, id)
+WHERE deleted_at IS NULL`; partial `(jwks_last_attempt_at) WHERE jwks_source = 'url' AND
+deleted_at IS NULL` (refresh scheduler); `(organization_id)`.
+Delete: soft. 409 `resource_in_use` while non-deleted routes reference it (`details.route_ids`).
+Changing `jwks_source` from `url` to `inline` requires `jwks` in the same request. From `inline` to
+`url` requires `jwks_url`, and the update fetches synchronously (failure → 422 `jwks_fetch_failed`,
+nothing saved).
+The `url` fetcher (SSRF-08 … SSRF-11): `https` only, port 443 only, hostname must pass checks 1, 3,
+6 and 7 of GATEWAY_CONTRACT §9 **without** the upstream allowlist (public unicast addresses only,
+A **and** AAAA records, every address must be public), resolve once and connect to the pinned
+address (`CURLOPT_RESOLVE`) with SNI/Host set to the name, certificate verification on, no
+redirects (a 3xx is `redirect_not_allowed`), proxy env vars ignored (`CURLOPT_PROXY=''`), no
+cookies or credentials, connect timeout 2 s, total timeout 5 s, body cap 65,536 bytes (abort when
+exceeded), and the response must parse as a JSON object. The scheduler (`jwt-issuers:refresh`,
+every 15 min, `withoutOverlapping`) refreshes each `url` issuer. On success with a changed digest it
+updates `jwks*`, bumps `version`, and writes audit `jwt_issuer.keys_refreshed` (system actor). On an
+unchanged digest it updates only `jwks_fetched_at`/`jwks_last_attempt_at` (not audited). On failure
+it sets `jwks_last_attempt_at` and `jwks_last_error` and keeps the stored keys, with no audit. A
+changed JWKS reaches the gateway only through the next publish (GW-JWT-10).
+
+### 6.4 policies
+| Column | Type | Constraints |
+|---|---|---|
+| id | uuid | PK |
+| organization_id | uuid | NOT NULL, FK organizations(id) |
+| environment_id | uuid | NOT NULL |
+| type | varchar(16) | NOT NULL, CHECK (type IN ('rate_limit','ip','cors')) — immutable after create |
+| name | varchar(120) | NOT NULL, CHECK (length(trim(name)) > 0) |
+| description | text | NULL, CHECK (char_length(description) <= 1000) |
+| config | jsonb | NOT NULL, CHECK (jsonb_typeof(config) = 'object') — per-type schema below, stored canonical |
+| version | integer | NOT NULL DEFAULT 1, CHECK (version >= 1) |
+| created_at / updated_at | timestamptz | NOT NULL |
+| deleted_at | timestamptz | NULL |
+
+Constraints: FK `(environment_id, organization_id)` → environments; UNIQUE `(id, organization_id)`;
+UNIQUE `(id, environment_id, organization_id)`; UNIQUE `(id, type)` (target that pins
+`route_policies.policy_type`). Indexes: partial UNIQUE `(environment_id, lower(name)) WHERE
+deleted_at IS NULL`; `(environment_id, type, name, id) WHERE deleted_at IS NULL`; `(organization_id)`.
+Delete: soft. 409 `resource_in_use` while attached to a non-deleted route (`details.route_ids`).
+`type` cannot change (send a new policy). A trigger is not needed because the update path never
+writes `type`, and `UNIQUE (id, type)` with the route_policies FK would reject a change while
+attached.
+
+Config schemas (application JSON Schema; unknown members → 422; stored with sorted keys and sorted
+arrays):
+
+| type | config | Rules |
+|---|---|---|
+| `rate_limit` | `{"requests": int, "window_seconds": int, "key_by": "consumer" \| "ip"}` | requests 1–100000; window_seconds 1–86400; attaching a `key_by: consumer` policy to a route with `auth = none` → 422 `rate_limit_requires_auth` |
+| `ip` | `{"allow": [cidr], "deny": [cidr]}` | 0–50 each, at least one entry in total; canonical CIDRs only (422 `cidr_not_canonical`, GATEWAY_CONTRACT §13.4.9); no duplicates within a list; the same CIDR in both lists is allowed (deny wins) |
+| `cors` | `{"allow_origins": [origin], "allow_methods": [method], "allow_headers": [name], "expose_headers": [name], "max_age_seconds": int \| null, "allow_credentials": bool}` | origins 1–20, each `*` or `^https?://<lower-case RFC 1123 host or canonical IPv4>(:<port 1-65535, no leading zero, not the scheme default>)?$`; `*` must be the only origin and requires `allow_credentials: false` (else 422 `cors_credentials_wildcard`); methods 1–7 from `GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS`; header names 0–20 each `^[A-Za-z0-9-]{1,64}$`, stored lower-case; max_age_seconds null or 0–86400; attaching to a route whose methods include neither `OPTIONS` nor `*` → 422 `cors_requires_options` |
+
+### 6.5 route_policies
+| Column | Type | Constraints |
+|---|---|---|
+| route_id | uuid | NOT NULL |
+| policy_id | uuid | NOT NULL |
+| policy_type | varchar(16) | NOT NULL, CHECK (policy_type IN ('rate_limit','ip','cors')) |
+| organization_id | uuid | NOT NULL |
+| environment_id | uuid | NOT NULL |
+| created_at | timestamptz | NOT NULL |
+
+Constraints: PK `(route_id, policy_id)`; **UNIQUE `(route_id, policy_type)`** (at most one policy of
+each type per route); FK `(route_id, environment_id, organization_id)` →
+`routes(id, environment_id, organization_id)` (new UNIQUE on routes, §6.7); FK
+`(policy_id, environment_id, organization_id)` → `policies(id, environment_id, organization_id)`;
+FK `(policy_id, policy_type)` → `policies(id, type)`. Index: `(policy_id)` (in-use check).
+Rows are hard-deleted: the set is replaced whole by `PATCH /routes/{id}` with `policy_ids`, and
+deleted when the route is soft-deleted (same transaction). Not audited separately: the route's
+audit row has `policy_ids` in `before`/`after`.
+
+### 6.6 services (Phase 3 addition)
+| Column | Type | Constraints |
+|---|---|---|
+| health_check | jsonb | NULL, CHECK (health_check IS NULL OR jsonb_typeof(health_check) = 'object') |
+
+Schema: `{"path": RoutePath (exact grammar, may end in "/"), "interval_seconds": 5–300, "timeout_ms": 100–10000, "healthy_threshold": 1–10, "unhealthy_threshold": 1–10}`,
+with `timeout_ms < interval_seconds × 1000` (422 `validation_failed` on `health_check.timeout_ms`).
+`null` = no active health check. Rendered as GATEWAY_CONTRACT §13.4.2.
+
+### 6.7 routes (Phase 3 additions)
+| Column | Type | Constraints |
+|---|---|---|
+| auth | varchar(8) | NOT NULL DEFAULT 'none', CHECK (auth IN ('none','api_key','jwt')) |
+| jwt_issuer_id | uuid | NULL |
+| retries | jsonb | NULL, CHECK (retries IS NULL OR jsonb_typeof(retries) = 'object') |
+
+```sql
+CONSTRAINT routes_jwt_issuer_pair CHECK ((auth = 'jwt') = (jwt_issuer_id IS NOT NULL)),
+CONSTRAINT routes_retries_safe_methods CHECK (
+  retries IS NULL OR methods <@ ARRAY['GET','HEAD','OPTIONS']::text[])
+```
+(`['*']` is not contained in that array, so `*` routes cannot have retries.)
+Constraints: FK `(jwt_issuer_id, environment_id, organization_id)` →
+`jwt_issuers(id, environment_id, organization_id)`; new UNIQUE `(id, environment_id,
+organization_id)` (target of route_policies). Index: `(jwt_issuer_id) WHERE jwt_issuer_id IS NOT
+NULL AND deleted_at IS NULL`.
+Retries schema: `{"num_retries": 1–3, "per_try_timeout_ms": 100–60000}`, with `per_try_timeout_ms ≤`
+the service's `request_timeout_ms`. That is checked on route write, on service update (422 on
+`request_timeout_ms`, listing affected routes in `details.route_ids`), and at validate/publish.
+Methods outside {GET, HEAD, OPTIONS} with retries → 422 `retries_require_safe_methods` (the CHECK is
+the backstop). Existing rows get `auth = 'none'`, `jwt_issuer_id = NULL`, `retries = NULL`.
+
+### 6.8 configuration_deployments (Phase 3 change)
+`rejected_resource` CHECK becomes `rejected_resource IN ('cds','rds','jwt')` (GATEWAY_CONTRACT
+§13.3). No other change.
+
+### 6.9 Per-environment limits (Phase 3 additions to §5.10)
+422 `limit_exceeded` with `details.limit` and `details.max`.
+
+| Limit (`details.limit`) | Max |
+|---|---|
+| non-deleted consumers per environment (`consumers`) | 1000 |
+| active (not revoked, not expired) keys per consumer (`active_keys_per_consumer`) | 10 |
+| non-deleted JWT issuers per environment (`jwt_issuers`) | 20 |
+| keys in a stored JWKS (`jwks_keys`) | 20 (also a CHECK) |
+| non-deleted policies per environment (`policies`) | 100 |
+| policies per route | 3 (one per type, enforced by UNIQUE; a second of one type → 422 `policy_type_conflict`) |
+| CIDRs per ip policy list (`cidrs`) | 50 allow + 50 deny |
+| CORS origins per policy (`cors_origins`) | 20 |
+| canonical fragment size (`fragment_bytes`) | 262,144 bytes (unchanged; JWKS count toward it) |
+
+### 6.10 `spec` JSON (schema_version 2)
+schema_version 2 is schema_version 1 plus these members (canonical; the application validates
+against a JSON Schema before insert). Consumers, keys, digests and the pepper are never included.
+```json
+{
+  "schema_version": 2,
+  "environment": {"id": "<uuid>", "hostname": "dev.storefront.acme.localhost"},
+  "services": [
+    {"id": "<uuid>", "name": "Store API", "protocol": "http1",
+     "connect_timeout_ms": 2000, "request_timeout_ms": 15000,
+     "health_check": {"path": "/healthz", "interval_seconds": 10, "timeout_ms": 1000,
+                      "healthy_threshold": 2, "unhealthy_threshold": 3},
+     "targets": [{"host": "upstream-rest-a", "port": 8080, "weight": 50}]}
+  ],
+  "routes": [
+    {"id": "<uuid>", "name": "items", "service_id": "<uuid>", "methods": ["GET", "POST"],
+     "path_match": "prefix", "path": "/v1/items", "priority": 0, "prefix_rewrite": null,
+     "auth": "api_key", "jwt_issuer_id": null, "policy_ids": ["<uuid>"], "retries": null}
+  ],
+  "jwt_issuers": [
+    {"id": "<uuid>", "name": "Store IdP", "issuer": "https://idp.example.com/",
+     "audiences": ["storefront-api"], "algorithms": ["RS256"], "clock_skew_seconds": 60,
+     "jwks": {"keys": [{"alg": "RS256", "e": "AQAB", "kid": "k1", "kty": "RSA", "n": "…", "use": "sig"}]},
+     "jwks_digest": "<64 hex>"}
+  ],
+  "policies": [
+    {"id": "<uuid>", "name": "100 per minute", "type": "rate_limit",
+     "config": {"key_by": "consumer", "requests": 100, "window_seconds": 60}}
+  ]
+}
+```
+- `services[].health_check` and `routes[].retries` are objects or `null`. `routes[].policy_ids` is
+  sorted. `jwt_issuers` and `policies` contain only the items **referenced** by a route in the spec,
+  sorted by `id`. They are always present (possibly empty).
+- `jwks_source`/`jwks_url`/fetch metadata are not in the spec: only the keys in force matter for
+  rendering. An issuer's JWKS change, or a policy config change, makes the draft spec differ and
+  shows up in validate's diff (`jwt_issuers.changed`, `policies.changed`).
+- **Upgrade from schema_version 1** (rollback of an old version, renderer upgrade): add
+  `health_check: null` to services; `auth: "none"`, `jwt_issuer_id: null`, `policy_ids: []`,
+  `retries: null` to routes; `jwt_issuers: []`, `policies: []`. Then validate and render with the
+  current renderer (GATEWAY_CONTRACT §13.12).
+- Names are in the spec for history and diffs only. They never reach `fragment`, so a rename-only
+  publish is still 409 `no_changes`.
+- Validation at validate/publish/rollback (problems in `ConfigurationProblem`): references
+  (`jwt_issuer_id`, `policy_ids` exist in the spec and in the same environment), the
+  `rate_limit_requires_auth`, `cors_requires_options` and `retries_require_safe_methods` rules,
+  `per_try_timeout_ms ≤ request_timeout_ms`, `jwks_no_usable_keys` after algorithm filtering
+  (GATEWAY_CONTRACT §13.4.6), plus every Phase 2 rule.
+
+### 6.11 Audit actions (Phase 3)
+Written in the same transaction as the change; `resource_type` in parentheses. `before`/`after`
+never contain the raw key, the digest, the pepper or private JWK members. Issuer audit rows hold
+`jwks_digest` and `jwks_key_count`, not the keys.
+- user actor: `consumer.created|updated|deleted` (consumer); `api_key.created` (api_key; `after` =
+  `{consumer_id, prefix, name, expires_at}`), `api_key.rotated` (api_key = the **new** key; `after`
+  adds `rotated_from_key_id` and `old_key_expires_at`, or `old_key_revoked: true`),
+  `api_key.revoked` (api_key; `after` = `{prefix, revoked_reason}`; also written per key on consumer
+  delete with reason `consumer_deleted`; not written again for an already-revoked key);
+  `jwt_issuer.created|updated|deleted` (jwt_issuer); `jwt_issuer.keys_refreshed` (manual
+  refresh-keys that changed the digest); `policy.created|updated|deleted` (policy). Route and service
+  audit rows (Phase 2 actions) now include the new fields (`auth`, `jwt_issuer_id`, `policy_ids`,
+  `retries`, `health_check`).
+- system actor: `jwt_issuer.keys_refreshed` (scheduled refresh that changed the digest);
+  `configuration.published` for the renderer upgrade (GATEWAY_CONTRACT §13.12).
+- Not audited: Redis sync and resync, failed or unchanged JWKS refreshes, policy-service decisions.

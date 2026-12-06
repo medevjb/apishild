@@ -1,11 +1,12 @@
 openapi: 3.1.0
 info:
   title: APIShield Management API
-  version: 0.2.0-phase2
-  summary: Control-plane API for the APIShield dashboard (Phase 1 and Phase 2 contract).
+  version: 0.3.0
+  summary: Control-plane API for the APIShield dashboard (Phase 1, 2 and 3 contract).
   description: |
-    Exact contract for Phase 1 (identity, tenancy, projects, environments) and Phase 2
-    (services, routes, configuration versions, deployments, gateway nodes). Conventions
+    Exact contract for Phase 1 (identity, tenancy, projects, environments), Phase 2
+    (services, routes, configuration versions, deployments, gateway nodes) and Phase 3
+    (consumers, API keys, policies, JWT issuers, route auth, health checks, retries). Conventions
     (error envelope, pagination, concurrency, tenant scoping, idempotency) are described in
     docs/API.md; the backend-Envoy contract is docs/GATEWAY_CONTRACT.md. Endpoints for later
     phases are intentionally absent.
@@ -47,6 +48,14 @@ tags:
     description: Asynchronous application of a configuration version to the gateway (Phase 2).
   - name: Gateway nodes
     description: Envoy node health and desired-vs-applied configuration (Phase 2).
+  - name: Consumers
+    description: API consumers of an environment (Phase 3). Runtime state, not part of configuration snapshots.
+  - name: API keys
+    description: Consumer API keys; the secret is shown once (Phase 3).
+  - name: Policies
+    description: Rate-limit, IP and CORS policies attached to routes (Phase 3).
+  - name: JWT issuers
+    description: Environment-scoped JWT issuers and their JWKS (Phase 3).
 
 paths:
   /sanctum/csrf-cookie:
@@ -1473,6 +1482,878 @@ paths:
         '422':
           $ref: '#/components/responses/ValidationFailed'
 
+  # ---------------------------------------------------------------- Phase 3: consumers and API keys
+  /api/v1/environments/{environment}/consumers:
+    parameters:
+      - $ref: '#/components/parameters/EnvironmentId'
+    get:
+      tags: [Consumers]
+      operationId: listConsumers
+      summary: List consumers in an environment
+      description: |
+        Any member. Default sort `name`. `q` searches name.
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/Search'
+        - $ref: '#/components/parameters/NameSort'
+      responses:
+        '200':
+          description: A page of consumers.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data, meta]
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Consumer'
+                  meta:
+                    $ref: '#/components/schemas/CursorMeta'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+    post:
+      tags: [Consumers]
+      operationId: createConsumer
+      summary: Create a consumer
+      description: |
+        Owner, admin or editor. Name unique (case-insensitive) within the environment (409 `conflict`
+        on a lost race, 422 on a known duplicate). More than 1000 consumers → 422 `limit_exceeded`
+        (`details.limit = consumers`). Consumers are runtime state: no publish is needed. Audited as
+        `consumer.created`.
+      security:
+        - sessionCookie: []
+          xsrfHeader: []
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateConsumerRequest'
+      responses:
+        '201':
+          description: Consumer created.
+          headers:
+            Location:
+              $ref: '#/components/headers/Location'
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: '#/components/schemas/Consumer'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '419':
+          $ref: '#/components/responses/CsrfTokenMismatch'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+
+  /api/v1/consumers/{consumer}:
+    parameters:
+      - $ref: '#/components/parameters/ConsumerId'
+    get:
+      tags: [Consumers]
+      operationId: getConsumer
+      summary: Get a consumer
+      description: |
+        Any member.
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+      responses:
+        '200':
+          description: The consumer.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: '#/components/schemas/Consumer'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    patch:
+      tags: [Consumers]
+      operationId: updateConsumer
+      summary: Update a consumer
+      description: |
+        Owner, admin or editor. Requires current `version`. Audited as `consumer.updated`.
+      security:
+        - sessionCookie: []
+          xsrfHeader: []
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateConsumerRequest'
+      responses:
+        '200':
+          description: Updated consumer.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: '#/components/schemas/Consumer'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '419':
+          $ref: '#/components/responses/CsrfTokenMismatch'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+    delete:
+      tags: [Consumers]
+      operationId: deleteConsumer
+      summary: Delete a consumer and revoke its keys
+      description: |
+        Owner, admin or editor. Soft delete. Every active key of the consumer is revoked in the same
+        transaction (`revoked_reason = consumer_deleted`) and removed from the gateway's runtime state
+        after commit. Takes effect at the gateway without a publish. Audited as `consumer.deleted` plus
+        one `api_key.revoked` per key.
+      security:
+        - sessionCookie: []
+          xsrfHeader: []
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+      responses:
+        '204':
+          $ref: '#/components/responses/NoContent'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '419':
+          $ref: '#/components/responses/CsrfTokenMismatch'
+
+  /api/v1/consumers/{consumer}/keys:
+    parameters:
+      - $ref: '#/components/parameters/ConsumerId'
+    get:
+      tags: [API keys]
+      operationId: listApiKeys
+      summary: List API keys of a consumer
+      description: |
+        Any member. Metadata only: the secret is never returned after creation. Default sort `-created_at`.
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Cursor'
+        - name: status
+          in: query
+          required: false
+          description: Only keys with this derived status.
+          schema:
+            $ref: '#/components/schemas/ApiKeyStatus'
+        - name: sort
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [-created_at, created_at]
+            default: -created_at
+      responses:
+        '200':
+          description: A page of API keys.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data, meta]
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/ApiKey'
+                  meta:
+                    $ref: '#/components/schemas/CursorMeta'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+    post:
+      tags: [API keys]
+      operationId: createApiKey
+      summary: Create an API key (secret shown once)
+      description: |
+        Owner, admin or editor. Returns the full key in `data.secret` **once**; it is never
+        retrievable again (FR-05). Format `ask_{env_tag}_{prefix}_{secret}`
+        (docs/GATEWAY_CONTRACT.md §13.5). The key works at the gateway as soon as `meta.propagation`
+        is `synced`; `pending` means the runtime store will be updated by a retrying job. More than 10
+        active keys on the consumer → 422 `limit_exceeded` (`details.limit = active_keys_per_consumer`).
+        A deleted consumer is 404. Audited as `api_key.created` (prefix only).
+      security:
+        - sessionCookie: []
+          xsrfHeader: []
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateApiKeyRequest'
+      responses:
+        '201':
+          description: API key created. The only response that contains the secret (with rotate).
+          headers:
+            Cache-Control:
+              description: Always `no-store` (the body contains a secret).
+              schema:
+                type: string
+                const: no-store
+            Location:
+              $ref: '#/components/headers/Location'
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data, meta]
+                properties:
+                  data:
+                    $ref: '#/components/schemas/ApiKeyWithSecret'
+                  meta:
+                    $ref: '#/components/schemas/ApiKeyMutationMeta'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '419':
+          $ref: '#/components/responses/CsrfTokenMismatch'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+
+  /api/v1/keys/{key}:
+    parameters:
+      - $ref: '#/components/parameters/ApiKeyId'
+    get:
+      tags: [API keys]
+      operationId: getApiKey
+      summary: Get API key metadata
+      description: |
+        Any member. Never contains the secret or the digest.
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+      responses:
+        '200':
+          description: The API key.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: '#/components/schemas/ApiKey'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /api/v1/keys/{key}/rotate:
+    parameters:
+      - $ref: '#/components/parameters/ApiKeyId'
+    post:
+      tags: [API keys]
+      operationId: rotateApiKey
+      summary: Rotate an API key
+      description: |
+        Owner, admin or editor. Creates a new key for the same consumer (secret shown once in
+        `data.key.secret`) and either revokes the old key immediately (`old_key_expires_at` null or
+        absent) or shortens its expiry to `old_key_expires_at` (> now + 60 s, ≤ now + 7 days). Only an
+        active key can be rotated (409 `key_not_active`), and only once (409 `key_already_rotated`).
+        Audited as `api_key.rotated`.
+      security:
+        - sessionCookie: []
+          xsrfHeader: []
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RotateApiKeyRequest'
+      responses:
+        '201':
+          description: Rotated. `data.key` is the new key (with secret); `data.previous_key` is the old key after the change.
+          headers:
+            Cache-Control:
+              description: Always `no-store` (the body contains a secret).
+              schema:
+                type: string
+                const: no-store
+            Location:
+              $ref: '#/components/headers/Location'
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data, meta]
+                properties:
+                  data:
+                    type: object
+                    required: [key, previous_key]
+                    properties:
+                      key:
+                        $ref: '#/components/schemas/ApiKeyWithSecret'
+                      previous_key:
+                        $ref: '#/components/schemas/ApiKey'
+                  meta:
+                    $ref: '#/components/schemas/ApiKeyMutationMeta'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '419':
+          $ref: '#/components/responses/CsrfTokenMismatch'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+
+  /api/v1/keys/{key}/revoke:
+    parameters:
+      - $ref: '#/components/parameters/ApiKeyId'
+    post:
+      tags: [API keys]
+      operationId: revokeApiKey
+      summary: Revoke an API key
+      description: |
+        Owner, admin or editor. Idempotent: revoking a revoked key returns 200 with the unchanged
+        key and writes no second audit row. Takes effect at the gateway without a publish; target ≤ 5 s
+        after this response when `meta.propagation` is `synced` (docs/GATEWAY_CONTRACT.md §13.5.4).
+        Audited as `api_key.revoked`.
+      security:
+        - sessionCookie: []
+          xsrfHeader: []
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+      responses:
+        '200':
+          description: The revoked key.
+          headers:
+            Cache-Control:
+              description: Always `no-store` (the body contains a secret).
+              schema:
+                type: string
+                const: no-store
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data, meta]
+                properties:
+                  data:
+                    $ref: '#/components/schemas/ApiKey'
+                  meta:
+                    $ref: '#/components/schemas/ApiKeyMutationMeta'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '419':
+          $ref: '#/components/responses/CsrfTokenMismatch'
+
+  # ---------------------------------------------------------------- Phase 3: policies
+  /api/v1/environments/{environment}/policies:
+    parameters:
+      - $ref: '#/components/parameters/EnvironmentId'
+    get:
+      tags: [Policies]
+      operationId: listPolicies
+      summary: List policies in an environment
+      description: |
+        Any member. Default sort `name`.
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/Search'
+        - $ref: '#/components/parameters/NameSort'
+        - name: type
+          in: query
+          required: false
+          schema:
+            $ref: '#/components/schemas/PolicyType'
+      responses:
+        '200':
+          description: A page of policies.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data, meta]
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Policy'
+                  meta:
+                    $ref: '#/components/schemas/CursorMeta'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+    post:
+      tags: [Policies]
+      operationId: createPolicy
+      summary: Create a policy
+      description: |
+        Owner, admin or editor. `type` is `rate_limit`, `ip` or `cors` and cannot change later.
+        `config` is validated against the type's schema (docs/DOMAIN_MODEL.md §6.4): non-canonical
+        CIDRs → 422 `cidr_not_canonical`; `*` origin with credentials → 422 `cors_credentials_wildcard`.
+        More than 100 policies → 422 `limit_exceeded`. A policy affects the gateway only when attached
+        to a route (`policy_ids`) and the environment is published. Audited as `policy.created`.
+      security:
+        - sessionCookie: []
+          xsrfHeader: []
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreatePolicyRequest'
+      responses:
+        '201':
+          description: Policy created.
+          headers:
+            Location:
+              $ref: '#/components/headers/Location'
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: '#/components/schemas/Policy'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '419':
+          $ref: '#/components/responses/CsrfTokenMismatch'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+
+  /api/v1/policies/{policy}:
+    parameters:
+      - $ref: '#/components/parameters/PolicyId'
+    get:
+      tags: [Policies]
+      operationId: getPolicy
+      summary: Get a policy
+      description: |
+        Any member.
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+      responses:
+        '200':
+          description: The policy.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: '#/components/schemas/Policy'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    patch:
+      tags: [Policies]
+      operationId: updatePolicy
+      summary: Update a policy
+      description: |
+        Owner, admin or editor. Requires current `version`. `config` replaces the whole config and is
+        validated against the existing `type` (a config of another type → 422). If the policy is
+        attached, the attachment rules are re-checked against every attached route
+        (`rate_limit_requires_auth`, `cors_requires_options`). Changes reach the gateway on the next
+        publish. Audited as `policy.updated`.
+      security:
+        - sessionCookie: []
+          xsrfHeader: []
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdatePolicyRequest'
+      responses:
+        '200':
+          description: Updated policy.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: '#/components/schemas/Policy'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '419':
+          $ref: '#/components/responses/CsrfTokenMismatch'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+    delete:
+      tags: [Policies]
+      operationId: deletePolicy
+      summary: Delete a policy
+      description: |
+        Owner, admin or editor. Soft delete. 409 `resource_in_use` while attached to a non-deleted
+        route (`details.route_ids`, sorted). Audited as `policy.deleted`.
+      security:
+        - sessionCookie: []
+          xsrfHeader: []
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+      responses:
+        '204':
+          $ref: '#/components/responses/NoContent'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '419':
+          $ref: '#/components/responses/CsrfTokenMismatch'
+
+  # ---------------------------------------------------------------- Phase 3: JWT issuers
+  /api/v1/environments/{environment}/jwt-issuers:
+    parameters:
+      - $ref: '#/components/parameters/EnvironmentId'
+    get:
+      tags: [JWT issuers]
+      operationId: listJwtIssuers
+      summary: List JWT issuers in an environment
+      description: |
+        Any member. Default sort `name`.
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/Search'
+        - $ref: '#/components/parameters/NameSort'
+      responses:
+        '200':
+          description: A page of JWT issuers.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data, meta]
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/JwtIssuer'
+                  meta:
+                    $ref: '#/components/schemas/CursorMeta'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+    post:
+      tags: [JWT issuers]
+      operationId: createJwtIssuer
+      summary: Create a JWT issuer
+      description: |
+        Owner, admin or editor. `jwks_source: inline` requires `jwks` (pasted JWKS, ≤ 64 KiB);
+        `jwks_source: url` requires `jwks_url` (https, port 443, public addresses only), which is fetched
+        synchronously through the SSRF-safe client (5 s): failure → 422 `jwks_fetch_failed` with
+        `details.reason`. The JWKS is normalised before storage (private members and `oct` keys
+        removed; docs/GATEWAY_CONTRACT.md §13.4.6.1); no usable key → 422 `jwks_invalid`. `issuer` is
+        unique per environment. More than 20 issuers → 422 `limit_exceeded`. Audited as
+        `jwt_issuer.created`.
+      security:
+        - sessionCookie: []
+          xsrfHeader: []
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateJwtIssuerRequest'
+      responses:
+        '201':
+          description: Issuer created.
+          headers:
+            Location:
+              $ref: '#/components/headers/Location'
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: '#/components/schemas/JwtIssuer'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '419':
+          $ref: '#/components/responses/CsrfTokenMismatch'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+
+  /api/v1/jwt-issuers/{issuer}:
+    parameters:
+      - $ref: '#/components/parameters/JwtIssuerId'
+    get:
+      tags: [JWT issuers]
+      operationId: getJwtIssuer
+      summary: Get a JWT issuer
+      description: |
+        Any member. `jwks` contains public keys only.
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+      responses:
+        '200':
+          description: The issuer.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: '#/components/schemas/JwtIssuer'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    patch:
+      tags: [JWT issuers]
+      operationId: updateJwtIssuer
+      summary: Update a JWT issuer
+      description: |
+        Owner, admin or editor. Requires current `version`. Switching to `url` fetches synchronously
+        (422 `jwks_fetch_failed`, nothing saved); switching to `inline` requires `jwks`. Changes reach
+        the gateway on the next publish (the applied version keeps its keys). Audited as
+        `jwt_issuer.updated`.
+      security:
+        - sessionCookie: []
+          xsrfHeader: []
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateJwtIssuerRequest'
+      responses:
+        '200':
+          description: Updated issuer.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: '#/components/schemas/JwtIssuer'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '419':
+          $ref: '#/components/responses/CsrfTokenMismatch'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+    delete:
+      tags: [JWT issuers]
+      operationId: deleteJwtIssuer
+      summary: Delete a JWT issuer
+      description: |
+        Owner, admin or editor. Soft delete. 409 `resource_in_use` while referenced by a non-deleted
+        route (`details.route_ids`). Audited as `jwt_issuer.deleted`.
+      security:
+        - sessionCookie: []
+          xsrfHeader: []
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+      responses:
+        '204':
+          $ref: '#/components/responses/NoContent'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '419':
+          $ref: '#/components/responses/CsrfTokenMismatch'
+
+  /api/v1/jwt-issuers/{issuer}/refresh-keys:
+    parameters:
+      - $ref: '#/components/parameters/JwtIssuerId'
+    post:
+      tags: [JWT issuers]
+      operationId: refreshJwtIssuerKeys
+      summary: Fetch the JWKS of a url-sourced issuer now
+      description: |
+        Owner, admin or editor. Synchronous fetch through the SSRF-safe client (same rules as create).
+        Success → 200 with the issuer (`jwks_fetched_at` updated; `version` bumped and audited as
+        `jwt_issuer.keys_refreshed` only if the keys changed). Failure → 422 `jwks_fetch_failed`;
+        the stored keys are kept and `jwks_last_error` is set. An `inline` issuer → 409
+        `jwks_source_inline`. New keys reach the gateway on the next publish. The scheduler runs the
+        same refresh every 15 minutes.
+      security:
+        - sessionCookie: []
+          xsrfHeader: []
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+      responses:
+        '200':
+          description: The issuer after the refresh.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: '#/components/schemas/JwtIssuer'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '419':
+          $ref: '#/components/responses/CsrfTokenMismatch'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+
 components:
   securitySchemes:
     sessionCookie:
@@ -1600,6 +2481,30 @@ components:
       required: true
       schema:
         $ref: '#/components/schemas/Uuid'
+    ConsumerId:
+      name: consumer
+      in: path
+      required: true
+      schema:
+        $ref: '#/components/schemas/Uuid'
+    ApiKeyId:
+      name: key
+      in: path
+      required: true
+      schema:
+        $ref: '#/components/schemas/Uuid'
+    PolicyId:
+      name: policy
+      in: path
+      required: true
+      schema:
+        $ref: '#/components/schemas/Uuid'
+    JwtIssuerId:
+      name: issuer
+      in: path
+      required: true
+      schema:
+        $ref: '#/components/schemas/Uuid'
     IdempotencyKey:
       name: Idempotency-Key
       in: header
@@ -1667,7 +2572,9 @@ components:
         `last_owner`, `resource_not_empty`, `conflict` (e.g. unique name/slug lost a race).
         Phase 2 adds `resource_in_use` (service referenced by routes; details.route_ids),
         `environment_published`, `no_changes` (details.configuration_version_id = effective
-        version), `idempotency_key_in_flight`.
+        version), `idempotency_key_in_flight`. Phase 3 adds `resource_in_use` for policies and JWT
+        issuers attached to routes (details.route_ids), `key_not_active`, `key_already_rotated`,
+        `jwks_source_inline`.
       headers:
         X-Request-Id:
           $ref: '#/components/headers/X-Request-Id'
@@ -1726,7 +2633,12 @@ components:
         `destination_not_allowed` (field errors on `targets.N.host`/`targets.N.port`,
         `details.targets[] = {index, reason}`), `limit_exceeded` (`details.limit`,
         `details.max`), `configuration_invalid` (`details.problems[]`, items
-        `ConfigurationProblem`), `idempotency_key_reused`.
+        `ConfigurationProblem`), `idempotency_key_reused`. Phase 3 adds `retries_require_safe_methods`,
+        `rate_limit_requires_auth`, `cors_requires_options`, `policy_type_conflict`,
+        `cidr_not_canonical` (`details.entries[] = {field, value, canonical}`),
+        `cors_credentials_wildcard`, `jwks_fetch_failed` (`details.reason`, a `JwksFetchReason`),
+        `jwks_invalid` (`details.reason` ∈ `invalid_json`, `invalid_jwks`, `no_usable_keys`,
+        `too_many_keys`; `details.dropped`). See docs/API.md §14.
       headers:
         X-Request-Id:
           $ref: '#/components/headers/X-Request-Id'
@@ -2217,7 +3129,7 @@ components:
 
     Service:
       type: object
-      required: [id, organization_id, environment_id, name, description, protocol, connect_timeout_ms, request_timeout_ms, targets, route_count, version, created_at, updated_at]
+      required: [id, organization_id, environment_id, name, description, protocol, connect_timeout_ms, request_timeout_ms, targets, health_check, route_count, version, created_at, updated_at]
       properties:
         id:
           $ref: '#/components/schemas/Uuid'
@@ -2244,6 +3156,8 @@ components:
           maxItems: 16
           items:
             $ref: '#/components/schemas/UpstreamTarget'
+        health_check:
+          $ref: '#/components/schemas/HealthCheck'
         route_count:
           type: integer
           minimum: 0
@@ -2273,6 +3187,8 @@ components:
           $ref: '#/components/schemas/RequestTimeoutMs'
         targets:
           $ref: '#/components/schemas/UpstreamTargetList'
+        health_check:
+          $ref: '#/components/schemas/HealthCheck'
     UpdateServiceRequest:
       type: object
       required: [version]
@@ -2291,6 +3207,8 @@ components:
           $ref: '#/components/schemas/RequestTimeoutMs'
         targets:
           $ref: '#/components/schemas/UpstreamTargetList'
+        health_check:
+          $ref: '#/components/schemas/HealthCheck'
         version:
           $ref: '#/components/schemas/Version'
 
@@ -2341,7 +3259,7 @@ components:
 
     Route:
       type: object
-      required: [id, organization_id, environment_id, service_id, name, description, methods, path_match, path, priority, prefix_rewrite, version, created_at, updated_at]
+      required: [id, organization_id, environment_id, service_id, name, description, methods, path_match, path, priority, prefix_rewrite, auth, jwt_issuer_id, policy_ids, retries, version, created_at, updated_at]
       properties:
         id:
           $ref: '#/components/schemas/Uuid'
@@ -2368,6 +3286,16 @@ components:
           $ref: '#/components/schemas/RoutePriority'
         prefix_rewrite:
           $ref: '#/components/schemas/PrefixRewrite'
+        auth:
+          $ref: '#/components/schemas/RouteAuth'
+        jwt_issuer_id:
+          type: [string, 'null']
+          format: uuid
+          description: Required iff `auth = jwt`; a non-deleted issuer of the same environment. Must be `null` otherwise (send `null` explicitly when changing `auth` away from `jwt`).
+        policy_ids:
+          $ref: '#/components/schemas/PolicyIdList'
+        retries:
+          $ref: '#/components/schemas/RouteRetries'
         version:
           $ref: '#/components/schemas/Version'
         created_at:
@@ -2397,6 +3325,16 @@ components:
           $ref: '#/components/schemas/RoutePriority'
         prefix_rewrite:
           $ref: '#/components/schemas/PrefixRewrite'
+        auth:
+          $ref: '#/components/schemas/RouteAuth'
+        jwt_issuer_id:
+          type: [string, 'null']
+          format: uuid
+          description: Required iff `auth = jwt`; a non-deleted issuer of the same environment. Must be `null` otherwise (send `null` explicitly when changing `auth` away from `jwt`).
+        policy_ids:
+          $ref: '#/components/schemas/PolicyIdList'
+        retries:
+          $ref: '#/components/schemas/RouteRetries'
     UpdateRouteRequest:
       type: object
       required: [version]
@@ -2421,6 +3359,16 @@ components:
           $ref: '#/components/schemas/RoutePriority'
         prefix_rewrite:
           $ref: '#/components/schemas/PrefixRewrite'
+        auth:
+          $ref: '#/components/schemas/RouteAuth'
+        jwt_issuer_id:
+          type: [string, 'null']
+          format: uuid
+          description: Required iff `auth = jwt`; a non-deleted issuer of the same environment. Must be `null` otherwise (send `null` explicitly when changing `auth` away from `jwt`).
+        policy_ids:
+          $ref: '#/components/schemas/PolicyIdList'
+        retries:
+          $ref: '#/components/schemas/RouteRetries'
         version:
           $ref: '#/components/schemas/Version'
 
@@ -2493,12 +3441,16 @@ components:
                   type: [object, 'null']
     ConfigurationSpec:
       type: object
-      description: Domain-level snapshot, schema_version 1 (docs/DOMAIN_MODEL.md §5.5).
+      description: |
+        Domain-level snapshot. schema_version 1 (Phase 2, docs/DOMAIN_MODEL.md §5.5) or 2
+        (Phase 3, §6.10: adds `jwt_issuers`, `policies`, service `health_check`, route `auth`,
+        `jwt_issuer_id`, `policy_ids`, `retries`). Versions created before Phase 3 keep
+        schema_version 1; the Phase 3 members are then absent.
       required: [schema_version, environment, services, routes]
       properties:
         schema_version:
           type: integer
-          const: 1
+          enum: [1, 2]
         environment:
           type: object
           required: [id, hostname]
@@ -2515,6 +3467,16 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/RouteSnapshot'
+        jwt_issuers:
+          type: array
+          description: schema_version 2 only. Issuers referenced by routes, sorted by `id`.
+          items:
+            $ref: '#/components/schemas/JwtIssuerSnapshot'
+        policies:
+          type: array
+          description: schema_version 2 only. Policies attached to routes, sorted by `id`.
+          items:
+            $ref: '#/components/schemas/PolicySnapshot'
     ServiceSnapshot:
       type: object
       required: [id, name, protocol, connect_timeout_ms, request_timeout_ms, targets]
@@ -2533,6 +3495,9 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/UpstreamTarget'
+        health_check:
+          description: schema_version 2 only.
+          $ref: '#/components/schemas/HealthCheck'
     RouteSnapshot:
       type: object
       required: [id, name, service_id, methods, path_match, path, priority, prefix_rewrite]
@@ -2553,6 +3518,21 @@ components:
           type: integer
         prefix_rewrite:
           $ref: '#/components/schemas/PrefixRewrite'
+        auth:
+          description: schema_version 2 only.
+          $ref: '#/components/schemas/RouteAuth'
+        jwt_issuer_id:
+          type: [string, 'null']
+          format: uuid
+          description: schema_version 2 only.
+        policy_ids:
+          type: array
+          description: schema_version 2 only.
+          items:
+            $ref: '#/components/schemas/Uuid'
+        retries:
+          description: schema_version 2 only.
+          $ref: '#/components/schemas/RouteRetries'
 
     FieldChange:
       type: object
@@ -2628,7 +3608,7 @@ components:
             - type: 'null'
     ConfigurationDiff:
       type: object
-      required: [from, to, has_changes, digest_changed, services, routes]
+      required: [from, to, has_changes, digest_changed, services, routes, jwt_issuers, policies]
       description: Domain-level diff keyed by resource id (from `spec`). `has_changes` covers names too; `digest_changed` only gateway-relevant changes.
       properties:
         from:
@@ -2643,6 +3623,10 @@ components:
           $ref: '#/components/schemas/ServiceDiff'
         routes:
           $ref: '#/components/schemas/RouteDiff'
+        jwt_issuers:
+          $ref: '#/components/schemas/JwtIssuerDiff'
+        policies:
+          $ref: '#/components/schemas/PolicyDiff'
 
     ConfigurationProblem:
       type: object
@@ -2650,12 +3634,12 @@ components:
       properties:
         code:
           type: string
-          enum: [validation_failed, destination_not_allowed, route_conflict, reference_invalid, limit_exceeded]
+          enum: [validation_failed, destination_not_allowed, route_conflict, reference_invalid, limit_exceeded, retries_require_safe_methods, rate_limit_requires_auth, cors_requires_options, policy_type_conflict, jwks_no_usable_keys]
         message:
           type: string
         resource_type:
           type: string
-          enum: [environment, service, route]
+          enum: [environment, service, route, jwt_issuer, policy]
         resource_id:
           $ref: '#/components/schemas/Uuid'
         field:
@@ -2748,8 +3732,8 @@ components:
           description: Safe human-readable detail. Never contains IP addresses or other tenants' data.
         rejected_resource:
           type: [string, 'null']
-          enum: [cds, rds, null]
-          description: Which Envoy file was rejected (only with reason `envoy_rejected`).
+          enum: [cds, rds, jwt, null]
+          description: Which Envoy file was rejected (only with reason `envoy_rejected`). `jwt` = the ECDS file `jwt.json` (Phase 3).
         composition_digest:
           description: Gateway-wide `version_info` this deployment wrote (set once composed).
           oneOf:
@@ -2843,3 +3827,797 @@ components:
               oneOf:
                 - $ref: '#/components/schemas/DeploymentState'
                 - type: 'null'
+
+    # ------------------------------------------------------------ Phase 3 schemas
+    HealthCheck:
+      type: [object, 'null']
+      required: [path, interval_seconds, timeout_ms, healthy_threshold, unhealthy_threshold]
+      description: |
+        Optional active HTTP health check for every target of the service (Envoy `health_checks`,
+        docs/GATEWAY_CONTRACT.md §13.4.2). Only HTTP 200 counts as healthy. `timeout_ms` must be
+        less than `interval_seconds × 1000`. `null` = no active health check.
+      properties:
+        path:
+          type: string
+          minLength: 1
+          maxLength: 512
+          pattern: '^(/|(/[A-Za-z0-9._~-]+)+/?)$'
+          examples: [/healthz]
+        interval_seconds:
+          type: integer
+          minimum: 5
+          maximum: 300
+        timeout_ms:
+          type: integer
+          minimum: 100
+          maximum: 10000
+        healthy_threshold:
+          type: integer
+          minimum: 1
+          maximum: 10
+        unhealthy_threshold:
+          type: integer
+          minimum: 1
+          maximum: 10
+    RouteAuth:
+      type: string
+      enum: [none, api_key, jwt]
+      description: |
+        Exactly one authentication mode per route. `api_key`: header `X-API-Key`, checked by the
+        policy service. `jwt`: `Authorization: Bearer <token>` only (never a query parameter),
+        verified by Envoy against `jwt_issuer_id`. Omitted on create → `none`.
+    RouteRetries:
+      type: [object, 'null']
+      required: [num_retries, per_try_timeout_ms]
+      description: |
+        Retries on `5xx,reset,connect-failure`. Allowed only when the route's methods are a subset
+        of GET, HEAD, OPTIONS (not `*`), otherwise 422 `retries_require_safe_methods`.
+        `per_try_timeout_ms` must not exceed the service's `request_timeout_ms`. `null` = no retries.
+      properties:
+        num_retries:
+          type: integer
+          minimum: 1
+          maximum: 3
+        per_try_timeout_ms:
+          type: integer
+          minimum: 100
+          maximum: 60000
+    PolicyIdList:
+      type: array
+      maxItems: 3
+      uniqueItems: true
+      description: |
+        Policies attached to the route, at most one per type (422 `policy_type_conflict`). Each must
+        be a non-deleted policy of the same environment (otherwise 422 `validation_failed` on
+        `policy_ids`, identical for other tenants' IDs). On PATCH it replaces the whole set.
+        Returned sorted.
+      items:
+        $ref: '#/components/schemas/Uuid'
+
+    Consumer:
+      type: object
+      required: [id, organization_id, environment_id, name, description, active_key_count, version, created_at, updated_at]
+      properties:
+        id:
+          $ref: '#/components/schemas/Uuid'
+        organization_id:
+          $ref: '#/components/schemas/Uuid'
+        environment_id:
+          $ref: '#/components/schemas/Uuid'
+        name:
+          type: string
+          minLength: 1
+          maxLength: 120
+        description:
+          type: [string, 'null']
+          maxLength: 1000
+        active_key_count:
+          type: integer
+          minimum: 0
+          description: Keys that are neither revoked nor expired.
+        version:
+          $ref: '#/components/schemas/Version'
+        created_at:
+          $ref: '#/components/schemas/Timestamp'
+        updated_at:
+          $ref: '#/components/schemas/Timestamp'
+    CreateConsumerRequest:
+      type: object
+      required: [name]
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 120
+        description:
+          type: [string, 'null']
+          maxLength: 1000
+    UpdateConsumerRequest:
+      type: object
+      required: [version]
+      minProperties: 2
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 120
+        description:
+          type: [string, 'null']
+          maxLength: 1000
+        version:
+          $ref: '#/components/schemas/Version'
+
+    ApiKeyStatus:
+      type: string
+      enum: [active, expired, revoked]
+      description: Derived at read time from `revoked_at` and `expires_at`.
+    ApiKeyRevokedReason:
+      type: [string, 'null']
+      enum: [user, rotated, consumer_deleted, null]
+    ApiKey:
+      type: object
+      required: [id, organization_id, environment_id, consumer_id, name, prefix, masked_key, status, expires_at, revoked_at, revoked_reason, rotated_from_key_id, rotated_to_key_id, created_by, created_at]
+      description: API key metadata. Never contains the secret or its digest.
+      properties:
+        id:
+          $ref: '#/components/schemas/Uuid'
+        organization_id:
+          $ref: '#/components/schemas/Uuid'
+        environment_id:
+          $ref: '#/components/schemas/Uuid'
+        consumer_id:
+          $ref: '#/components/schemas/Uuid'
+        name:
+          type: string
+          minLength: 1
+          maxLength: 120
+        prefix:
+          type: string
+          pattern: '^[0-9A-Za-z]{8}$'
+          description: Non-secret lookup handle, safe to display and to search logs by.
+        masked_key:
+          type: string
+          pattern: '^ask_[0-9a-f]{8}_[0-9A-Za-z]{8}_…$'
+          description: '`ask_{env_tag}_{prefix}_…` for display; the secret part is never returned.'
+          examples: [ask_0000a003_Xk3d9QaZ_…]
+        status:
+          $ref: '#/components/schemas/ApiKeyStatus'
+        expires_at:
+          type: [string, 'null']
+          format: date-time
+        revoked_at:
+          type: [string, 'null']
+          format: date-time
+        revoked_reason:
+          $ref: '#/components/schemas/ApiKeyRevokedReason'
+        rotated_from_key_id:
+          type: [string, 'null']
+          format: uuid
+        rotated_to_key_id:
+          type: [string, 'null']
+          format: uuid
+          description: The key created by rotating this one, if any.
+        created_by:
+          $ref: '#/components/schemas/UserRef'
+        created_at:
+          $ref: '#/components/schemas/Timestamp'
+    ApiKeySecret:
+      type: string
+      pattern: '^ask_[0-9a-f]{8}_[0-9A-Za-z]{8}_[0-9A-Za-z]{43}$'
+      minLength: 65
+      maxLength: 65
+      description: |
+        The full API key. Returned only in the 201 responses of create and rotate, never stored,
+        never logged. Send it as `X-API-Key` to the gateway.
+    ApiKeyWithSecret:
+      allOf:
+        - $ref: '#/components/schemas/ApiKey'
+        - type: object
+          required: [secret]
+          properties:
+            secret:
+              $ref: '#/components/schemas/ApiKeySecret'
+    ApiKeyMutationMeta:
+      type: object
+      required: [propagation]
+      properties:
+        propagation:
+          type: string
+          enum: [synced, pending]
+          description: |
+            Whether the gateway's runtime store (Redis) was updated synchronously after commit.
+            `pending`: a retrying job and the per-minute resync will apply it
+            (docs/GATEWAY_CONTRACT.md §13.5.4).
+    ApiKeyExpiry:
+      type: [string, 'null']
+      format: date-time
+      description: Optional expiry; must be more than 60 s in the future. `null` = never expires.
+    CreateApiKeyRequest:
+      type: object
+      required: [name]
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 120
+        expires_at:
+          $ref: '#/components/schemas/ApiKeyExpiry'
+    RotateApiKeyRequest:
+      type: object
+      properties:
+        old_key_expires_at:
+          type: [string, 'null']
+          format: date-time
+          description: |
+            Grace period for the old key: > now + 60 s and ≤ now + 7 days (never later than its
+            current expiry). `null` or absent revokes the old key immediately.
+        expires_at:
+          $ref: '#/components/schemas/ApiKeyExpiry'
+        name:
+          type: string
+          minLength: 1
+          maxLength: 120
+          description: Name of the new key; defaults to the old key's name.
+
+    PolicyType:
+      type: string
+      enum: [rate_limit, ip, cors]
+    RateLimitConfig:
+      type: object
+      required: [requests, window_seconds, key_by]
+      additionalProperties: false
+      description: |
+        Fixed windows aligned to the Unix epoch, counted in Redis per (environment, route, policy,
+        identity). Up to 2 × `requests` can pass across a window boundary. Over the limit → 429 with
+        `Retry-After`. `key_by: consumer` uses the API key's consumer or the JWT `iss`+`sub` and
+        requires the route to have `auth` ≠ `none` (422 `rate_limit_requires_auth`). `key_by: ip`
+        uses the client address Envoy derived (X-Forwarded-For is not trusted).
+      properties:
+        requests:
+          type: integer
+          minimum: 1
+          maximum: 100000
+        window_seconds:
+          type: integer
+          minimum: 1
+          maximum: 86400
+        key_by:
+          type: string
+          enum: [consumer, ip]
+    Cidr:
+      type: string
+      maxLength: 43
+      description: |
+        Canonical CIDR with an explicit prefix length: IPv4 `a.b.c.d/n` (no leading zeros) or
+        RFC 5952 IPv6 `x::/n`, no host bits set; IPv4-mapped IPv6 is rejected. Non-canonical →
+        422 `cidr_not_canonical` with the canonical form in `details.entries`.
+      examples: [10.0.0.0/8, 2001:db8::/32]
+    IpPolicyConfig:
+      type: object
+      required: [allow, deny]
+      additionalProperties: false
+      description: |
+        Precedence: a matching `deny` entry always rejects (403); if `allow` is non-empty, only
+        matching addresses pass. At least one entry in total. Evaluated on the Envoy-derived client
+        address.
+      properties:
+        allow:
+          type: array
+          maxItems: 50
+          uniqueItems: true
+          items:
+            $ref: '#/components/schemas/Cidr'
+        deny:
+          type: array
+          maxItems: 50
+          uniqueItems: true
+          items:
+            $ref: '#/components/schemas/Cidr'
+    CorsOrigin:
+      type: string
+      maxLength: 262
+      pattern: '^(\*|https?://[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*(:[1-9][0-9]{0,4})?)$'
+      description: |
+        Exact origin (`scheme://host[:port]`, lower-case, no path, no default port), matched exactly.
+        `*` must be the only entry and is not allowed with `allow_credentials: true`
+        (422 `cors_credentials_wildcard`). No regular expressions.
+      examples: [https://app.example.com]
+    HeaderName:
+      type: string
+      pattern: '^[A-Za-z0-9-]{1,64}$'
+      description: Stored and returned lower-case.
+    CorsPolicyConfig:
+      type: object
+      required: [allow_origins, allow_methods, allow_headers, expose_headers, max_age_seconds, allow_credentials]
+      additionalProperties: false
+      description: |
+        Answered by the Envoy cors filter. CORS is not authentication. The route must accept
+        `OPTIONS` (or `*`) for preflights to match (422 `cors_requires_options`). Preflights with a
+        non-matching origin are passed on to authentication like any request.
+      properties:
+        allow_origins:
+          type: array
+          minItems: 1
+          maxItems: 20
+          uniqueItems: true
+          items:
+            $ref: '#/components/schemas/CorsOrigin'
+        allow_methods:
+          type: array
+          minItems: 1
+          maxItems: 7
+          uniqueItems: true
+          items:
+            type: string
+            enum: [GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS]
+        allow_headers:
+          type: array
+          maxItems: 20
+          uniqueItems: true
+          items:
+            $ref: '#/components/schemas/HeaderName'
+        expose_headers:
+          type: array
+          maxItems: 20
+          uniqueItems: true
+          items:
+            $ref: '#/components/schemas/HeaderName'
+        max_age_seconds:
+          type: [integer, 'null']
+          minimum: 0
+          maximum: 86400
+        allow_credentials:
+          type: boolean
+    PolicyBase:
+      type: object
+      required: [id, organization_id, environment_id, name, description, route_count, version, created_at, updated_at]
+      properties:
+        id:
+          $ref: '#/components/schemas/Uuid'
+        organization_id:
+          $ref: '#/components/schemas/Uuid'
+        environment_id:
+          $ref: '#/components/schemas/Uuid'
+        name:
+          type: string
+          minLength: 1
+          maxLength: 120
+        description:
+          type: [string, 'null']
+          maxLength: 1000
+        route_count:
+          type: integer
+          minimum: 0
+          description: Non-deleted routes this policy is attached to.
+        version:
+          $ref: '#/components/schemas/Version'
+        created_at:
+          $ref: '#/components/schemas/Timestamp'
+        updated_at:
+          $ref: '#/components/schemas/Timestamp'
+    RateLimitPolicy:
+      allOf:
+        - $ref: '#/components/schemas/PolicyBase'
+        - type: object
+          required: [type, config]
+          properties:
+            type:
+              type: string
+              const: rate_limit
+            config:
+              $ref: '#/components/schemas/RateLimitConfig'
+    IpPolicy:
+      allOf:
+        - $ref: '#/components/schemas/PolicyBase'
+        - type: object
+          required: [type, config]
+          properties:
+            type:
+              type: string
+              const: ip
+            config:
+              $ref: '#/components/schemas/IpPolicyConfig'
+    CorsPolicy:
+      allOf:
+        - $ref: '#/components/schemas/PolicyBase'
+        - type: object
+          required: [type, config]
+          properties:
+            type:
+              type: string
+              const: cors
+            config:
+              $ref: '#/components/schemas/CorsPolicyConfig'
+    Policy:
+      oneOf:
+        - $ref: '#/components/schemas/RateLimitPolicy'
+        - $ref: '#/components/schemas/IpPolicy'
+        - $ref: '#/components/schemas/CorsPolicy'
+      discriminator:
+        propertyName: type
+        mapping:
+          rate_limit: '#/components/schemas/RateLimitPolicy'
+          ip: '#/components/schemas/IpPolicy'
+          cors: '#/components/schemas/CorsPolicy'
+    CreatePolicyRequest:
+      oneOf:
+        - $ref: '#/components/schemas/CreateRateLimitPolicyRequest'
+        - $ref: '#/components/schemas/CreateIpPolicyRequest'
+        - $ref: '#/components/schemas/CreateCorsPolicyRequest'
+      discriminator:
+        propertyName: type
+        mapping:
+          rate_limit: '#/components/schemas/CreateRateLimitPolicyRequest'
+          ip: '#/components/schemas/CreateIpPolicyRequest'
+          cors: '#/components/schemas/CreateCorsPolicyRequest'
+    CreateRateLimitPolicyRequest:
+      type: object
+      required: [name, type, config]
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 120
+        description:
+          type: [string, 'null']
+          maxLength: 1000
+        type:
+          type: string
+          const: rate_limit
+        config:
+          $ref: '#/components/schemas/RateLimitConfig'
+    CreateIpPolicyRequest:
+      type: object
+      required: [name, type, config]
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 120
+        description:
+          type: [string, 'null']
+          maxLength: 1000
+        type:
+          type: string
+          const: ip
+        config:
+          $ref: '#/components/schemas/IpPolicyConfig'
+    CreateCorsPolicyRequest:
+      type: object
+      required: [name, type, config]
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 120
+        description:
+          type: [string, 'null']
+          maxLength: 1000
+        type:
+          type: string
+          const: cors
+        config:
+          $ref: '#/components/schemas/CorsPolicyConfig'
+    UpdatePolicyRequest:
+      type: object
+      required: [version]
+      minProperties: 2
+      description: '`type` cannot change. `config` must match the existing type (otherwise 422).'
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 120
+        description:
+          type: [string, 'null']
+          maxLength: 1000
+        config:
+          anyOf:
+            - $ref: '#/components/schemas/RateLimitConfig'
+            - $ref: '#/components/schemas/IpPolicyConfig'
+            - $ref: '#/components/schemas/CorsPolicyConfig'
+        version:
+          $ref: '#/components/schemas/Version'
+
+    JwtAlgorithm:
+      type: string
+      enum: [RS256, RS384, RS512, ES256, ES384, PS256]
+      description: '`none` and HS* are never accepted.'
+    JwksSource:
+      type: string
+      enum: [inline, url]
+    Jwk:
+      type: object
+      required: [kty, use]
+      description: |
+        Public signing key as stored after normalisation (docs/GATEWAY_CONTRACT.md §13.4.6.1):
+        RSA (`n`, `e`, ≥ 2048 bits) or EC (`crv` P-256/P-384, `x`, `y`). Private members and `oct`
+        keys never appear.
+      properties:
+        kty:
+          type: string
+          enum: [RSA, EC]
+        use:
+          type: string
+          const: sig
+        kid:
+          type: string
+          maxLength: 128
+        alg:
+          $ref: '#/components/schemas/JwtAlgorithm'
+        n:
+          type: string
+        e:
+          type: string
+        crv:
+          type: string
+          enum: [P-256, P-384]
+        x:
+          type: string
+        y:
+          type: string
+    Jwks:
+      type: object
+      required: [keys]
+      properties:
+        keys:
+          type: array
+          minItems: 1
+          maxItems: 20
+          items:
+            $ref: '#/components/schemas/Jwk'
+    JwksInput:
+      type: object
+      required: [keys]
+      description: |
+        A pasted JWKS (≤ 65,536 bytes, ≤ 50 keys). Normalised before storage: unsupported keys
+        and private members are dropped, and the stored result is returned in `jwks`. Zero usable
+        keys → 422 `jwks_invalid` (`details.reason`, `details.dropped`).
+      properties:
+        keys:
+          type: array
+          minItems: 1
+          maxItems: 50
+          items:
+            type: object
+    JwksFetchReason:
+      type: string
+      enum: [not_https, port_not_allowed, internal_name, ip_denied_range, resolves_to_denied_range, unresolvable, connect_failed, tls_failed, timeout, redirect_not_allowed, http_status, too_large, invalid_json, invalid_jwks, no_usable_keys, too_many_keys]
+      description: Why a JWKS URL fetch failed. Never contains resolved IP addresses.
+    JwtIssuer:
+      type: object
+      required: [id, organization_id, environment_id, name, description, issuer, audiences, algorithms, clock_skew_seconds, jwks_source, jwks_url, jwks, jwks_digest, jwks_key_count, jwks_fetched_at, jwks_last_attempt_at, jwks_last_error, route_count, version, created_at, updated_at]
+      properties:
+        id:
+          $ref: '#/components/schemas/Uuid'
+        organization_id:
+          $ref: '#/components/schemas/Uuid'
+        environment_id:
+          $ref: '#/components/schemas/Uuid'
+        name:
+          type: string
+          minLength: 1
+          maxLength: 120
+        description:
+          type: [string, 'null']
+          maxLength: 1000
+        issuer:
+          type: string
+          pattern: '^[\x21-\x7E]{1,512}$'
+          description: Exact `iss` claim value. Unique per environment.
+          examples: [https://idp.example.com/]
+        audiences:
+          type: array
+          minItems: 1
+          maxItems: 5
+          uniqueItems: true
+          items:
+            type: string
+            pattern: '^[\x21-\x7E]{1,256}$'
+        algorithms:
+          type: array
+          minItems: 1
+          maxItems: 6
+          uniqueItems: true
+          items:
+            $ref: '#/components/schemas/JwtAlgorithm'
+        clock_skew_seconds:
+          type: integer
+          minimum: 0
+          maximum: 300
+        jwks_source:
+          $ref: '#/components/schemas/JwksSource'
+        jwks_url:
+          type: [string, 'null']
+          maxLength: 2048
+          pattern: '^https://'
+        jwks:
+          $ref: '#/components/schemas/Jwks'
+        jwks_digest:
+          $ref: '#/components/schemas/Sha256Hex'
+        jwks_key_count:
+          type: integer
+          minimum: 1
+          maximum: 20
+        jwks_fetched_at:
+          type: [string, 'null']
+          format: date-time
+          description: Last successful fetch (url source only).
+        jwks_last_attempt_at:
+          type: [string, 'null']
+          format: date-time
+        jwks_last_error:
+          description: Reason of the last failed fetch; `null` after a success.
+          oneOf:
+            - $ref: '#/components/schemas/JwksFetchReason'
+            - type: 'null'
+        route_count:
+          type: integer
+          minimum: 0
+        version:
+          $ref: '#/components/schemas/Version'
+        created_at:
+          $ref: '#/components/schemas/Timestamp'
+        updated_at:
+          $ref: '#/components/schemas/Timestamp'
+    CreateJwtIssuerRequest:
+      type: object
+      required: [name, issuer, audiences, algorithms, jwks_source]
+      description: '`jwks` is required iff `jwks_source = inline`; `jwks_url` iff `jwks_source = url`.'
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 120
+        description:
+          type: [string, 'null']
+          maxLength: 1000
+        issuer:
+          type: string
+          pattern: '^[\x21-\x7E]{1,512}$'
+        audiences:
+          type: array
+          minItems: 1
+          maxItems: 5
+          uniqueItems: true
+          items:
+            type: string
+            pattern: '^[\x21-\x7E]{1,256}$'
+        algorithms:
+          type: array
+          minItems: 1
+          maxItems: 6
+          uniqueItems: true
+          items:
+            $ref: '#/components/schemas/JwtAlgorithm'
+        clock_skew_seconds:
+          type: integer
+          minimum: 0
+          maximum: 300
+          default: 60
+        jwks_source:
+          $ref: '#/components/schemas/JwksSource'
+        jwks_url:
+          type: [string, 'null']
+          maxLength: 2048
+          pattern: '^https://'
+        jwks:
+          $ref: '#/components/schemas/JwksInput'
+    UpdateJwtIssuerRequest:
+      type: object
+      required: [version]
+      minProperties: 2
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 120
+        description:
+          type: [string, 'null']
+          maxLength: 1000
+        issuer:
+          type: string
+          pattern: '^[\x21-\x7E]{1,512}$'
+        audiences:
+          type: array
+          minItems: 1
+          maxItems: 5
+          uniqueItems: true
+          items:
+            type: string
+            pattern: '^[\x21-\x7E]{1,256}$'
+        algorithms:
+          type: array
+          minItems: 1
+          maxItems: 6
+          uniqueItems: true
+          items:
+            $ref: '#/components/schemas/JwtAlgorithm'
+        clock_skew_seconds:
+          type: integer
+          minimum: 0
+          maximum: 300
+        jwks_source:
+          $ref: '#/components/schemas/JwksSource'
+        jwks_url:
+          type: [string, 'null']
+          maxLength: 2048
+          pattern: '^https://'
+        jwks:
+          $ref: '#/components/schemas/JwksInput'
+        version:
+          $ref: '#/components/schemas/Version'
+
+    JwtIssuerSnapshot:
+      type: object
+      required: [id, name, issuer, audiences, algorithms, clock_skew_seconds, jwks, jwks_digest]
+      properties:
+        id:
+          $ref: '#/components/schemas/Uuid'
+        name:
+          type: string
+        issuer:
+          type: string
+        audiences:
+          type: array
+          items:
+            type: string
+        algorithms:
+          type: array
+          items:
+            $ref: '#/components/schemas/JwtAlgorithm'
+        clock_skew_seconds:
+          type: integer
+        jwks:
+          $ref: '#/components/schemas/Jwks'
+        jwks_digest:
+          $ref: '#/components/schemas/Sha256Hex'
+    PolicySnapshot:
+      type: object
+      required: [id, name, type, config]
+      properties:
+        id:
+          $ref: '#/components/schemas/Uuid'
+        name:
+          type: string
+        type:
+          $ref: '#/components/schemas/PolicyType'
+        config:
+          anyOf:
+            - $ref: '#/components/schemas/RateLimitConfig'
+            - $ref: '#/components/schemas/IpPolicyConfig'
+            - $ref: '#/components/schemas/CorsPolicyConfig'
+    JwtIssuerDiff:
+      type: object
+      required: [added, removed, changed]
+      description: Each list sorted by `id`. Only issuers referenced by routes appear.
+      properties:
+        added:
+          type: array
+          items:
+            $ref: '#/components/schemas/JwtIssuerSnapshot'
+        removed:
+          type: array
+          items:
+            $ref: '#/components/schemas/JwtIssuerSnapshot'
+        changed:
+          type: array
+          items:
+            $ref: '#/components/schemas/ResourceChange'
+    PolicyDiff:
+      type: object
+      required: [added, removed, changed]
+      description: Each list sorted by `id`. Only policies attached to routes appear.
+      properties:
+        added:
+          type: array
+          items:
+            $ref: '#/components/schemas/PolicySnapshot'
+        removed:
+          type: array
+          items:
+            $ref: '#/components/schemas/PolicySnapshot'
+        changed:
+          type: array
+          items:
+            $ref: '#/components/schemas/ResourceChange'

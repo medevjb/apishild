@@ -91,6 +91,70 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/consumers/{consumer}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                consumer: components["parameters"]["ConsumerId"];
+            };
+            cookie?: never;
+        };
+        /**
+         * Get a consumer
+         * @description Any member.
+         */
+        get: operations["getConsumer"];
+        put?: never;
+        post?: never;
+        /**
+         * Delete a consumer and revoke its keys
+         * @description Owner, admin or editor. Soft delete. Every active key of the consumer is revoked in the same
+         *     transaction (`revoked_reason = consumer_deleted`) and removed from the gateway's runtime state
+         *     after commit. Takes effect at the gateway without a publish. Audited as `consumer.deleted` plus
+         *     one `api_key.revoked` per key.
+         */
+        delete: operations["deleteConsumer"];
+        options?: never;
+        head?: never;
+        /**
+         * Update a consumer
+         * @description Owner, admin or editor. Requires current `version`. Audited as `consumer.updated`.
+         */
+        patch: operations["updateConsumer"];
+        trace?: never;
+    };
+    "/api/v1/consumers/{consumer}/keys": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                consumer: components["parameters"]["ConsumerId"];
+            };
+            cookie?: never;
+        };
+        /**
+         * List API keys of a consumer
+         * @description Any member. Metadata only: the secret is never returned after creation. Default sort `-created_at`.
+         */
+        get: operations["listApiKeys"];
+        put?: never;
+        /**
+         * Create an API key (secret shown once)
+         * @description Owner, admin or editor. Returns the full key in `data.secret` **once**; it is never
+         *     retrievable again (FR-05). Format `ask_{env_tag}_{prefix}_{secret}`
+         *     (docs/GATEWAY_CONTRACT.md §13.5). The key works at the gateway as soon as `meta.propagation`
+         *     is `synced`; `pending` means the runtime store will be updated by a retrying job. More than 10
+         *     active keys on the consumer → 422 `limit_exceeded` (`details.limit = active_keys_per_consumer`).
+         *     A deleted consumer is 404. Audited as `api_key.created` (prefix only).
+         */
+        post: operations["createApiKey"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/deployments/{deployment}": {
         parameters: {
             query?: never;
@@ -259,6 +323,35 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/environments/{environment}/consumers": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                environment: components["parameters"]["EnvironmentId"];
+            };
+            cookie?: never;
+        };
+        /**
+         * List consumers in an environment
+         * @description Any member. Default sort `name`. `q` searches name.
+         */
+        get: operations["listConsumers"];
+        put?: never;
+        /**
+         * Create a consumer
+         * @description Owner, admin or editor. Name unique (case-insensitive) within the environment (409 `conflict`
+         *     on a lost race, 422 on a known duplicate). More than 1000 consumers → 422 `limit_exceeded`
+         *     (`details.limit = consumers`). Consumers are runtime state: no publish is needed. Audited as
+         *     `consumer.created`.
+         */
+        post: operations["createConsumer"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/environments/{environment}/deployments": {
         parameters: {
             query?: never;
@@ -299,6 +392,68 @@ export interface paths {
         get: operations["listGatewayNodes"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/environments/{environment}/jwt-issuers": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                environment: components["parameters"]["EnvironmentId"];
+            };
+            cookie?: never;
+        };
+        /**
+         * List JWT issuers in an environment
+         * @description Any member. Default sort `name`.
+         */
+        get: operations["listJwtIssuers"];
+        put?: never;
+        /**
+         * Create a JWT issuer
+         * @description Owner, admin or editor. `jwks_source: inline` requires `jwks` (pasted JWKS, ≤ 64 KiB);
+         *     `jwks_source: url` requires `jwks_url` (https, port 443, public addresses only), which is fetched
+         *     synchronously through the SSRF-safe client (5 s): failure → 422 `jwks_fetch_failed` with
+         *     `details.reason`. The JWKS is normalised before storage (private members and `oct` keys
+         *     removed; docs/GATEWAY_CONTRACT.md §13.4.6.1); no usable key → 422 `jwks_invalid`. `issuer` is
+         *     unique per environment. More than 20 issuers → 422 `limit_exceeded`. Audited as
+         *     `jwt_issuer.created`.
+         */
+        post: operations["createJwtIssuer"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/environments/{environment}/policies": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                environment: components["parameters"]["EnvironmentId"];
+            };
+            cookie?: never;
+        };
+        /**
+         * List policies in an environment
+         * @description Any member. Default sort `name`.
+         */
+        get: operations["listPolicies"];
+        put?: never;
+        /**
+         * Create a policy
+         * @description Owner, admin or editor. `type` is `rate_limit`, `ip` or `cors` and cannot change later.
+         *     `config` is validated against the type's schema (docs/DOMAIN_MODEL.md §6.4): non-canonical
+         *     CIDRs → 422 `cidr_not_canonical`; `*` origin with credentials → 422 `cors_credentials_wildcard`.
+         *     More than 100 policies → 422 `limit_exceeded`. A policy affects the gateway only when attached
+         *     to a route (`policy_ids`) and the environment is published. Audited as `policy.created`.
+         */
+        post: operations["createPolicy"];
         delete?: never;
         options?: never;
         head?: never;
@@ -362,6 +517,140 @@ export interface paths {
          *     Audited as `service.created`.
          */
         post: operations["createService"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/jwt-issuers/{issuer}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                issuer: components["parameters"]["JwtIssuerId"];
+            };
+            cookie?: never;
+        };
+        /**
+         * Get a JWT issuer
+         * @description Any member. `jwks` contains public keys only.
+         */
+        get: operations["getJwtIssuer"];
+        put?: never;
+        post?: never;
+        /**
+         * Delete a JWT issuer
+         * @description Owner, admin or editor. Soft delete. 409 `resource_in_use` while referenced by a non-deleted
+         *     route (`details.route_ids`). Audited as `jwt_issuer.deleted`.
+         */
+        delete: operations["deleteJwtIssuer"];
+        options?: never;
+        head?: never;
+        /**
+         * Update a JWT issuer
+         * @description Owner, admin or editor. Requires current `version`. Switching to `url` fetches synchronously
+         *     (422 `jwks_fetch_failed`, nothing saved); switching to `inline` requires `jwks`. Changes reach
+         *     the gateway on the next publish (the applied version keeps its keys). Audited as
+         *     `jwt_issuer.updated`.
+         */
+        patch: operations["updateJwtIssuer"];
+        trace?: never;
+    };
+    "/api/v1/jwt-issuers/{issuer}/refresh-keys": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                issuer: components["parameters"]["JwtIssuerId"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Fetch the JWKS of a url-sourced issuer now
+         * @description Owner, admin or editor. Synchronous fetch through the SSRF-safe client (same rules as create).
+         *     Success → 200 with the issuer (`jwks_fetched_at` updated; `version` bumped and audited as
+         *     `jwt_issuer.keys_refreshed` only if the keys changed). Failure → 422 `jwks_fetch_failed`;
+         *     the stored keys are kept and `jwks_last_error` is set. An `inline` issuer → 409
+         *     `jwks_source_inline`. New keys reach the gateway on the next publish. The scheduler runs the
+         *     same refresh every 15 minutes.
+         */
+        post: operations["refreshJwtIssuerKeys"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/keys/{key}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                key: components["parameters"]["ApiKeyId"];
+            };
+            cookie?: never;
+        };
+        /**
+         * Get API key metadata
+         * @description Any member. Never contains the secret or the digest.
+         */
+        get: operations["getApiKey"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/keys/{key}/revoke": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                key: components["parameters"]["ApiKeyId"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Revoke an API key
+         * @description Owner, admin or editor. Idempotent: revoking a revoked key returns 200 with the unchanged
+         *     key and writes no second audit row. Takes effect at the gateway without a publish; target ≤ 5 s
+         *     after this response when `meta.propagation` is `synced` (docs/GATEWAY_CONTRACT.md §13.5.4).
+         *     Audited as `api_key.revoked`.
+         */
+        post: operations["revokeApiKey"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/keys/{key}/rotate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                key: components["parameters"]["ApiKeyId"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Rotate an API key
+         * @description Owner, admin or editor. Creates a new key for the same consumer (secret shown once in
+         *     `data.key.secret`) and either revokes the old key immediately (`old_key_expires_at` null or
+         *     absent) or shortens its expiry to `old_key_expires_at` (> now + 60 s, ≤ now + 7 days). Only an
+         *     active key can be rotated (409 `key_not_active`), and only once (409 `key_already_rotated`).
+         *     Audited as `api_key.rotated`.
+         */
+        post: operations["rotateApiKey"];
         delete?: never;
         options?: never;
         head?: never;
@@ -500,6 +789,41 @@ export interface paths {
         options?: never;
         head?: never;
         patch?: never;
+        trace?: never;
+    };
+    "/api/v1/policies/{policy}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                policy: components["parameters"]["PolicyId"];
+            };
+            cookie?: never;
+        };
+        /**
+         * Get a policy
+         * @description Any member.
+         */
+        get: operations["getPolicy"];
+        put?: never;
+        post?: never;
+        /**
+         * Delete a policy
+         * @description Owner, admin or editor. Soft delete. 409 `resource_in_use` while attached to a non-deleted
+         *     route (`details.route_ids`, sorted). Audited as `policy.deleted`.
+         */
+        delete: operations["deletePolicy"];
+        options?: never;
+        head?: never;
+        /**
+         * Update a policy
+         * @description Owner, admin or editor. Requires current `version`. `config` replaces the whole config and is
+         *     validated against the existing `type` (a config of another type → 422). If the policy is
+         *     attached, the attachment rules are re-checked against every attached route
+         *     (`rate_limit_requires_auth`, `cors_requires_options`). Changes reach the gateway on the next
+         *     publish. Audited as `policy.updated`.
+         */
+        patch: operations["updatePolicy"];
         trace?: never;
     };
     "/api/v1/projects/{project}": {
@@ -642,37 +966,115 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /** @description API key metadata. Never contains the secret or its digest. */
+        ApiKey: {
+            consumer_id: components["schemas"]["Uuid"];
+            created_at: components["schemas"]["Timestamp"];
+            created_by: components["schemas"]["UserRef"];
+            environment_id: components["schemas"]["Uuid"];
+            /** Format: date-time */
+            expires_at: string | null;
+            id: components["schemas"]["Uuid"];
+            /**
+             * @description `ask_{env_tag}_{prefix}_…` for display; the secret part is never returned.
+             * @example ask_0000a003_Xk3d9QaZ_…
+             */
+            masked_key: string;
+            name: string;
+            organization_id: components["schemas"]["Uuid"];
+            /** @description Non-secret lookup handle, safe to display and to search logs by. */
+            prefix: string;
+            /** Format: date-time */
+            revoked_at: string | null;
+            revoked_reason: components["schemas"]["ApiKeyRevokedReason"];
+            /** Format: uuid */
+            rotated_from_key_id: string | null;
+            /**
+             * Format: uuid
+             * @description The key created by rotating this one, if any.
+             */
+            rotated_to_key_id: string | null;
+            status: components["schemas"]["ApiKeyStatus"];
+        };
+        /**
+         * Format: date-time
+         * @description Optional expiry; must be more than 60 s in the future. `null` = never expires.
+         */
+        ApiKeyExpiry: string | null;
+        ApiKeyMutationMeta: {
+            /**
+             * @description Whether the gateway's runtime store (Redis) was updated synchronously after commit.
+             *     `pending`: a retrying job and the per-minute resync will apply it
+             *     (docs/GATEWAY_CONTRACT.md §13.5.4).
+             * @enum {string}
+             */
+            propagation: "synced" | "pending";
+        };
+        /** @enum {string|null} */
+        ApiKeyRevokedReason: "user" | "rotated" | "consumer_deleted" | null;
+        /**
+         * @description The full API key. Returned only in the 201 responses of create and rotate, never stored,
+         *     never logged. Send it as `X-API-Key` to the gateway.
+         */
+        ApiKeySecret: string;
+        /**
+         * @description Derived at read time from `revoked_at` and `expires_at`.
+         * @enum {string}
+         */
+        ApiKeyStatus: "active" | "expired" | "revoked";
+        ApiKeyWithSecret: components["schemas"]["ApiKey"] & {
+            secret: components["schemas"]["ApiKeySecret"];
+        };
+        /**
+         * @description Canonical CIDR with an explicit prefix length: IPv4 `a.b.c.d/n` (no leading zeros) or
+         *     RFC 5952 IPv6 `x::/n`, no host bits set; IPv4-mapped IPv6 is rejected. Non-canonical →
+         *     422 `cidr_not_canonical` with the canonical form in `details.entries`.
+         * @example 10.0.0.0/8
+         * @example 2001:db8::/32
+         */
+        Cidr: string;
         /** @description Domain-level diff keyed by resource id (from `spec`). `has_changes` covers names too; `digest_changed` only gateway-relevant changes. */
         ConfigurationDiff: {
             digest_changed: boolean;
             from: components["schemas"]["DiffSide"];
             has_changes: boolean;
+            jwt_issuers: components["schemas"]["JwtIssuerDiff"];
+            policies: components["schemas"]["PolicyDiff"];
             routes: components["schemas"]["RouteDiff"];
             services: components["schemas"]["ServiceDiff"];
             to: components["schemas"]["DiffSide"];
         };
         ConfigurationProblem: {
             /** @enum {string} */
-            code: "validation_failed" | "destination_not_allowed" | "route_conflict" | "reference_invalid" | "limit_exceeded";
+            code: "validation_failed" | "destination_not_allowed" | "route_conflict" | "reference_invalid" | "limit_exceeded" | "retries_require_safe_methods" | "rate_limit_requires_auth" | "cors_requires_options" | "policy_type_conflict" | "jwks_no_usable_keys";
             /** @description Dot path within the resource, e.g. `targets.0.host`, `service_id`. */
             field: string | null;
             message: string;
             reason?: components["schemas"]["DestinationReason"];
             resource_id: components["schemas"]["Uuid"];
             /** @enum {string} */
-            resource_type: "environment" | "service" | "route";
+            resource_type: "environment" | "service" | "route" | "jwt_issuer" | "policy";
         };
         /** @enum {string} */
         ConfigurationSource: "publish" | "rollback";
-        /** @description Domain-level snapshot, schema_version 1 (docs/DOMAIN_MODEL.md §5.5). */
+        /**
+         * @description Domain-level snapshot. schema_version 1 (Phase 2, docs/DOMAIN_MODEL.md §5.5) or 2
+         *     (Phase 3, §6.10: adds `jwt_issuers`, `policies`, service `health_check`, route `auth`,
+         *     `jwt_issuer_id`, `policy_ids`, `retries`). Versions created before Phase 3 keep
+         *     schema_version 1; the Phase 3 members are then absent.
+         */
         ConfigurationSpec: {
             environment: {
                 hostname: string;
                 id: components["schemas"]["Uuid"];
             };
+            /** @description schema_version 2 only. Issuers referenced by routes, sorted by `id`. */
+            jwt_issuers?: components["schemas"]["JwtIssuerSnapshot"][];
+            /** @description schema_version 2 only. Policies attached to routes, sorted by `id`. */
+            policies?: components["schemas"]["PolicySnapshot"][];
             routes: components["schemas"]["RouteSnapshot"][];
-            /** @constant */
-            schema_version: 1;
+            /** @enum {integer} */
+            schema_version: 1 | 2;
             services: components["schemas"]["ServiceSnapshot"][];
         };
         ConfigurationValidation: {
@@ -728,29 +1130,133 @@ export interface components {
          * @default 2000
          */
         ConnectTimeoutMs: number;
+        Consumer: {
+            /** @description Keys that are neither revoked nor expired. */
+            active_key_count: number;
+            created_at: components["schemas"]["Timestamp"];
+            description: string | null;
+            environment_id: components["schemas"]["Uuid"];
+            id: components["schemas"]["Uuid"];
+            name: string;
+            organization_id: components["schemas"]["Uuid"];
+            updated_at: components["schemas"]["Timestamp"];
+            version: components["schemas"]["Version"];
+        };
+        /**
+         * @description Exact origin (`scheme://host[:port]`, lower-case, no path, no default port), matched exactly.
+         *     `*` must be the only entry and is not allowed with `allow_credentials: true`
+         *     (422 `cors_credentials_wildcard`). No regular expressions.
+         * @example https://app.example.com
+         */
+        CorsOrigin: string;
+        CorsPolicy: components["schemas"]["PolicyBase"] & {
+            config: components["schemas"]["CorsPolicyConfig"];
+            /** @constant */
+            type: "cors";
+        } & {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            type: "cors";
+        };
+        /**
+         * @description Answered by the Envoy cors filter. CORS is not authentication. The route must accept
+         *     `OPTIONS` (or `*`) for preflights to match (422 `cors_requires_options`). Preflights with a
+         *     non-matching origin are passed on to authentication like any request.
+         */
+        CorsPolicyConfig: {
+            allow_credentials: boolean;
+            allow_headers: components["schemas"]["HeaderName"][];
+            allow_methods: ("GET" | "HEAD" | "POST" | "PUT" | "PATCH" | "DELETE" | "OPTIONS")[];
+            allow_origins: components["schemas"]["CorsOrigin"][];
+            expose_headers: components["schemas"]["HeaderName"][];
+            max_age_seconds: number | null;
+        };
+        CreateApiKeyRequest: {
+            expires_at?: components["schemas"]["ApiKeyExpiry"];
+            name: string;
+        };
+        CreateConsumerRequest: {
+            description?: string | null;
+            name: string;
+        };
+        CreateCorsPolicyRequest: {
+            config: components["schemas"]["CorsPolicyConfig"];
+            description?: string | null;
+            name: string;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            type: "cors";
+        };
         CreateEnvironmentRequest: {
             description?: string | null;
             name: string;
             slug: components["schemas"]["Slug"];
         };
+        CreateIpPolicyRequest: {
+            config: components["schemas"]["IpPolicyConfig"];
+            description?: string | null;
+            name: string;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            type: "ip";
+        };
+        /** @description `jwks` is required iff `jwks_source = inline`; `jwks_url` iff `jwks_source = url`. */
+        CreateJwtIssuerRequest: {
+            algorithms: components["schemas"]["JwtAlgorithm"][];
+            audiences: string[];
+            /** @default 60 */
+            clock_skew_seconds: number;
+            description?: string | null;
+            issuer: string;
+            jwks?: components["schemas"]["JwksInput"];
+            jwks_source: components["schemas"]["JwksSource"];
+            jwks_url?: string | null;
+            name: string;
+        };
+        CreatePolicyRequest: components["schemas"]["CreateRateLimitPolicyRequest"] | components["schemas"]["CreateIpPolicyRequest"] | components["schemas"]["CreateCorsPolicyRequest"];
         CreateProjectRequest: {
             description?: string | null;
             name: string;
             slug: components["schemas"]["Slug"];
         };
-        CreateRouteRequest: {
+        CreateRateLimitPolicyRequest: {
+            config: components["schemas"]["RateLimitConfig"];
             description?: string | null;
+            name: string;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            type: "rate_limit";
+        };
+        CreateRouteRequest: {
+            auth?: components["schemas"]["RouteAuth"];
+            description?: string | null;
+            /**
+             * Format: uuid
+             * @description Required iff `auth = jwt`; a non-deleted issuer of the same environment. Must be `null` otherwise (send `null` explicitly when changing `auth` away from `jwt`).
+             */
+            jwt_issuer_id?: string | null;
             methods: components["schemas"]["RouteMethods"];
             name: string;
             path: components["schemas"]["RoutePath"];
             path_match: components["schemas"]["PathMatch"];
+            policy_ids?: components["schemas"]["PolicyIdList"];
             prefix_rewrite?: components["schemas"]["PrefixRewrite"];
             priority?: components["schemas"]["RoutePriority"];
+            retries?: components["schemas"]["RouteRetries"];
             service_id: components["schemas"]["Uuid"];
         };
         CreateServiceRequest: {
             connect_timeout_ms?: components["schemas"]["ConnectTimeoutMs"];
             description?: string | null;
+            health_check?: components["schemas"]["HealthCheck"];
             name: string;
             protocol?: components["schemas"]["ServiceProtocol"];
             request_timeout_ms?: components["schemas"]["RequestTimeoutMs"];
@@ -785,10 +1291,10 @@ export interface components {
             /** @description Set iff `state` is `failed`. */
             reason: components["schemas"]["DeploymentReason"] | null;
             /**
-             * @description Which Envoy file was rejected (only with reason `envoy_rejected`).
+             * @description Which Envoy file was rejected (only with reason `envoy_rejected`). `jwt` = the ECDS file `jwt.json` (Phase 3).
              * @enum {string|null}
              */
-            rejected_resource: "cds" | "rds" | null;
+            rejected_resource: "cds" | "rds" | "jwt" | null;
             requested_by: components["schemas"]["UserRef"];
             state: components["schemas"]["DeploymentState"];
             /** Format: uuid */
@@ -905,6 +1411,132 @@ export interface components {
             stale_after_seconds: number;
             status: components["schemas"]["GatewayNodeHealth"];
         };
+        /** @description Stored and returned lower-case. */
+        HeaderName: string;
+        /**
+         * @description Optional active HTTP health check for every target of the service (Envoy `health_checks`,
+         *     docs/GATEWAY_CONTRACT.md §13.4.2). Only HTTP 200 counts as healthy. `timeout_ms` must be
+         *     less than `interval_seconds × 1000`. `null` = no active health check.
+         */
+        HealthCheck: {
+            healthy_threshold: number;
+            interval_seconds: number;
+            /** @example /healthz */
+            path: string;
+            timeout_ms: number;
+            unhealthy_threshold: number;
+        } | null;
+        IpPolicy: components["schemas"]["PolicyBase"] & {
+            config: components["schemas"]["IpPolicyConfig"];
+            /** @constant */
+            type: "ip";
+        } & {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            type: "ip";
+        };
+        /**
+         * @description Precedence: a matching `deny` entry always rejects (403); if `allow` is non-empty, only
+         *     matching addresses pass. At least one entry in total. Evaluated on the Envoy-derived client
+         *     address.
+         */
+        IpPolicyConfig: {
+            allow: components["schemas"]["Cidr"][];
+            deny: components["schemas"]["Cidr"][];
+        };
+        /**
+         * @description Public signing key as stored after normalisation (docs/GATEWAY_CONTRACT.md §13.4.6.1):
+         *     RSA (`n`, `e`, ≥ 2048 bits) or EC (`crv` P-256/P-384, `x`, `y`). Private members and `oct`
+         *     keys never appear.
+         */
+        Jwk: {
+            alg?: components["schemas"]["JwtAlgorithm"];
+            /** @enum {string} */
+            crv?: "P-256" | "P-384";
+            e?: string;
+            kid?: string;
+            /** @enum {string} */
+            kty: "RSA" | "EC";
+            n?: string;
+            /** @constant */
+            use: "sig";
+            x?: string;
+            y?: string;
+        };
+        Jwks: {
+            keys: components["schemas"]["Jwk"][];
+        };
+        /**
+         * @description Why a JWKS URL fetch failed. Never contains resolved IP addresses.
+         * @enum {string}
+         */
+        JwksFetchReason: "not_https" | "port_not_allowed" | "internal_name" | "ip_denied_range" | "resolves_to_denied_range" | "unresolvable" | "connect_failed" | "tls_failed" | "timeout" | "redirect_not_allowed" | "http_status" | "too_large" | "invalid_json" | "invalid_jwks" | "no_usable_keys" | "too_many_keys";
+        /**
+         * @description A pasted JWKS (≤ 65,536 bytes, ≤ 50 keys). Normalised before storage: unsupported keys
+         *     and private members are dropped, and the stored result is returned in `jwks`. Zero usable
+         *     keys → 422 `jwks_invalid` (`details.reason`, `details.dropped`).
+         */
+        JwksInput: {
+            keys: Record<string, never>[];
+        };
+        /** @enum {string} */
+        JwksSource: "inline" | "url";
+        /**
+         * @description `none` and HS* are never accepted.
+         * @enum {string}
+         */
+        JwtAlgorithm: "RS256" | "RS384" | "RS512" | "ES256" | "ES384" | "PS256";
+        JwtIssuer: {
+            algorithms: components["schemas"]["JwtAlgorithm"][];
+            audiences: string[];
+            clock_skew_seconds: number;
+            created_at: components["schemas"]["Timestamp"];
+            description: string | null;
+            environment_id: components["schemas"]["Uuid"];
+            id: components["schemas"]["Uuid"];
+            /**
+             * @description Exact `iss` claim value. Unique per environment.
+             * @example https://idp.example.com/
+             */
+            issuer: string;
+            jwks: components["schemas"]["Jwks"];
+            jwks_digest: components["schemas"]["Sha256Hex"];
+            /**
+             * Format: date-time
+             * @description Last successful fetch (url source only).
+             */
+            jwks_fetched_at: string | null;
+            jwks_key_count: number;
+            /** Format: date-time */
+            jwks_last_attempt_at: string | null;
+            /** @description Reason of the last failed fetch; `null` after a success. */
+            jwks_last_error: components["schemas"]["JwksFetchReason"] | null;
+            jwks_source: components["schemas"]["JwksSource"];
+            jwks_url: string | null;
+            name: string;
+            organization_id: components["schemas"]["Uuid"];
+            route_count: number;
+            updated_at: components["schemas"]["Timestamp"];
+            version: components["schemas"]["Version"];
+        };
+        /** @description Each list sorted by `id`. Only issuers referenced by routes appear. */
+        JwtIssuerDiff: {
+            added: components["schemas"]["JwtIssuerSnapshot"][];
+            changed: components["schemas"]["ResourceChange"][];
+            removed: components["schemas"]["JwtIssuerSnapshot"][];
+        };
+        JwtIssuerSnapshot: {
+            algorithms: components["schemas"]["JwtAlgorithm"][];
+            audiences: string[];
+            clock_skew_seconds: number;
+            id: components["schemas"]["Uuid"];
+            issuer: string;
+            jwks: components["schemas"]["Jwks"];
+            jwks_digest: components["schemas"]["Sha256Hex"];
+            name: string;
+        };
         LoginRequest: {
             /** Format: email */
             email: string;
@@ -951,6 +1583,40 @@ export interface components {
          * @enum {string}
          */
         PathMatch: "prefix" | "exact";
+        Policy: components["schemas"]["RateLimitPolicy"] | components["schemas"]["IpPolicy"] | components["schemas"]["CorsPolicy"];
+        PolicyBase: {
+            created_at: components["schemas"]["Timestamp"];
+            description: string | null;
+            environment_id: components["schemas"]["Uuid"];
+            id: components["schemas"]["Uuid"];
+            name: string;
+            organization_id: components["schemas"]["Uuid"];
+            /** @description Non-deleted routes this policy is attached to. */
+            route_count: number;
+            updated_at: components["schemas"]["Timestamp"];
+            version: components["schemas"]["Version"];
+        };
+        /** @description Each list sorted by `id`. Only policies attached to routes appear. */
+        PolicyDiff: {
+            added: components["schemas"]["PolicySnapshot"][];
+            changed: components["schemas"]["ResourceChange"][];
+            removed: components["schemas"]["PolicySnapshot"][];
+        };
+        /**
+         * @description Policies attached to the route, at most one per type (422 `policy_type_conflict`). Each must
+         *     be a non-deleted policy of the same environment (otherwise 422 `validation_failed` on
+         *     `policy_ids`, identical for other tenants' IDs). On PATCH it replaces the whole set.
+         *     Returned sorted.
+         */
+        PolicyIdList: components["schemas"]["Uuid"][];
+        PolicySnapshot: {
+            config: components["schemas"]["RateLimitConfig"] | components["schemas"]["IpPolicyConfig"] | components["schemas"]["CorsPolicyConfig"];
+            id: components["schemas"]["Uuid"];
+            name: string;
+            type: components["schemas"]["PolicyType"];
+        };
+        /** @enum {string} */
+        PolicyType: "rate_limit" | "ip" | "cors";
         /**
          * @description Replaces the matched prefix in the upstream path. Only with `path_match: prefix`; same
          *     grammar as `RoutePath` and no trailing `/` (except exactly `/`, which strips the
@@ -971,6 +1637,30 @@ export interface components {
             note?: string | null;
         };
         /**
+         * @description Fixed windows aligned to the Unix epoch, counted in Redis per (environment, route, policy,
+         *     identity). Up to 2 × `requests` can pass across a window boundary. Over the limit → 429 with
+         *     `Retry-After`. `key_by: consumer` uses the API key's consumer or the JWT `iss`+`sub` and
+         *     requires the route to have `auth` ≠ `none` (422 `rate_limit_requires_auth`). `key_by: ip`
+         *     uses the client address Envoy derived (X-Forwarded-For is not trusted).
+         */
+        RateLimitConfig: {
+            /** @enum {string} */
+            key_by: "consumer" | "ip";
+            requests: number;
+            window_seconds: number;
+        };
+        RateLimitPolicy: components["schemas"]["PolicyBase"] & {
+            config: components["schemas"]["RateLimitConfig"];
+            /** @constant */
+            type: "rate_limit";
+        } & {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            type: "rate_limit";
+        };
+        /**
          * @description Envoy route `timeout` for every route targeting this service.
          * @default 15000
          */
@@ -987,22 +1677,48 @@ export interface components {
             configuration_version_id: components["schemas"]["Uuid"];
             note?: string | null;
         };
+        RotateApiKeyRequest: {
+            expires_at?: components["schemas"]["ApiKeyExpiry"];
+            /** @description Name of the new key; defaults to the old key's name. */
+            name?: string;
+            /**
+             * Format: date-time
+             * @description Grace period for the old key: > now + 60 s and ≤ now + 7 days (never later than its
+             *     current expiry). `null` or absent revokes the old key immediately.
+             */
+            old_key_expires_at?: string | null;
+        };
         Route: {
+            auth: components["schemas"]["RouteAuth"];
             created_at: components["schemas"]["Timestamp"];
             description: string | null;
             environment_id: components["schemas"]["Uuid"];
             id: components["schemas"]["Uuid"];
+            /**
+             * Format: uuid
+             * @description Required iff `auth = jwt`; a non-deleted issuer of the same environment. Must be `null` otherwise (send `null` explicitly when changing `auth` away from `jwt`).
+             */
+            jwt_issuer_id: string | null;
             methods: components["schemas"]["RouteMethods"];
             name: string;
             organization_id: components["schemas"]["Uuid"];
             path: components["schemas"]["RoutePath"];
             path_match: components["schemas"]["PathMatch"];
+            policy_ids: components["schemas"]["PolicyIdList"];
             prefix_rewrite: components["schemas"]["PrefixRewrite"];
             priority: components["schemas"]["RoutePriority"];
+            retries: components["schemas"]["RouteRetries"];
             service_id: components["schemas"]["Uuid"];
             updated_at: components["schemas"]["Timestamp"];
             version: components["schemas"]["Version"];
         };
+        /**
+         * @description Exactly one authentication mode per route. `api_key`: header `X-API-Key`, checked by the
+         *     policy service. `jwt`: `Authorization: Bearer <token>` only (never a query parameter),
+         *     verified by Envoy against `jwt_issuer_id`. Omitted on create → `none`.
+         * @enum {string}
+         */
+        RouteAuth: "none" | "api_key" | "jwt";
         /** @description Each list sorted by `id`. */
         RouteDiff: {
             added: components["schemas"]["RouteSnapshot"][];
@@ -1033,14 +1749,34 @@ export interface components {
          * @default 0
          */
         RoutePriority: number;
+        /**
+         * @description Retries on `5xx,reset,connect-failure`. Allowed only when the route's methods are a subset
+         *     of GET, HEAD, OPTIONS (not `*`), otherwise 422 `retries_require_safe_methods`.
+         *     `per_try_timeout_ms` must not exceed the service's `request_timeout_ms`. `null` = no retries.
+         */
+        RouteRetries: {
+            num_retries: number;
+            per_try_timeout_ms: number;
+        } | null;
         RouteSnapshot: {
+            /** @description schema_version 2 only. */
+            auth?: components["schemas"]["RouteAuth"];
             id: components["schemas"]["Uuid"];
+            /**
+             * Format: uuid
+             * @description schema_version 2 only.
+             */
+            jwt_issuer_id?: string | null;
             methods: components["schemas"]["RouteMethods"];
             name: string;
             path: components["schemas"]["RoutePath"];
             path_match: components["schemas"]["PathMatch"];
+            /** @description schema_version 2 only. */
+            policy_ids?: components["schemas"]["Uuid"][];
             prefix_rewrite: components["schemas"]["PrefixRewrite"];
             priority: number;
+            /** @description schema_version 2 only. */
+            retries?: components["schemas"]["RouteRetries"];
             service_id: components["schemas"]["Uuid"];
         };
         Service: {
@@ -1048,6 +1784,7 @@ export interface components {
             created_at: components["schemas"]["Timestamp"];
             description: string | null;
             environment_id: components["schemas"]["Uuid"];
+            health_check: components["schemas"]["HealthCheck"];
             id: components["schemas"]["Uuid"];
             name: string;
             organization_id: components["schemas"]["Uuid"];
@@ -1072,6 +1809,8 @@ export interface components {
         ServiceProtocol: "http1";
         ServiceSnapshot: {
             connect_timeout_ms: number;
+            /** @description schema_version 2 only. */
+            health_check?: components["schemas"]["HealthCheck"];
             id: components["schemas"]["Uuid"];
             name: string;
             protocol: components["schemas"]["ServiceProtocol"];
@@ -1088,13 +1827,37 @@ export interface components {
          * @example 2026-12-05T14:03:07.123Z
          */
         Timestamp: string;
+        UpdateConsumerRequest: {
+            description?: string | null;
+            name?: string;
+            version: components["schemas"]["Version"];
+        };
         UpdateEnvironmentRequest: {
             description?: string | null;
             name?: string;
             version: components["schemas"]["Version"];
         };
+        UpdateJwtIssuerRequest: {
+            algorithms?: components["schemas"]["JwtAlgorithm"][];
+            audiences?: string[];
+            clock_skew_seconds?: number;
+            description?: string | null;
+            issuer?: string;
+            jwks?: components["schemas"]["JwksInput"];
+            jwks_source?: components["schemas"]["JwksSource"];
+            jwks_url?: string | null;
+            name?: string;
+            version: components["schemas"]["Version"];
+        };
         UpdateMembershipRequest: {
             role: components["schemas"]["Role"];
+            version: components["schemas"]["Version"];
+        };
+        /** @description `type` cannot change. `config` must match the existing type (otherwise 422). */
+        UpdatePolicyRequest: {
+            config?: components["schemas"]["RateLimitConfig"] | components["schemas"]["IpPolicyConfig"] | components["schemas"]["CorsPolicyConfig"];
+            description?: string | null;
+            name?: string;
             version: components["schemas"]["Version"];
         };
         UpdateProjectRequest: {
@@ -1103,19 +1866,28 @@ export interface components {
             version: components["schemas"]["Version"];
         };
         UpdateRouteRequest: {
+            auth?: components["schemas"]["RouteAuth"];
             description?: string | null;
+            /**
+             * Format: uuid
+             * @description Required iff `auth = jwt`; a non-deleted issuer of the same environment. Must be `null` otherwise (send `null` explicitly when changing `auth` away from `jwt`).
+             */
+            jwt_issuer_id?: string | null;
             methods?: components["schemas"]["RouteMethods"];
             name?: string;
             path?: components["schemas"]["RoutePath"];
             path_match?: components["schemas"]["PathMatch"];
+            policy_ids?: components["schemas"]["PolicyIdList"];
             prefix_rewrite?: components["schemas"]["PrefixRewrite"];
             priority?: components["schemas"]["RoutePriority"];
+            retries?: components["schemas"]["RouteRetries"];
             service_id?: components["schemas"]["Uuid"];
             version: components["schemas"]["Version"];
         };
         UpdateServiceRequest: {
             connect_timeout_ms?: components["schemas"]["ConnectTimeoutMs"];
             description?: string | null;
+            health_check?: components["schemas"]["HealthCheck"];
             name?: string;
             request_timeout_ms?: components["schemas"]["RequestTimeoutMs"];
             targets?: components["schemas"]["UpstreamTargetList"];
@@ -1184,7 +1956,9 @@ export interface components {
          *     `last_owner`, `resource_not_empty`, `conflict` (e.g. unique name/slug lost a race).
          *     Phase 2 adds `resource_in_use` (service referenced by routes; details.route_ids),
          *     `environment_published`, `no_changes` (details.configuration_version_id = effective
-         *     version), `idempotency_key_in_flight`.
+         *     version), `idempotency_key_in_flight`. Phase 3 adds `resource_in_use` for policies and JWT
+         *     issuers attached to routes (details.route_ids), `key_not_active`, `key_already_rotated`,
+         *     `jwks_source_inline`.
          */
         Conflict: {
             headers: {
@@ -1360,7 +2134,12 @@ export interface components {
          *     `destination_not_allowed` (field errors on `targets.N.host`/`targets.N.port`,
          *     `details.targets[] = {index, reason}`), `limit_exceeded` (`details.limit`,
          *     `details.max`), `configuration_invalid` (`details.problems[]`, items
-         *     `ConfigurationProblem`), `idempotency_key_reused`.
+         *     `ConfigurationProblem`), `idempotency_key_reused`. Phase 3 adds `retries_require_safe_methods`,
+         *     `rate_limit_requires_auth`, `cors_requires_options`, `policy_type_conflict`,
+         *     `cidr_not_canonical` (`details.entries[] = {field, value, canonical}`),
+         *     `cors_credentials_wildcard`, `jwks_fetch_failed` (`details.reason`, a `JwksFetchReason`),
+         *     `jwks_invalid` (`details.reason` ∈ `invalid_json`, `invalid_jwks`, `no_usable_keys`,
+         *     `too_many_keys`; `details.dropped`). See docs/API.md §14.
          */
         UnprocessableEntity: {
             headers: {
@@ -1397,7 +2176,9 @@ export interface components {
         };
     };
     parameters: {
+        ApiKeyId: components["schemas"]["Uuid"];
         ConfigurationId: components["schemas"]["Uuid"];
+        ConsumerId: components["schemas"]["Uuid"];
         /** @description Opaque cursor from `meta.next_cursor` / `meta.prev_cursor`. Bound to sort and filters. */
         Cursor: string;
         DeploymentId: components["schemas"]["Uuid"];
@@ -1407,12 +2188,14 @@ export interface components {
          *     24 h. Missing or invalid → 400 `idempotency_key_required`.
          */
         IdempotencyKey: string;
+        JwtIssuerId: components["schemas"]["Uuid"];
         /** @description Page size. Values outside 1..100 return 422. */
         Limit: number;
         MembershipId: components["schemas"]["Uuid"];
         /** @description Sort field; `-` prefix for descending. `id` is always appended as a tie-breaker. */
         NameSort: "name" | "-name" | "created_at" | "-created_at";
         OrganizationId: components["schemas"]["Uuid"];
+        PolicyId: components["schemas"]["Uuid"];
         ProjectId: components["schemas"]["Uuid"];
         RouteId: components["schemas"]["Uuid"];
         /** @description Case-insensitive substring search on name and slug; for memberships, on user name and email. */
@@ -1545,6 +2328,176 @@ export interface operations {
             401: components["responses"]["Unauthenticated"];
             404: components["responses"]["NotFound"];
             422: components["responses"]["ValidationFailed"];
+        };
+    };
+    getConsumer: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Optional client correlation ID. Ignored and replaced if it does not match the pattern. */
+                "X-Request-Id"?: components["parameters"]["XRequestId"];
+            };
+            path: {
+                consumer: components["parameters"]["ConsumerId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The consumer. */
+            200: {
+                headers: {
+                    "X-Request-Id": components["headers"]["X-Request-Id"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        data: components["schemas"]["Consumer"];
+                    };
+                };
+            };
+            401: components["responses"]["Unauthenticated"];
+            404: components["responses"]["NotFound"];
+        };
+    };
+    deleteConsumer: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Optional client correlation ID. Ignored and replaced if it does not match the pattern. */
+                "X-Request-Id"?: components["parameters"]["XRequestId"];
+            };
+            path: {
+                consumer: components["parameters"]["ConsumerId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: components["responses"]["NoContent"];
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            419: components["responses"]["CsrfTokenMismatch"];
+        };
+    };
+    updateConsumer: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Optional client correlation ID. Ignored and replaced if it does not match the pattern. */
+                "X-Request-Id"?: components["parameters"]["XRequestId"];
+            };
+            path: {
+                consumer: components["parameters"]["ConsumerId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateConsumerRequest"];
+            };
+        };
+        responses: {
+            /** @description Updated consumer. */
+            200: {
+                headers: {
+                    "X-Request-Id": components["headers"]["X-Request-Id"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        data: components["schemas"]["Consumer"];
+                    };
+                };
+            };
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            419: components["responses"]["CsrfTokenMismatch"];
+            422: components["responses"]["UnprocessableEntity"];
+        };
+    };
+    listApiKeys: {
+        parameters: {
+            query?: {
+                /** @description Opaque cursor from `meta.next_cursor` / `meta.prev_cursor`. Bound to sort and filters. */
+                cursor?: components["parameters"]["Cursor"];
+                /** @description Page size. Values outside 1..100 return 422. */
+                limit?: components["parameters"]["Limit"];
+                sort?: "-created_at" | "created_at";
+                /** @description Only keys with this derived status. */
+                status?: components["schemas"]["ApiKeyStatus"];
+            };
+            header?: {
+                /** @description Optional client correlation ID. Ignored and replaced if it does not match the pattern. */
+                "X-Request-Id"?: components["parameters"]["XRequestId"];
+            };
+            path: {
+                consumer: components["parameters"]["ConsumerId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description A page of API keys. */
+            200: {
+                headers: {
+                    "X-Request-Id": components["headers"]["X-Request-Id"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        data: components["schemas"]["ApiKey"][];
+                        meta: components["schemas"]["CursorMeta"];
+                    };
+                };
+            };
+            401: components["responses"]["Unauthenticated"];
+            404: components["responses"]["NotFound"];
+            422: components["responses"]["ValidationFailed"];
+        };
+    };
+    createApiKey: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Optional client correlation ID. Ignored and replaced if it does not match the pattern. */
+                "X-Request-Id"?: components["parameters"]["XRequestId"];
+            };
+            path: {
+                consumer: components["parameters"]["ConsumerId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateApiKeyRequest"];
+            };
+        };
+        responses: {
+            /** @description API key created. The only response that contains the secret (with rotate). */
+            201: {
+                headers: {
+                    /** @description Always `no-store` (the body contains a secret). */
+                    "Cache-Control"?: "no-store";
+                    Location: components["headers"]["Location"];
+                    "X-Request-Id": components["headers"]["X-Request-Id"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        data: components["schemas"]["ApiKeyWithSecret"];
+                        meta: components["schemas"]["ApiKeyMutationMeta"];
+                    };
+                };
+            };
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            419: components["responses"]["CsrfTokenMismatch"];
+            422: components["responses"]["UnprocessableEntity"];
         };
     };
     getDeployment: {
@@ -1806,6 +2759,86 @@ export interface operations {
             429: components["responses"]["TooManyRequests"];
         };
     };
+    listConsumers: {
+        parameters: {
+            query?: {
+                /** @description Opaque cursor from `meta.next_cursor` / `meta.prev_cursor`. Bound to sort and filters. */
+                cursor?: components["parameters"]["Cursor"];
+                /** @description Page size. Values outside 1..100 return 422. */
+                limit?: components["parameters"]["Limit"];
+                /** @description Case-insensitive substring search on name and slug; for memberships, on user name and email. */
+                q?: components["parameters"]["Search"];
+                /** @description Sort field; `-` prefix for descending. `id` is always appended as a tie-breaker. */
+                sort?: components["parameters"]["NameSort"];
+            };
+            header?: {
+                /** @description Optional client correlation ID. Ignored and replaced if it does not match the pattern. */
+                "X-Request-Id"?: components["parameters"]["XRequestId"];
+            };
+            path: {
+                environment: components["parameters"]["EnvironmentId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description A page of consumers. */
+            200: {
+                headers: {
+                    "X-Request-Id": components["headers"]["X-Request-Id"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        data: components["schemas"]["Consumer"][];
+                        meta: components["schemas"]["CursorMeta"];
+                    };
+                };
+            };
+            401: components["responses"]["Unauthenticated"];
+            404: components["responses"]["NotFound"];
+            422: components["responses"]["ValidationFailed"];
+        };
+    };
+    createConsumer: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Optional client correlation ID. Ignored and replaced if it does not match the pattern. */
+                "X-Request-Id"?: components["parameters"]["XRequestId"];
+            };
+            path: {
+                environment: components["parameters"]["EnvironmentId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateConsumerRequest"];
+            };
+        };
+        responses: {
+            /** @description Consumer created. */
+            201: {
+                headers: {
+                    Location: components["headers"]["Location"];
+                    "X-Request-Id": components["headers"]["X-Request-Id"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        data: components["schemas"]["Consumer"];
+                    };
+                };
+            };
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            419: components["responses"]["CsrfTokenMismatch"];
+            422: components["responses"]["UnprocessableEntity"];
+        };
+    };
     listDeployments: {
         parameters: {
             query?: {
@@ -1880,6 +2913,167 @@ export interface operations {
             401: components["responses"]["Unauthenticated"];
             404: components["responses"]["NotFound"];
             422: components["responses"]["ValidationFailed"];
+        };
+    };
+    listJwtIssuers: {
+        parameters: {
+            query?: {
+                /** @description Opaque cursor from `meta.next_cursor` / `meta.prev_cursor`. Bound to sort and filters. */
+                cursor?: components["parameters"]["Cursor"];
+                /** @description Page size. Values outside 1..100 return 422. */
+                limit?: components["parameters"]["Limit"];
+                /** @description Case-insensitive substring search on name and slug; for memberships, on user name and email. */
+                q?: components["parameters"]["Search"];
+                /** @description Sort field; `-` prefix for descending. `id` is always appended as a tie-breaker. */
+                sort?: components["parameters"]["NameSort"];
+            };
+            header?: {
+                /** @description Optional client correlation ID. Ignored and replaced if it does not match the pattern. */
+                "X-Request-Id"?: components["parameters"]["XRequestId"];
+            };
+            path: {
+                environment: components["parameters"]["EnvironmentId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description A page of JWT issuers. */
+            200: {
+                headers: {
+                    "X-Request-Id": components["headers"]["X-Request-Id"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        data: components["schemas"]["JwtIssuer"][];
+                        meta: components["schemas"]["CursorMeta"];
+                    };
+                };
+            };
+            401: components["responses"]["Unauthenticated"];
+            404: components["responses"]["NotFound"];
+            422: components["responses"]["ValidationFailed"];
+        };
+    };
+    createJwtIssuer: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Optional client correlation ID. Ignored and replaced if it does not match the pattern. */
+                "X-Request-Id"?: components["parameters"]["XRequestId"];
+            };
+            path: {
+                environment: components["parameters"]["EnvironmentId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateJwtIssuerRequest"];
+            };
+        };
+        responses: {
+            /** @description Issuer created. */
+            201: {
+                headers: {
+                    Location: components["headers"]["Location"];
+                    "X-Request-Id": components["headers"]["X-Request-Id"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        data: components["schemas"]["JwtIssuer"];
+                    };
+                };
+            };
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            419: components["responses"]["CsrfTokenMismatch"];
+            422: components["responses"]["UnprocessableEntity"];
+        };
+    };
+    listPolicies: {
+        parameters: {
+            query?: {
+                /** @description Opaque cursor from `meta.next_cursor` / `meta.prev_cursor`. Bound to sort and filters. */
+                cursor?: components["parameters"]["Cursor"];
+                /** @description Page size. Values outside 1..100 return 422. */
+                limit?: components["parameters"]["Limit"];
+                /** @description Case-insensitive substring search on name and slug; for memberships, on user name and email. */
+                q?: components["parameters"]["Search"];
+                /** @description Sort field; `-` prefix for descending. `id` is always appended as a tie-breaker. */
+                sort?: components["parameters"]["NameSort"];
+                type?: components["schemas"]["PolicyType"];
+            };
+            header?: {
+                /** @description Optional client correlation ID. Ignored and replaced if it does not match the pattern. */
+                "X-Request-Id"?: components["parameters"]["XRequestId"];
+            };
+            path: {
+                environment: components["parameters"]["EnvironmentId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description A page of policies. */
+            200: {
+                headers: {
+                    "X-Request-Id": components["headers"]["X-Request-Id"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        data: components["schemas"]["Policy"][];
+                        meta: components["schemas"]["CursorMeta"];
+                    };
+                };
+            };
+            401: components["responses"]["Unauthenticated"];
+            404: components["responses"]["NotFound"];
+            422: components["responses"]["ValidationFailed"];
+        };
+    };
+    createPolicy: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Optional client correlation ID. Ignored and replaced if it does not match the pattern. */
+                "X-Request-Id"?: components["parameters"]["XRequestId"];
+            };
+            path: {
+                environment: components["parameters"]["EnvironmentId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreatePolicyRequest"];
+            };
+        };
+        responses: {
+            /** @description Policy created. */
+            201: {
+                headers: {
+                    Location: components["headers"]["Location"];
+                    "X-Request-Id": components["headers"]["X-Request-Id"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        data: components["schemas"]["Policy"];
+                    };
+                };
+            };
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            419: components["responses"]["CsrfTokenMismatch"];
+            422: components["responses"]["UnprocessableEntity"];
         };
     };
     listRoutes: {
@@ -2032,6 +3226,240 @@ export interface operations {
                 content: {
                     "application/json": {
                         data: components["schemas"]["Service"];
+                    };
+                };
+            };
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            419: components["responses"]["CsrfTokenMismatch"];
+            422: components["responses"]["UnprocessableEntity"];
+        };
+    };
+    getJwtIssuer: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Optional client correlation ID. Ignored and replaced if it does not match the pattern. */
+                "X-Request-Id"?: components["parameters"]["XRequestId"];
+            };
+            path: {
+                issuer: components["parameters"]["JwtIssuerId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The issuer. */
+            200: {
+                headers: {
+                    "X-Request-Id": components["headers"]["X-Request-Id"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        data: components["schemas"]["JwtIssuer"];
+                    };
+                };
+            };
+            401: components["responses"]["Unauthenticated"];
+            404: components["responses"]["NotFound"];
+        };
+    };
+    deleteJwtIssuer: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Optional client correlation ID. Ignored and replaced if it does not match the pattern. */
+                "X-Request-Id"?: components["parameters"]["XRequestId"];
+            };
+            path: {
+                issuer: components["parameters"]["JwtIssuerId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: components["responses"]["NoContent"];
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            419: components["responses"]["CsrfTokenMismatch"];
+        };
+    };
+    updateJwtIssuer: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Optional client correlation ID. Ignored and replaced if it does not match the pattern. */
+                "X-Request-Id"?: components["parameters"]["XRequestId"];
+            };
+            path: {
+                issuer: components["parameters"]["JwtIssuerId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateJwtIssuerRequest"];
+            };
+        };
+        responses: {
+            /** @description Updated issuer. */
+            200: {
+                headers: {
+                    "X-Request-Id": components["headers"]["X-Request-Id"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        data: components["schemas"]["JwtIssuer"];
+                    };
+                };
+            };
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            419: components["responses"]["CsrfTokenMismatch"];
+            422: components["responses"]["UnprocessableEntity"];
+        };
+    };
+    refreshJwtIssuerKeys: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Optional client correlation ID. Ignored and replaced if it does not match the pattern. */
+                "X-Request-Id"?: components["parameters"]["XRequestId"];
+            };
+            path: {
+                issuer: components["parameters"]["JwtIssuerId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The issuer after the refresh. */
+            200: {
+                headers: {
+                    "X-Request-Id": components["headers"]["X-Request-Id"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        data: components["schemas"]["JwtIssuer"];
+                    };
+                };
+            };
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            419: components["responses"]["CsrfTokenMismatch"];
+            422: components["responses"]["UnprocessableEntity"];
+        };
+    };
+    getApiKey: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Optional client correlation ID. Ignored and replaced if it does not match the pattern. */
+                "X-Request-Id"?: components["parameters"]["XRequestId"];
+            };
+            path: {
+                key: components["parameters"]["ApiKeyId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The API key. */
+            200: {
+                headers: {
+                    "X-Request-Id": components["headers"]["X-Request-Id"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        data: components["schemas"]["ApiKey"];
+                    };
+                };
+            };
+            401: components["responses"]["Unauthenticated"];
+            404: components["responses"]["NotFound"];
+        };
+    };
+    revokeApiKey: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Optional client correlation ID. Ignored and replaced if it does not match the pattern. */
+                "X-Request-Id"?: components["parameters"]["XRequestId"];
+            };
+            path: {
+                key: components["parameters"]["ApiKeyId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The revoked key. */
+            200: {
+                headers: {
+                    /** @description Always `no-store` (the body contains a secret). */
+                    "Cache-Control"?: "no-store";
+                    "X-Request-Id": components["headers"]["X-Request-Id"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        data: components["schemas"]["ApiKey"];
+                        meta: components["schemas"]["ApiKeyMutationMeta"];
+                    };
+                };
+            };
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            419: components["responses"]["CsrfTokenMismatch"];
+        };
+    };
+    rotateApiKey: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Optional client correlation ID. Ignored and replaced if it does not match the pattern. */
+                "X-Request-Id"?: components["parameters"]["XRequestId"];
+            };
+            path: {
+                key: components["parameters"]["ApiKeyId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["RotateApiKeyRequest"];
+            };
+        };
+        responses: {
+            /** @description Rotated. `data.key` is the new key (with secret); `data.previous_key` is the old key after the change. */
+            201: {
+                headers: {
+                    /** @description Always `no-store` (the body contains a secret). */
+                    "Cache-Control"?: "no-store";
+                    Location: components["headers"]["Location"];
+                    "X-Request-Id": components["headers"]["X-Request-Id"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        data: {
+                            key: components["schemas"]["ApiKeyWithSecret"];
+                            previous_key: components["schemas"]["ApiKey"];
+                        };
+                        meta: components["schemas"]["ApiKeyMutationMeta"];
                     };
                 };
             };
@@ -2314,6 +3742,96 @@ export interface operations {
             409: components["responses"]["Conflict"];
             419: components["responses"]["CsrfTokenMismatch"];
             422: components["responses"]["ValidationFailed"];
+        };
+    };
+    getPolicy: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Optional client correlation ID. Ignored and replaced if it does not match the pattern. */
+                "X-Request-Id"?: components["parameters"]["XRequestId"];
+            };
+            path: {
+                policy: components["parameters"]["PolicyId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The policy. */
+            200: {
+                headers: {
+                    "X-Request-Id": components["headers"]["X-Request-Id"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        data: components["schemas"]["Policy"];
+                    };
+                };
+            };
+            401: components["responses"]["Unauthenticated"];
+            404: components["responses"]["NotFound"];
+        };
+    };
+    deletePolicy: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Optional client correlation ID. Ignored and replaced if it does not match the pattern. */
+                "X-Request-Id"?: components["parameters"]["XRequestId"];
+            };
+            path: {
+                policy: components["parameters"]["PolicyId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: components["responses"]["NoContent"];
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            419: components["responses"]["CsrfTokenMismatch"];
+        };
+    };
+    updatePolicy: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Optional client correlation ID. Ignored and replaced if it does not match the pattern. */
+                "X-Request-Id"?: components["parameters"]["XRequestId"];
+            };
+            path: {
+                policy: components["parameters"]["PolicyId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdatePolicyRequest"];
+            };
+        };
+        responses: {
+            /** @description Updated policy. */
+            200: {
+                headers: {
+                    "X-Request-Id": components["headers"]["X-Request-Id"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        data: components["schemas"]["Policy"];
+                    };
+                };
+            };
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            419: components["responses"]["CsrfTokenMismatch"];
+            422: components["responses"]["UnprocessableEntity"];
         };
     };
     getProject: {

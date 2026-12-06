@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Status | **Phase 0 plan. No test in this document exists or has run yet.** Every row is "Planned". |
+| Status | **Phase 0 plan. No test in this document exists or has run yet.** Every row is "Planned". 2026-12-06: Phase 3 rows aligned with ADR-0016 / GATEWAY_CONTRACT §13 (new rows UPG-01, CFG-19, PS-06…08, KEY-10…12, GW-KEY-10, GW-EXT-01, GW-JWT-12…14, JWKS-U-01, GW-ECDS-01, GW-CORS-05/06, GW-IP-05, RL-U-02, GW-RL-09, GW-UP-08/09; GW-KEY-05 and the N-hop half of GW-IP-03 deferred). |
 | Date | 2026-12-05 |
 | Owner | Security reviewer and QA (this file); each row names the role that implements the test |
 | Companion | `docs/THREAT_MODEL.md` (threat IDs map to the test IDs here), PRD §5, §10, §11, §12 |
@@ -142,7 +142,7 @@ Phase 1 gate (PRD §11): local Compose healthy; real login/logout; two tenants i
 | FR-03 | Services/upstreams | SVC-01, SSRF-01…07, SSRF-12, SSRF-13, GW-UP-07 | P2 |
 | FR-04 | Routes | GW-FWD-01…03, GW-PATH-01…11, CFG-05, TEN-03, TEN-09 | P2 |
 | FR-05 | Consumers/API keys | KEY-01…09, PS-01…05, GW-KEY-01…09, PERF-REV-01 | P3 |
-| FR-06 | JWT | GW-JWT-01…11, SSRF-08…11, OUT-JWKS-01 | P3 |
+| FR-06 | JWT | GW-JWT-01…14, JWKS-U-01, GW-ECDS-01, SSRF-08…11, OUT-JWKS-01 | P3 |
 | FR-07 | Rate limits | GW-RL-01…08, RL-U-01, OUT-REDIS-02 | P3 |
 | FR-08 | IP/CORS policies | GW-IP-01…04, GW-CORS-01…04, GW-HDR-04 | P3 |
 | FR-09 | Upstream reliability | GW-UP-01…07, HLTH-05, OUT-NET-01 | P3 |
@@ -216,6 +216,8 @@ Phase 1 rows are in §2 and are not repeated. Commands follow §1.4; the filter 
 | CFG-16 | Render invariants: no policy-bearing route without its filter config; never emits `allow_missing_or_failed`, `failure_mode_allow: true`, or `failure_mode_deny: false` on security-required routes | U | P2–P3 | gateway | invariant checker rejects crafted bad renders |
 | CFG-17 | Config that passes app validation but fails Envoy validation: previous routes keep serving; state `failed` with reason (Phase 2 gate) | G | P2 | gateway | curl to old route 200 before and after |
 | CFG-18 | State machine allows only draft → validated → publishing → applied/failed; state change and audit row in one transaction | U + F | P2 | backend | illegal transitions rejected |
+| UPG-01 | Renderer upgrade v1 → v2 (GATEWAY_CONTRACT §13.12): for each environment whose applied version is renderer 1, `gateway:upgrade-renderer` creates exactly one system version (`created_by` null) + queued deployment; idempotent on re-run; after reconcile the Phase 2 routes serve 200 again; a rollback to a schema_version 1 version renders with renderer 2 | F + G | P3 | backend | one version per env; second run creates none; routes 200 after apply |
+| CFG-19 | Renderer v2 golden fixture: GATEWAY_CONTRACT §13.11 input renders byte-identical fragment (digest `af3f8f69…d43c`) and `jwt.json` (sha256 `d573a29b…c291`); empty `jwt.json` sha256 `ccf76d1b…9273` | U | P3 | backend | identical bytes |
 
 ### 4.4 Gateway health and admin (P2–P3)
 
@@ -285,18 +287,26 @@ Phase 1 rows are in §2 and are not repeated. Commands follow §1.4; the filter 
 | KEY-09 | Missing pepper: Laravel and policy service refuse to start rather than compute unpeppered digests | U | P3 | backend | startup error |
 | PS-01 | Decision table: every error path (Redis timeout, malformed record, unknown route context, missing header) → deny/unavailable | U | P3 | gateway | `make test-policy` → all error rows deny |
 | PS-02 | Constant-time comparison wherever secrets are compared | U + review | P3 | security | unit test + reviewed diff |
-| PS-03 | Unauthenticated `Check` from another container rejected (per §7.3 decision) | G | P3 | security | rejected |
+| PS-03 | No other container can call the policy service (ADR-0016 §1): it has no TCP listener (`ss -lnt` in the container shows none), the `policy-socket` volume is mounted only in `envoy` (ro) and `policy` (compose inspection), and a `Check` attempted from `backend`/`horizon`/an upstream fails because neither a socket nor a port exists there. Also confirms Envoy can connect over the ro mount (GATEWAY_CONTRACT §13.1 [CI]) | S + X | P3 | security | no listener; no other mount; Envoy→policy Check succeeds |
 | PS-04 | Response header names fixed; values validated UUIDs | U | P3 | gateway | pass |
 | PS-05 | Policy service logs contain no raw key or header values (canary) | G | P3 | security | zero matches |
+| PS-06 | Invalid `context_extensions` (missing/unknown key, bad UUID, partial `rl_*`, `auth=none` without `rl_*`, `rl_key_by=consumer` with `auth=none`) → 503 `context_invalid` (GATEWAY_CONTRACT §13.7.2) | U | P3 | gateway | 503 for each, never allow |
+| PS-07 | Policy service refuses to start with a missing/invalid `APISHIELD_API_KEY_PEPPER`, missing Redis password, or out-of-range timeouts; Health reports `SERVING` with Redis stopped; `apishield-policy healthcheck` exits 0/1 accordingly | U + S | P3 | gateway | non-zero exit at start; health independent of Redis |
+| PS-08 | Redis ACL for `apishield_policy`: `GET apikey:*` and the rate-limit script work; `SET apikey:x`, `DEL apikey:x`, `KEYS *`, `CONFIG GET`, `FLUSHALL`, and `GET` on a non-`apikey:`/`rl:` key → NOPERM; records whether `HELLO`/`CLIENT SETINFO` permissions are needed (GATEWAY_CONTRACT §13.6.3 [CI]) | S | P3 | security | NOPERM for each forbidden call |
+| KEY-10 | Key format: every generated key matches `^ask_[0-9a-f]{8}_[0-9A-Za-z]{8}_[0-9A-Za-z]{43}$`, `env_tag` = last 8 hex of the environment UUID; base62 sampling unbiased (chi-square over 1,000,000 symbols, p > 0.001) | U | P3 | backend | pass |
+| KEY-11 | Rotate: `old_key_expires_at` ≤ now + 60 s or > now + 7 days → 422; a second rotate → 409 `key_already_rotated`; rotating a revoked/expired key → 409 `key_not_active`; the `api_keys_guard` trigger rejects changes to digest/prefix and lengthening an expiry | F | P3 | backend | as stated |
+| KEY-12 | Redis record is the exact canonical 7-member JSON of GATEWAY_CONTRACT §13.5.3, written to key `apikey:{env}:{prefix}` with **no** Laravel prefix (`runtime` connection); `EXAT` set iff `expires_at` | F | P3 | backend | byte-exact value; key name exact |
+| GW-KEY-10 | The upstream never receives `x-api-key` on an api_key route (route `request_headers_to_remove` and `headers_to_remove`), and a client-sent `x-apishield-consumer-id` is replaced by the verified one | G | P3 | security | `/v1/echo` shows no `x-api-key`; consumer id equals the key's consumer |
+| GW-EXT-01 | Fail-closed default: a route rendered without `ExtAuthzPerRoute` (crafted through the test renderer hook, GATEWAY_CONTRACT §10) is denied 503 by the policy service, never forwarded | G | P3 | security | 503; upstream count 0 |
 | GW-KEY-01 | Valid key → 200; upstream receives consumer ID header | G | P3 | gateway | pass |
 | GW-KEY-02 | Unknown or malformed key → 401 with a uniform body | G | P3 | gateway | identical bodies |
 | GW-KEY-03 | Revoked key → 401 within the propagation target | G | P3 | gateway | pass |
 | GW-KEY-04 | Expired key → 401 | G | P3 | gateway | pass |
-| GW-KEY-05 | Repeated failed key attempts from one client → throttled 429 (if the failed-auth limiter is in Phase 3 scope) | G | P3 | security | 429 after threshold |
+| GW-KEY-05 | Repeated failed key attempts from one client → throttled 429 | G | **Deferred** | security | **Deferred, out of Phase 3 scope (ADR-0016 §15).** No failed-auth limiter exists in Phase 3. Residual: online guessing is still infeasible at 256 bits (T-PS-04). Not a Phase 3 gate item |
 | GW-KEY-06 | Timing (informational): median latency for unknown prefix vs known prefix with wrong secret | G | P3 | security | recorded, not gated |
 | GW-KEY-07 | Environment A key on an environment B or another tenant's route | G | P3 | security | 401/403 |
 | GW-KEY-08 | Revocation propagation measured (see PERF-REV-01) | P | P3 | QA | recorded |
-| GW-KEY-09 | ext_authz Check carries only allowed headers (no cookies, no `Authorization` unless required) | G | P3 | security | policy-service hook shows allowed set only |
+| GW-KEY-09 | ext_authz Check carries only allowed headers: `x-api-key` and no other client header (no `Cookie`, no `Authorization`); records which pseudo-headers appear; `attributes.request.http.id` equals the gateway `x-request-id` (GATEWAY_CONTRACT §13.2, §13.6.4 [CI]) | G | P3 | security | policy-service test hook shows the allowed set only |
 
 ### 4.7 JWT (P3)
 
@@ -306,13 +316,18 @@ Phase 1 rows are in §2 and are not repeated. Commands follow §1.4; the filter 
 | GW-JWT-02 | `alg: none` | G | P3 | security | 401 |
 | GW-JWT-03 | HS256 token signed with the issuer's RSA public key | G | P3 | security | 401 |
 | GW-JWT-04 | Attacker key in `jwk`/`jku`/`x5u` header; unknown `kid`; `kid` with traversal/SQL payload | G | P3 | security | 401, no error detail |
-| GW-JWT-05 | Wrong `iss`, wrong `aud`, missing `aud` | G | P3 | gateway | 401 |
+| GW-JWT-05 | Wrong `iss`, wrong `aud`, missing `aud` | G | P3 | gateway | 401 for wrong `iss`; for `aud` record whether Envoy answers 401 or 403 (GATEWAY_CONTRACT §13.10 [CI]) and assert never 2xx |
 | GW-JWT-06 | Expired beyond skew → 401; expired 30 s ago with 60 s skew → 200; `nbf` beyond skew → 401 | G | P3 | gateway | as stated |
 | GW-JWT-07 | Issuer validation: non-https or denied JWKS URL → 422; `oct` keys filtered for asymmetric issuers (option A) | F | P3 | security | 422 / key absent from render |
 | GW-JWT-08 | Clock skew outside 0–300 s → 422 | F | P3 | backend | 422 |
 | GW-JWT-09 | Tampered payload or signature → 401; token in query parameter not accepted | G | P3 | security | 401 |
-| GW-JWT-10 | JWKS rotation: new `kid` accepted after refresh; removed `kid` rejected after refresh; refresh failure follows documented staleness rule | G | P3 | gateway | as documented |
+| GW-JWT-10 | JWKS rotation: new `kid` is rejected after refresh **until the next publish**, accepted after it; a removed `kid` is still accepted until the next publish, rejected after it; a failed refresh keeps the stored keys and sets `jwks_last_error` (staleness rule: the gateway uses the keys of the **applied** version, ADR-0016 §9) | G | P3 | gateway | as stated |
 | GW-JWT-11 | Valid token → 200; upstream sees only gateway-set claim headers | G | P3 | gateway | pass |
+| GW-JWT-12 | A route without `auth = jwt` passes `jwt_authn` untouched (no verification, `Authorization` forwarded unchanged) (GATEWAY_CONTRACT §13.2 [CI]) | G | P3 | gateway | 200, header unchanged |
+| GW-JWT-13 | A jwt route whose requirement is not in the loaded `jwt.json` (empty default config, or rejected file) → 403, never 2xx | G | P3 | security | 403 |
+| GW-JWT-14 | Algorithm pinning: issuer allows only RS256 → an RS384- or PS256-signed token with a valid key is rejected; a stored RSA key without `alg` and `algorithms = [RS256, PS256]` accepts both and nothing else (GATEWAY_CONTRACT §13.4.6 [CI]) | G | P3 | security | as stated |
+| JWKS-U-01 | JWKS normalisation (GATEWAY_CONTRACT §13.4.6.1): `oct`/`OKP` keys dropped, private members (`d`, `p`, `q`, `dp`, `dq`, `qi`, `k`) removed, RSA < 2048 bits dropped, wrong EC coordinate length dropped, `use: enc` dropped; output sorted and canonical; 0 keys → 422 `jwks_invalid` | U | P3 | security | pass |
+| GW-ECDS-01 | `jwt.json` delivery over filesystem ECDS: Envoy loads it at boot, reloads on rename (`config_reload` +1), rejects an invalid file (`config_fail` +1, deployment `failed`, `rejected_resource = jwt`, LKG restored, previous jwt routes still 200), per-route key `envoy.filters.http.jwt_authn` works. If it fails, switch to the LDS fallback (GATEWAY_CONTRACT §13.3) | G | P3 | gateway | as stated, or fallback adopted by amendment |
 
 ### 4.8 Rate limiting, IP, CORS (P3)
 
@@ -324,17 +339,22 @@ Phase 1 rows are in §2 and are not repeated. Commands follow §1.4; the filter 
 | GW-RL-03 | Two consumers each get the full quota; spoofed consumer header does not change the bucket | G | P3 | security | pass |
 | GW-RL-04 | IP-keyed limit ignores spoofed XFF | G | P3 | security | pass |
 | GW-RL-05 | Path variants (case, `//`, encoded) of one route share a counter | G | P3 | security | combined count limited |
-| GW-RL-06 | Window-boundary behaviour matches documented burst semantics | G | P3 | gateway | matches doc |
+| GW-RL-06 | Window-boundary behaviour matches documented burst semantics: windows aligned to the Unix epoch; `limit` requests just before a boundary plus `limit` just after all pass (2 × limit within less than one window), the next one is 429 (GATEWAY_CONTRACT §13.8) | G | P3 | gateway | matches doc |
 | GW-RL-07 | Same route config in two environments has independent counters | G | P3 | gateway | pass |
 | GW-RL-08 | Redis or rate-limit service down on a security-required route → 503 within the bounded timeout | C | P3 | security | 503, p99 latency ≤ timeout + 50 ms |
 | GW-IP-01 | Allow CIDR permits; outside address denied | G | P3 | gateway | 200 / 403 |
 | GW-IP-02 | Deny overrides allow per documented precedence | G | P3 | gateway | 403 |
-| GW-IP-03 | XFF spoof does not bypass; with a configured trusted proxy (test proxy container, N hops) the correct XFF element is used | G | P3 | security | pass |
+| GW-IP-03 | XFF spoof does not bypass (a client `X-Forwarded-For` naming an allowed address from a denied peer → 403). **Second half deferred:** trusted-proxy N-hop XFF (test proxy container) is out of Phase 3 scope (ADR-0016 §15); `xff_num_trusted_hops` stays 0 | G | P3 (spoof part) | security | spoof → 403; N-hop part not run |
 | GW-IP-04 | IPv6 and IPv4-mapped IPv6 rules; non-canonical CIDR normalized or 422 | U + G | P3 | security | pass |
 | GW-CORS-01 | Allowed-origin preflight gets exact `Access-Control-Allow-Origin`; disallowed origin gets none | G | P3 | gateway | pass |
-| GW-CORS-02 | Validation rejects `*` with credentials and unanchored regexes | F | P3 | backend | 422 |
+| GW-CORS-02 | Validation rejects `*` with credentials or `*` mixed with other origins (422 `cors_credentials_wildcard`), and anything that is not an exact origin (paths, default ports, upper case, regex syntax) → 422 `validation_failed` | F | P3 | backend | 422 |
 | GW-CORS-03 | Allowed Origin without credentials on a protected route | G | P3 | security | 401 |
 | GW-CORS-04 | `OPTIONS` with disallowed origin, or non-preflight `OPTIONS`, on a protected route never reaches the upstream unauthenticated | G | P3 | security | upstream request count 0 |
+| GW-CORS-05 | Attaching a cors policy to a route whose methods include neither `OPTIONS` nor `*` → 422 `cors_requires_options` (route write and policy update) | F | P3 | backend | 422 |
+| GW-CORS-06 | A route without a cors policy is untouched by the cors filter (no CORS headers added, preflight forwarded) (GATEWAY_CONTRACT §13.2 [CI]) | G | P3 | gateway | pass |
+| GW-IP-05 | CIDR validation: host bits set, `::ffff:10.0.0.0/104`, upper-case or uncompressed IPv6, missing prefix length → 422 `cidr_not_canonical` with the canonical form; both lists empty → 422 | U + F | P3 | backend | 422 with `details.entries` |
+| RL-U-02 | Rate-limit Lua script against real Redis: first hit sets PTTL ≈ `ttl_ms`; a counter whose TTL was removed is repaired; 1,000 concurrent `EVALSHA` on one key return each count 1…1000 exactly once; `NOSCRIPT` falls back to `EVAL` | U (Redis) | P3 | gateway | pass |
+| GW-RL-09 | JWT-keyed rate limit: two tokens with different `sub` get separate buckets; a forged `x-apishield-jwt-sub` header does not change the bucket; the payload metadata path is confirmed (GATEWAY_CONTRACT §13.4.6 [CI]) | G | P3 | security | pass |
 
 ### 4.9 Upstream reliability (P3)
 
@@ -347,6 +367,8 @@ Phase 1 rows are in §2 and are not repeated. Commands follow §1.4; the filter 
 | GW-UP-05 | Upstream-sent `x-envoy-*` response headers cause no retries or health changes beyond those documented | G | P3 | security | pass |
 | GW-UP-06 | POST to a failing upstream invoked exactly once; GET retried per policy | G | P3 | gateway | upstream counters 1 and N |
 | GW-UP-07 | Invalid upstream (unresolvable, connection refused) affects only its own route | G | P2–P3 | gateway | its route 503; others 200 |
+| GW-UP-08 | Health check rendering and timing: `no_traffic_interval` = `interval`; an idle cluster marks a stopped target unhealthy within `interval × unhealthy_threshold` + one interval; publishing a service with a health check is observed within the 15 s deadline (warming, GATEWAY_CONTRACT §13.4.2 [CI]) | G | P3 | gateway | as stated |
+| GW-UP-09 | Retries validation: `retries` on a route with POST, `*` or any non-safe method → 422 `retries_require_safe_methods`; `per_try_timeout_ms` > service `request_timeout_ms` → 422; the DB CHECK rejects a direct insert | F | P3 | backend | 422 / check violation |
 
 ### 4.10 Telemetry, logs, analytics (P4)
 
@@ -407,7 +429,7 @@ Each test records: dependency, injection method (`docker compose stop`, `kill -9
 | OUT-WORKER-01 | Worker `kill -9` mid-publish | P2 | QA | version stays `publishing` at most until timeout | completes or `failed`; never applied twice |
 | OUT-WORKER-02 | Workers down during a revoke | P3 | QA | synchronous after-commit path removes the key, or API reports pending | propagates; time recorded |
 | OUT-NET-01 | Upstream crashes mid-request / invalid upstream | P3 | gateway | 502/503 on that route only | recovers with health check |
-| OUT-JWKS-01 | JWKS endpoint down | P3 | gateway | existing keys used until max staleness, then documented behaviour | refresh resumes |
+| OUT-JWKS-01 | JWKS endpoint down | P3 | gateway | gateway keeps using the keys of the applied version (no max-staleness cut-off in Phase 3, R-13); scheduled refresh records `jwks_last_error`; `refresh-keys` → 422 `jwks_fetch_failed` | next refresh succeeds and clears `jwks_last_error`; keys reach the gateway on the next publish |
 | OUT-RECON-01 | Reconciler stopped while publishing | P2 | QA | UI shows pending/stale, never applied | catches up |
 
 ### 4.14 Performance (k6) and timing
@@ -469,7 +491,7 @@ Each test records: dependency, injection method (`docker compose stop`, `kill -9
 | Hash API keys; encrypt sensitive config; rotate and revoke; no credentials in errors, traces, metrics, screenshots, AI prompts | KEY-01…09, CFG-14, LEAK-01…05, TEL-02, AI-05 |
 | Test tenant isolation | TEN-01…12, E2E-02 |
 | Test RBAC | RBAC-01…08, FE-07 |
-| Test brute-force controls | AUTH-03, GW-KEY-05 |
+| Test brute-force controls | AUTH-03, GW-KEY-05 (deferred beyond Phase 3, ADR-0016 §15) |
 | Test expired/revoked credentials | GW-KEY-03, GW-KEY-04, KEY-06, GW-JWT-06 |
 | Test JWT algorithm confusion | GW-JWT-02, GW-JWT-03, GW-JWT-04 |
 | Test forged headers | GW-HDR-01…04, AUTH-10 |

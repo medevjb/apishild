@@ -1,6 +1,12 @@
 # ADR-0010: Runtime credential state (API keys) outside config snapshots
 
-- Status: Proposed (storage model approved 2026-12-05; propagation target pending Phase 3 test)
+- Status: **Accepted** (storage model approved 2026-12-05; mechanics fixed 2026-12-06 in
+  [ADR-0016](0016-phase3-enforcement-mechanics.md) and GATEWAY_CONTRACT §13.5). The 5 s
+  revocation target is a gate measurement in Phase 3 (PERF-REV-01). Two points below are
+  **superseded by ADR-0016**: the policy service keeps **no** positive or negative cache (every
+  check reads Redis), and the key format is fixed as `ask_{env_tag}_{prefix}_{secret}` with
+  `env_tag` = last 8 hex characters of the environment UUID, `prefix` = 8 base62, `secret` = 43
+  base62. Phase 3 uses one pepper (`pepper_version` = 1); pepper rotation is deferred.
 - Date: 2026-12-05
 
 ## Context
