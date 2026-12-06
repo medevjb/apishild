@@ -2,6 +2,14 @@ import { apiRequest, apiRequestWithResponse, refreshCsrfCookie } from "./client"
 import { parseRetryAfter } from "./errors";
 import type { QueryOf, ResponseBody } from "./types";
 import type {
+  CreateApiKeyRequest,
+  CreateConsumerRequest,
+  CreateJwtIssuerRequest,
+  CreatePolicyRequest,
+  RotateApiKeyRequest,
+  UpdateConsumerRequest,
+  UpdateJwtIssuerRequest,
+  UpdatePolicyRequest,
   CreateEnvironmentRequest,
   CreateRouteRequest,
   CreateServiceRequest,
@@ -224,6 +232,111 @@ export const api = {
     apiRequest<ResponseBody<"listGatewayNodes", 200>>(`/api/v1/environments/${enc(environmentId)}/gateway-nodes`, {
       query,
       signal,
+    }),
+
+  // ------------------------------------------------------------- Phase 3: consumers and API keys
+  listConsumers: (environmentId: string, query?: QueryOf<"listConsumers">, signal?: AbortSignal) =>
+    apiRequest<ResponseBody<"listConsumers", 200>>(`/api/v1/environments/${enc(environmentId)}/consumers`, {
+      query,
+      signal,
+    }),
+
+  createConsumer: (environmentId: string, body: CreateConsumerRequest) =>
+    apiRequest<ResponseBody<"createConsumer", 201>>(`/api/v1/environments/${enc(environmentId)}/consumers`, {
+      method: "POST",
+      body,
+    }),
+
+  getConsumer: (consumerId: string, signal?: AbortSignal) =>
+    apiRequest<ResponseBody<"getConsumer", 200>>(`/api/v1/consumers/${enc(consumerId)}`, { signal }),
+
+  updateConsumer: (consumerId: string, body: UpdateConsumerRequest) =>
+    apiRequest<ResponseBody<"updateConsumer", 200>>(`/api/v1/consumers/${enc(consumerId)}`, {
+      method: "PATCH",
+      body,
+    }),
+
+  deleteConsumer: (consumerId: string) =>
+    apiRequest<void>(`/api/v1/consumers/${enc(consumerId)}`, { method: "DELETE" }),
+
+  listApiKeys: (consumerId: string, query?: QueryOf<"listApiKeys">, signal?: AbortSignal) =>
+    apiRequest<ResponseBody<"listApiKeys", 200>>(`/api/v1/consumers/${enc(consumerId)}/keys`, { query, signal }),
+
+  /**
+   * The 201 body carries the full key once (`data.secret`). Callers keep it in component state
+   * only: never in the query cache, storage or logs (docs/API.md §14).
+   */
+  createApiKey: (consumerId: string, body: CreateApiKeyRequest) =>
+    apiRequest<ResponseBody<"createApiKey", 201>>(`/api/v1/consumers/${enc(consumerId)}/keys`, {
+      method: "POST",
+      body,
+    }),
+
+  getApiKey: (keyId: string, signal?: AbortSignal) =>
+    apiRequest<ResponseBody<"getApiKey", 200>>(`/api/v1/keys/${enc(keyId)}`, { signal }),
+
+  /** Like `createApiKey`, the new key's secret is in `data.key.secret` exactly once. */
+  rotateApiKey: (keyId: string, body: RotateApiKeyRequest) =>
+    apiRequest<ResponseBody<"rotateApiKey", 201>>(`/api/v1/keys/${enc(keyId)}/rotate`, {
+      method: "POST",
+      body,
+    }),
+
+  revokeApiKey: (keyId: string) =>
+    apiRequest<ResponseBody<"revokeApiKey", 200>>(`/api/v1/keys/${enc(keyId)}/revoke`, { method: "POST" }),
+
+  // ------------------------------------------------------------- Phase 3: policies
+  listPolicies: (environmentId: string, query?: QueryOf<"listPolicies">, signal?: AbortSignal) =>
+    apiRequest<ResponseBody<"listPolicies", 200>>(`/api/v1/environments/${enc(environmentId)}/policies`, {
+      query,
+      signal,
+    }),
+
+  createPolicy: (environmentId: string, body: CreatePolicyRequest) =>
+    apiRequest<ResponseBody<"createPolicy", 201>>(`/api/v1/environments/${enc(environmentId)}/policies`, {
+      method: "POST",
+      body,
+    }),
+
+  getPolicy: (policyId: string, signal?: AbortSignal) =>
+    apiRequest<ResponseBody<"getPolicy", 200>>(`/api/v1/policies/${enc(policyId)}`, { signal }),
+
+  updatePolicy: (policyId: string, body: UpdatePolicyRequest) =>
+    apiRequest<ResponseBody<"updatePolicy", 200>>(`/api/v1/policies/${enc(policyId)}`, {
+      method: "PATCH",
+      body,
+    }),
+
+  deletePolicy: (policyId: string) => apiRequest<void>(`/api/v1/policies/${enc(policyId)}`, { method: "DELETE" }),
+
+  // ------------------------------------------------------------- Phase 3: JWT issuers
+  listJwtIssuers: (environmentId: string, query?: QueryOf<"listJwtIssuers">, signal?: AbortSignal) =>
+    apiRequest<ResponseBody<"listJwtIssuers", 200>>(`/api/v1/environments/${enc(environmentId)}/jwt-issuers`, {
+      query,
+      signal,
+    }),
+
+  createJwtIssuer: (environmentId: string, body: CreateJwtIssuerRequest) =>
+    apiRequest<ResponseBody<"createJwtIssuer", 201>>(`/api/v1/environments/${enc(environmentId)}/jwt-issuers`, {
+      method: "POST",
+      body,
+    }),
+
+  getJwtIssuer: (issuerId: string, signal?: AbortSignal) =>
+    apiRequest<ResponseBody<"getJwtIssuer", 200>>(`/api/v1/jwt-issuers/${enc(issuerId)}`, { signal }),
+
+  updateJwtIssuer: (issuerId: string, body: UpdateJwtIssuerRequest) =>
+    apiRequest<ResponseBody<"updateJwtIssuer", 200>>(`/api/v1/jwt-issuers/${enc(issuerId)}`, {
+      method: "PATCH",
+      body,
+    }),
+
+  deleteJwtIssuer: (issuerId: string) =>
+    apiRequest<void>(`/api/v1/jwt-issuers/${enc(issuerId)}`, { method: "DELETE" }),
+
+  refreshJwtIssuerKeys: (issuerId: string) =>
+    apiRequest<ResponseBody<"refreshJwtIssuerKeys", 200>>(`/api/v1/jwt-issuers/${enc(issuerId)}/refresh-keys`, {
+      method: "POST",
     }),
 };
 

@@ -25,14 +25,30 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Textarea } from "@/components/ui/textarea";
 import { ApiError, isApiError, routeConflicts, type RouteConflictDetail } from "@/lib/api/errors";
 import { api } from "@/lib/api/endpoints";
-import type { Environment, Route, RouteMethod } from "@/lib/api/types";
-import { describeGatewayError, mapFieldErrors, resolveRouteField } from "@/lib/form-errors";
-import { queryKeys, useAllServices } from "@/lib/queries";
+import type { Environment, Policy, PolicyType, Route, RouteMethod } from "@/lib/api/types";
+import { describeGatewayError, mapFieldErrors, routeFieldResolver } from "@/lib/form-errors";
+import { queryKeys, useAllJwtIssuers, useAllPolicies, useAllServices } from "@/lib/queries";
 import { canEditGateway, editGatewayHint } from "@/lib/rbac";
 import { gatewayUrl, prefixRewriteProblems, rewriteExample, routePathProblems } from "@/lib/route-path";
-import { ANY_METHOD, ROUTE_METHODS, routeSchema, toNullableDescription, type RouteFormValues } from "@/lib/validation";
+import {
+  acceptsPreflight,
+  ANY_METHOD,
+  RETRY_LIMITS,
+  retriesAllowed,
+  ROUTE_METHODS,
+  routeSchema,
+  toNullableDescription,
+  type RouteFormValues,
+} from "@/lib/validation";
 
-function toFormValues(route?: Route): RouteFormValues {
+import { RouteSecurityFields, SecuritySummary } from "./route-security-fields";
+
+const RATE_LIMIT_NEEDS_AUTH =
+  "This rate limit counts per consumer, so the route needs API key or JWT authentication. Choose an auth mode or a per-IP rate limit.";
+
+function toFormValues(route: Route | undefined, policies: readonly Policy[]): RouteFormValues {
+  const attached = (type: PolicyType) =>
+    policies.find((p) => p.type === type && route?.policy_ids.includes(p.id))?.id ?? "";
   return {
     name: route?.name ?? "",
     description: route?.description ?? "",
@@ -42,7 +58,22 @@ function toFormValues(route?: Route): RouteFormValues {
     path: route?.path ?? "/",
     priority: route?.priority ?? 0,
     prefix_rewrite: route?.prefix_rewrite ?? "",
+    auth: route?.auth ?? "none",
+    jwt_issuer_id: route?.jwt_issuer_id ?? "",
+    policy_rate_limit: attached("rate_limit"),
+    policy_ip: attached("ip"),
+    policy_cors: attached("cors"),
+    retries_enabled: Boolean(route?.retries),
+    num_retries: route?.retries?.num_retries ?? RETRY_LIMITS.numRetries.default,
+    per_try_timeout_ms: route?.retries?.per_try_timeout_ms ?? RETRY_LIMITS.perTryTimeout.default,
   };
+}
+
+/** Attached policy ids the environment's policy list does not contain (kept as they are on save). */
+function unknownPolicyIds(route: Route | undefined, policies: readonly Policy[]): string[] {
+  if (!route) return [];
+  const known = new Set(policies.map((p) => p.id));
+  return route.policy_ids.filter((id) => !known.has(id));
 }
 
 /** Full-page route editor (LAYOUT T3) for `/routes/new` and `/routes/{id}`. */
@@ -70,7 +101,19 @@ function ExistingRoute({ environment, routeId }: { environment: Environment; rou
     queryFn: ({ signal }) => api.getRoute(routeId, signal).then((r) => r.data),
     enabled: Boolean(routeId),
   });
-  if (route.isPending) {
+  // Attached policies are shown per type, so the policy list must be known before the form starts.
+  const policies = useAllPolicies(environment.id);
+  if (policies.isError) {
+    return (
+      <ErrorState
+        error={policies.error}
+        onRetry={() => void policies.refetch()}
+        role={role}
+        title="Could not load the policies of this environment"
+      />
+    );
+  }
+  if (route.isPending || policies.isPending) {
     return (
       <div className="space-y-3" aria-busy="true">
         <span className="sr-only" role="status">
@@ -97,16 +140,36 @@ function ExistingRoute({ environment, routeId }: { environment: Environment; rou
       />
     );
   }
-  return <RouteForm key={`${route.data.id}-${route.data.version}`} environment={environment} route={route.data} />;
+  return (
+    <RouteForm
+      key={`${route.data.id}-${route.data.version}`}
+      environment={environment}
+      route={route.data}
+      initialPolicies={policies.data.data}
+    />
+  );
 }
 
-function RouteForm({ environment, route: initial }: { environment: Environment; route?: Route }) {
+function RouteForm({
+  environment,
+  route: initial,
+  initialPolicies = [],
+}: {
+  environment: Environment;
+  route?: Route;
+  initialPolicies?: readonly Policy[];
+}) {
   const mode = initial ? "edit" : "create";
   const { role } = useWorkspace();
   const canEdit = canEditGateway(role);
   const router = useRouter();
   const queryClient = useQueryClient();
   const services = useAllServices(environment.id);
+  const policiesQuery = useAllPolicies(environment.id);
+  const issuersQuery = useAllJwtIssuers(environment.id);
+  const policies = policiesQuery.data?.data ?? initialPolicies;
+  const issuers = issuersQuery.data?.data ?? [];
+  const [keptPolicyIds, setKeptPolicyIds] = useState(() => unknownPolicyIds(initial, initialPolicies));
   const [route, setRoute] = useState(initial);
   const [stale, setStale] = useState<ApiError | null>(null);
   const [conflicts, setConflicts] = useState<{ error: ApiError; items: RouteConflictDetail[] } | null>(null);
@@ -115,7 +178,7 @@ function RouteForm({ environment, route: initial }: { environment: Environment; 
 
   const form = useForm<RouteFormValues>({
     resolver: zodResolver(routeSchema),
-    defaultValues: toFormValues(initial),
+    defaultValues: toFormValues(initial, initialPolicies),
     mode: "onBlur",
   });
   const {
@@ -127,7 +190,31 @@ function RouteForm({ environment, route: initial }: { environment: Environment; 
     reset,
     formState: { errors, isSubmitting, isDirty },
   } = form;
-  const [path, pathMatch, rewrite, methods] = useWatch({ control, name: ["path", "path_match", "prefix_rewrite", "methods"] });
+  const [path, pathMatch, rewrite, methods, auth, jwtIssuerId, rateLimitId, ipId, corsId, retriesEnabled] = useWatch({
+    control,
+    name: [
+      "path",
+      "path_match",
+      "prefix_rewrite",
+      "methods",
+      "auth",
+      "jwt_issuer_id",
+      "policy_rate_limit",
+      "policy_ip",
+      "policy_cors",
+      "retries_enabled",
+    ],
+  });
+  const policyById = new Map(policies.map((p) => [p.id, p]));
+  const rateLimit = policyById.get(rateLimitId);
+  const canRetry = retriesAllowed(methods);
+  const securityProblems: string[] = [];
+  if (rateLimit?.type === "rate_limit" && rateLimit.config.key_by === "consumer" && auth === "none") {
+    securityProblems.push(RATE_LIMIT_NEEDS_AUTH);
+  }
+  if (corsId && !acceptsPreflight(methods)) {
+    securityProblems.push("The CORS policy needs OPTIONS (or Any) in the methods, or preflight requests will not match this route.");
+  }
 
   useEffect(() => {
     if (!isDirty) return;
@@ -143,6 +230,21 @@ function RouteForm({ environment, route: initial }: { environment: Environment; 
     setFailure(null);
     setStale(null);
     setConflicts(null);
+    const selectedRateLimit = policyById.get(values.policy_rate_limit);
+    if (selectedRateLimit?.type === "rate_limit" && selectedRateLimit.config.key_by === "consumer" && values.auth === "none") {
+      setError("policy_rate_limit", { message: RATE_LIMIT_NEEDS_AUTH }, { shouldFocus: true });
+      return;
+    }
+    const withRetries = values.retries_enabled && retriesAllowed(values.methods);
+    const service = services.data?.data.find((s) => s.id === values.service_id);
+    if (withRetries && service && values.per_try_timeout_ms > service.request_timeout_ms) {
+      setError(
+        "per_try_timeout_ms",
+        { message: `Must not exceed the service's request timeout (${service.request_timeout_ms} ms).` },
+        { shouldFocus: true },
+      );
+      return;
+    }
     const body = {
       name: values.name.trim(),
       description: toNullableDescription(values.description),
@@ -152,6 +254,10 @@ function RouteForm({ environment, route: initial }: { environment: Environment; 
       path: values.path,
       priority: values.priority,
       prefix_rewrite: values.path_match === "prefix" && values.prefix_rewrite.trim() ? values.prefix_rewrite.trim() : null,
+      auth: values.auth,
+      jwt_issuer_id: values.auth === "jwt" ? values.jwt_issuer_id : null,
+      policy_ids: [values.policy_rate_limit, values.policy_ip, values.policy_cors, ...keptPolicyIds].filter(Boolean),
+      retries: withRetries ? { num_retries: values.num_retries, per_try_timeout_ms: values.per_try_timeout_ms } : null,
     };
     try {
       const response = route
@@ -160,12 +266,14 @@ function RouteForm({ environment, route: initial }: { environment: Environment; 
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: queryKeys.routes(environment.id) }),
         queryClient.invalidateQueries({ queryKey: queryKeys.services(environment.id) }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.policies(environment.id) }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.jwtIssuers(environment.id) }),
         queryClient.setQueryData(queryKeys.route(response.data.id), response.data),
       ]);
       toast.success(
         `Route ${response.data.name} was ${mode === "create" ? "created" : "saved"}. Publish the configuration to apply it.`,
       );
-      reset(toFormValues(response.data));
+      reset(toFormValues(response.data, policies));
       router.push("/routes");
     } catch (error) {
       if (isApiError(error) && error.code === "stale_version") {
@@ -177,7 +285,7 @@ function RouteForm({ environment, route: initial }: { environment: Environment; 
         return;
       }
       if (isApiError(error) && Object.keys(error.fields).length > 0) {
-        const { mapped, unmapped } = mapFieldErrors(error, resolveRouteField);
+        const { mapped, unmapped } = mapFieldErrors(error, routeFieldResolver(error));
         mapped.forEach(({ field, message }, index) =>
           setError(field as FieldPath<RouteFormValues>, { message }, { shouldFocus: index === 0 }),
         );
@@ -194,7 +302,8 @@ function RouteForm({ environment, route: initial }: { environment: Environment; 
     try {
       const fresh = (await api.getRoute(route.id)).data;
       setRoute(fresh);
-      reset(toFormValues(fresh));
+      setKeptPolicyIds(unknownPolicyIds(fresh, policies));
+      reset(toFormValues(fresh, policies));
       setStale(null);
     } catch (error) {
       setFailure({ error, extra: [] });
@@ -442,6 +551,19 @@ function RouteForm({ environment, route: initial }: { environment: Environment; 
             </>
           ) : null}
 
+          <RouteSecurityFields
+            id={id}
+            form={form}
+            readOnly={readOnly}
+            policies={policies}
+            policiesPending={policiesQuery.isPending && initialPolicies.length === 0}
+            issuers={issuers}
+            issuersPending={issuersQuery.isPending}
+            canRetry={canRetry}
+            problems={securityProblems}
+            keptPolicyCount={keptPolicyIds.length}
+          />
+
           {!readOnly ? (
             <div className="sticky bottom-0 -mx-3 flex justify-end gap-2 border-t bg-background p-3 md:static md:mx-0 md:border-0 md:p-0">
               <Button type="button" variant="outline" onClick={() => router.push("/routes")}>
@@ -488,6 +610,15 @@ function RouteForm({ environment, route: initial }: { environment: Environment; 
                 </p>
               </div>
             ) : null}
+            <div className="space-y-1">
+              <p className="text-xs text-text-muted">Security</p>
+              <SecuritySummary
+                auth={auth}
+                issuerName={issuers.find((i) => i.id === jwtIssuerId)?.name}
+                policies={[rateLimitId, ipId, corsId].map((pid) => policyById.get(pid)).filter((p): p is Policy => Boolean(p))}
+                retries={retriesEnabled && canRetry}
+              />
+            </div>
             <div className="space-y-1">
               <p className="text-xs text-text-muted">Collision check</p>
               {conflicts ? (

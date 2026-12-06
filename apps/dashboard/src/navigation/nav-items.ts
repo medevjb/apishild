@@ -6,6 +6,7 @@ import {
   ActivityIcon,
   BarChart3Icon,
   BoxesIcon,
+  FingerprintIcon,
   GitBranchIcon,
   KeyRoundIcon,
   LayoutDashboardIcon,
@@ -42,8 +43,9 @@ export const NAV_GROUPS: NavGroup[] = [
       { id: "overview", title: "Overview", icon: LayoutDashboardIcon, url: "/" },
       { id: "services", title: "Services", icon: BoxesIcon, url: "/services" },
       { id: "routes", title: "Routes", icon: WaypointsIcon, url: "/routes" },
-      { id: "consumers", title: "Consumers", icon: KeyRoundIcon, availableInPhase: 3 },
-      { id: "policies", title: "Policies", icon: ShieldCheckIcon, availableInPhase: 3 },
+      { id: "consumers", title: "Consumers", icon: KeyRoundIcon, url: "/consumers" },
+      { id: "policies", title: "Policies", icon: ShieldCheckIcon, url: "/policies" },
+      { id: "jwt-issuers", title: "JWT issuers", icon: FingerprintIcon, url: "/jwt-issuers" },
     ],
   },
   {
@@ -78,6 +80,9 @@ export const SETTINGS_SECTIONS = [
 const SUB_VIEW_LABELS: Record<string, (rest: string) => string> = {
   routes: (rest) => (rest === "new" ? "New route" : "Edit route"),
   configurations: () => "Version",
+  consumers: () => "Consumer",
+  policies: (rest) => (rest === "new" ? "New policy" : "Edit policy"),
+  "jwt-issuers": (rest) => (rest === "new" ? "New issuer" : "Edit issuer"),
 };
 
 export function isNavItemActive(item: NavItem, pathname: string): boolean {

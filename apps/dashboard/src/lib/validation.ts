@@ -118,6 +118,31 @@ export const SERVICE_LIMITS = {
   maxTargets: 16,
 };
 
+/** `HealthCheck` bounds from docs/openapi.yaml 0.3.0. */
+export const HEALTH_CHECK_LIMITS = {
+  interval: { min: 5, max: 300, default: 10 },
+  timeout: { min: 100, max: 10_000, default: 2_000 },
+  threshold: { min: 1, max: 10 },
+  healthyDefault: 2,
+  unhealthyDefault: 3,
+  pathMax: 512,
+};
+
+/** `HealthCheck.path` pattern. */
+export const HEALTH_CHECK_PATH_PATTERN = /^(\/|(\/[A-Za-z0-9._~-]+)+\/?)$/;
+
+/** A number input that may be empty (NaN) while its section is switched off. */
+const optionalNumber = z.union([z.number(), z.nan()]);
+
+/** Reports an integer-range problem for a conditionally required number field, or null. */
+export function intRangeProblem(value: number, min: number, max: number): string | null {
+  if (Number.isNaN(value)) return "Enter a number.";
+  if (!Number.isInteger(value)) return "Must be a whole number.";
+  if (value < min) return `Must be at least ${min}.`;
+  if (value > max) return `Must be at most ${max}.`;
+  return null;
+}
+
 export const serviceSchema = z
   .object({
     name,
@@ -128,6 +153,36 @@ export const serviceSchema = z
       .array(targetSchema)
       .min(1, "Add at least one target.")
       .max(SERVICE_LIMITS.maxTargets, `At most ${SERVICE_LIMITS.maxTargets} targets.`),
+    health_check_enabled: z.boolean(),
+    health_check: z.object({
+      path: z.string().trim(),
+      interval_seconds: optionalNumber,
+      timeout_ms: optionalNumber,
+      healthy_threshold: optionalNumber,
+      unhealthy_threshold: optionalNumber,
+    }),
+  })
+  .superRefine((value, ctx) => {
+    if (value.health_check_enabled) {
+      const hc = value.health_check;
+      const add = (field: string, message: string | null) => {
+        if (message) ctx.addIssue({ code: "custom", path: ["health_check", field], message });
+      };
+      if (hc.path.length === 0) add("path", "Enter a path, for example /healthz.");
+      else if (hc.path.length > HEALTH_CHECK_LIMITS.pathMax) add("path", `The path must be at most ${HEALTH_CHECK_LIMITS.pathMax} characters.`);
+      else if (!HEALTH_CHECK_PATH_PATTERN.test(hc.path)) {
+        add("path", "Start with “/”; use letters, digits and . _ ~ - only, with no empty segments or query string.");
+      }
+      const L = HEALTH_CHECK_LIMITS;
+      add("interval_seconds", intRangeProblem(hc.interval_seconds, L.interval.min, L.interval.max));
+      const timeoutProblem = intRangeProblem(hc.timeout_ms, L.timeout.min, L.timeout.max);
+      add("timeout_ms", timeoutProblem);
+      if (!timeoutProblem && !Number.isNaN(hc.interval_seconds) && hc.timeout_ms >= hc.interval_seconds * 1000) {
+        add("timeout_ms", "The timeout must be shorter than the interval.");
+      }
+      add("healthy_threshold", intRangeProblem(hc.healthy_threshold, L.threshold.min, L.threshold.max));
+      add("unhealthy_threshold", intRangeProblem(hc.unhealthy_threshold, L.threshold.min, L.threshold.max));
+    }
   })
   .superRefine((value, ctx) => {
     const seen = new Map<string, number>();
@@ -145,6 +200,25 @@ export type ServiceFormValues = z.infer<typeof serviceSchema>;
 export const ROUTE_METHODS = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"] as const;
 export const ANY_METHOD = "*";
 
+/** Methods for which retries are allowed (ADR-0016 item 13): never `*`, never POST. */
+export const RETRY_SAFE_METHODS: readonly string[] = ["GET", "HEAD", "OPTIONS"];
+
+/** True when retries may be enabled for these methods (a non-empty subset of GET/HEAD/OPTIONS). */
+export function retriesAllowed(methods: readonly string[]): boolean {
+  return methods.length > 0 && methods.every((m) => RETRY_SAFE_METHODS.includes(m));
+}
+
+/** True when a CORS preflight can match the route (methods include OPTIONS or `*`). */
+export function acceptsPreflight(methods: readonly string[]): boolean {
+  return methods.includes("OPTIONS") || methods.includes(ANY_METHOD);
+}
+
+/** `RouteRetries` bounds. */
+export const RETRY_LIMITS = {
+  numRetries: { min: 1, max: 3, default: 2 },
+  perTryTimeout: { min: 100, max: 60_000, default: 2_000 },
+};
+
 export const routeSchema = z
   .object({
     name,
@@ -155,6 +229,32 @@ export const routeSchema = z
     path: z.string(),
     priority: intField("a priority", 0, 1000),
     prefix_rewrite: z.string().trim(),
+    auth: z.enum(["none", "api_key", "jwt"]),
+    jwt_issuer_id: z.string(),
+    policy_rate_limit: z.string(),
+    policy_ip: z.string(),
+    policy_cors: z.string(),
+    retries_enabled: z.boolean(),
+    num_retries: optionalNumber,
+    per_try_timeout_ms: optionalNumber,
+  })
+  .superRefine((value, ctx) => {
+    if (value.auth === "jwt" && !value.jwt_issuer_id) {
+      ctx.addIssue({ code: "custom", path: ["jwt_issuer_id"], message: "Choose the JWT issuer that signs tokens for this route." });
+    }
+    if (value.retries_enabled && retriesAllowed(value.methods)) {
+      const n = intRangeProblem(value.num_retries, RETRY_LIMITS.numRetries.min, RETRY_LIMITS.numRetries.max);
+      if (n) ctx.addIssue({ code: "custom", path: ["num_retries"], message: n });
+      const t = intRangeProblem(value.per_try_timeout_ms, RETRY_LIMITS.perTryTimeout.min, RETRY_LIMITS.perTryTimeout.max);
+      if (t) ctx.addIssue({ code: "custom", path: ["per_try_timeout_ms"], message: t });
+    }
+    if (value.policy_cors && !acceptsPreflight(value.methods)) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["policy_cors"],
+        message: "A CORS policy needs a route that accepts OPTIONS (or Any) so preflight requests match it.",
+      });
+    }
   })
   .superRefine((value, ctx) => {
     if (value.methods.includes(ANY_METHOD) && value.methods.length > 1) {

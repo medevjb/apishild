@@ -74,3 +74,15 @@ export function canEditGateway(role: Role | null | undefined): boolean {
 export function editGatewayHint(role: Role | null | undefined): string {
   return `Only owners, admins and editors can change gateway configuration${role ? ` (your role: ${ROLE_LABELS[role]})` : ""}.`;
 }
+
+/**
+ * Phase 3: manage consumers, create/rotate/revoke API keys, policies and JWT issuers
+ * (docs/API.md §11, ADR-0016 item 21). Viewers read metadata only.
+ */
+export function canManageSecurity(role: Role | null | undefined): boolean {
+  return canEditGateway(role);
+}
+
+export function manageSecurityHint(role: Role | null | undefined, what: string): string {
+  return `Only owners, admins and editors can ${what}${role ? ` (your role: ${ROLE_LABELS[role]})` : ""}.`;
+}

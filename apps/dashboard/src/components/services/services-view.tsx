@@ -117,6 +117,22 @@ function ServicesList({ environment }: { environment: Environment }) {
         header: "Targets",
         cell: (info) => <TargetSummary targets={info.row.original.targets} />,
       }),
+      helper.accessor("health_check", {
+        header: "Health check",
+        cell: (info) => {
+          const hc = info.getValue();
+          return hc ? (
+            <span className="flex flex-col">
+              <code className="font-mono text-xs">{hc.path}</code>
+              <span className="text-xs text-text-muted">
+                every {hc.interval_seconds} s, timeout {hc.timeout_ms} ms
+              </span>
+            </span>
+          ) : (
+            <span className="text-text-muted">None</span>
+          );
+        },
+      }),
       helper.display({
         id: "timeouts",
         header: "Timeouts",

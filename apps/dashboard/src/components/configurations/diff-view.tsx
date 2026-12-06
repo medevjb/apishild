@@ -2,7 +2,15 @@ import { MinusIcon, PencilIcon, PlusIcon } from "lucide-react";
 import type { ReactNode } from "react";
 
 import { MethodList } from "@/components/gateway/method-badge";
-import type { ConfigurationDiff, ResourceChange, RouteSnapshot, ServiceSnapshot } from "@/lib/api/types";
+import type {
+  ConfigurationDiff,
+  JwtIssuerSnapshot,
+  PolicySnapshot,
+  ResourceChange,
+  RouteSnapshot,
+  ServiceSnapshot,
+} from "@/lib/api/types";
+import { POLICY_TYPE_LABELS } from "@/lib/security";
 import { versionLabel } from "@/lib/format";
 
 function formatValue(value: unknown): string {
@@ -11,11 +19,17 @@ function formatValue(value: unknown): string {
   return JSON.stringify(value, null, 1).replace(/\n\s*/g, " ");
 }
 
+/** Resource groups of a diff. `policies`/`jwt_issuers` are absent in pre-Phase 3 responses. */
+function groups(diff: ConfigurationDiff) {
+  const empty = { added: [], removed: [], changed: [] };
+  return [diff.services, diff.routes, diff.policies ?? empty, diff.jwt_issuers ?? empty];
+}
+
 export function diffCounts(diff: ConfigurationDiff) {
   return {
-    added: diff.services.added.length + diff.routes.added.length,
-    removed: diff.services.removed.length + diff.routes.removed.length,
-    changed: diff.services.changed.length + diff.routes.changed.length,
+    added: groups(diff).reduce((n, g) => n + g.added.length, 0),
+    removed: groups(diff).reduce((n, g) => n + g.removed.length, 0),
+    changed: groups(diff).reduce((n, g) => n + g.changed.length, 0),
   };
 }
 
@@ -53,6 +67,24 @@ export function DiffView({ diff, headingLevel = 3 }: { diff: ConfigurationDiff; 
             removed={diff.routes.removed.map((r) => ({ id: r.id, node: <RouteLine route={r} /> }))}
             changed={diff.routes.changed}
           />
+          {diff.policies ? (
+            <DiffGroup
+              title="Policies"
+              H={H}
+              added={diff.policies.added.map((p) => ({ id: p.id, node: <PolicyLine policy={p} /> }))}
+              removed={diff.policies.removed.map((p) => ({ id: p.id, node: <PolicyLine policy={p} /> }))}
+              changed={diff.policies.changed}
+            />
+          ) : null}
+          {diff.jwt_issuers ? (
+            <DiffGroup
+              title="JWT issuers"
+              H={H}
+              added={diff.jwt_issuers.added.map((i) => ({ id: i.id, node: <IssuerLine issuer={i} /> }))}
+              removed={diff.jwt_issuers.removed.map((i) => ({ id: i.id, node: <IssuerLine issuer={i} /> }))}
+              changed={diff.jwt_issuers.changed}
+            />
+          ) : null}
         </>
       ) : null}
     </div>
@@ -135,6 +167,27 @@ function RouteLine({ route }: { route: RouteSnapshot }) {
       <code className="font-mono text-xs break-all">{route.path}</code>
       <span className="text-xs text-text-muted">
         {route.name} · {route.path_match} · priority {route.priority}
+      </span>
+    </span>
+  );
+}
+
+function PolicyLine({ policy }: { policy: PolicySnapshot }) {
+  return (
+    <span className="flex flex-wrap items-center gap-x-2">
+      <span className="font-medium">{policy.name}</span>
+      <span className="text-xs text-text-muted">{POLICY_TYPE_LABELS[policy.type]}</span>
+    </span>
+  );
+}
+
+function IssuerLine({ issuer }: { issuer: JwtIssuerSnapshot }) {
+  return (
+    <span className="flex flex-wrap items-center gap-x-2">
+      <span className="font-medium">{issuer.name}</span>
+      <code className="font-mono text-xs break-all text-text-muted">{issuer.issuer}</code>
+      <span className="text-xs text-text-muted">
+        {issuer.jwks.keys.length} key{issuer.jwks.keys.length === 1 ? "" : "s"}
       </span>
     </span>
   );

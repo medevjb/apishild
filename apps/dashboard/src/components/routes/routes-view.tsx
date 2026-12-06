@@ -15,6 +15,7 @@ import { EmptyState, ErrorState } from "@/components/feedback/states";
 import { toastMutationError } from "@/components/feedback/toast-error";
 import { EnvironmentGate, EnvironmentName } from "@/components/gateway/environment-gate";
 import { MethodList } from "@/components/gateway/method-badge";
+import { RouteSecurityBadges } from "@/components/gateway/security-badges";
 import { RelativeTime } from "@/components/gateway/time";
 import { useDebounced } from "@/components/services/services-view";
 import { useWorkspace } from "@/components/workspace-provider";
@@ -30,8 +31,8 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { api } from "@/lib/api/endpoints";
-import type { Environment, Route } from "@/lib/api/types";
-import { queryKeys, useAllServices } from "@/lib/queries";
+import type { Environment, Policy, Route } from "@/lib/api/types";
+import { queryKeys, useAllJwtIssuers, useAllPolicies, useAllServices } from "@/lib/queries";
 import { canEditGateway, editGatewayHint } from "@/lib/rbac";
 
 const PAGE_SIZE = 25;
@@ -70,6 +71,11 @@ function RoutesList({ environment }: { environment: Environment }) {
     () => new Map((services.data?.data ?? []).map((s) => [s.id, s.name])),
     [services.data],
   );
+
+  const policies = useAllPolicies(environment.id);
+  const policyById = useMemo(() => new Map((policies.data?.data ?? []).map((p) => [p.id, p])), [policies.data]);
+  const issuers = useAllJwtIssuers(environment.id);
+  const issuerNames = useMemo(() => new Map((issuers.data?.data ?? []).map((i) => [i.id, i.name])), [issuers.data]);
 
   const routes = useQuery({
     queryKey: queryKeys.routesPage(environment.id, q, serviceFilter, cursor),
@@ -145,6 +151,23 @@ function RoutesList({ environment }: { environment: Environment }) {
       helper.accessor("service_id", {
         header: "Service",
         cell: (info) => serviceNames.get(info.getValue()) ?? <span className="text-text-subtle">Unknown service</span>,
+      }),
+      helper.display({
+        id: "security",
+        header: "Security",
+        cell: (info) => {
+          const route = info.row.original;
+          const attached = route.policy_ids.map((id) => policyById.get(id)).filter((p): p is Policy => Boolean(p));
+          return (
+            <RouteSecurityBadges
+              auth={route.auth}
+              issuerName={route.jwt_issuer_id ? issuerNames.get(route.jwt_issuer_id) : null}
+              policies={attached}
+              unknownPolicies={policies.data ? route.policy_ids.length - attached.length : 0}
+              retries={route.retries?.num_retries ?? null}
+            />
+          );
+        },
       }),
       helper.accessor("updated_at", {
         header: "Updated",

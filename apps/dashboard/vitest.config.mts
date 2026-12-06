@@ -10,5 +10,7 @@ export default defineConfig({
     environment: "node",
     setupFiles: ["./vitest.setup.ts"],
     restoreMocks: true,
+    // Form tests drive real user-event typing in jsdom; under parallel load they exceed the 5 s default.
+    testTimeout: 30_000,
   },
 });

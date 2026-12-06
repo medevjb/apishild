@@ -51,6 +51,42 @@ export type GatewayNodeStatus = Schemas["GatewayNodeStatus"];
 export type GatewayNodeHealth = Schemas["GatewayNodeHealth"];
 export type DestinationReason = Schemas["DestinationReason"];
 
+// Phase 3: security and traffic
+export type Consumer = Schemas["Consumer"];
+export type CreateConsumerRequest = Schemas["CreateConsumerRequest"];
+export type UpdateConsumerRequest = Schemas["UpdateConsumerRequest"];
+export type ApiKey = Schemas["ApiKey"];
+export type ApiKeyWithSecret = Schemas["ApiKeyWithSecret"];
+export type ApiKeyStatus = Schemas["ApiKeyStatus"];
+export type ApiKeyMutationMeta = Schemas["ApiKeyMutationMeta"];
+export type Propagation = ApiKeyMutationMeta["propagation"];
+export type CreateApiKeyRequest = Schemas["CreateApiKeyRequest"];
+export type RotateApiKeyRequest = Schemas["RotateApiKeyRequest"];
+export type Policy = Schemas["Policy"];
+export type PolicyType = Schemas["PolicyType"];
+export type RateLimitPolicy = Schemas["RateLimitPolicy"];
+export type IpPolicy = Schemas["IpPolicy"];
+export type CorsPolicy = Schemas["CorsPolicy"];
+export type RateLimitConfig = Schemas["RateLimitConfig"];
+export type IpPolicyConfig = Schemas["IpPolicyConfig"];
+export type CorsPolicyConfig = Schemas["CorsPolicyConfig"];
+export type CorsMethod = CorsPolicyConfig["allow_methods"][number];
+export type CreatePolicyRequest = Schemas["CreatePolicyRequest"];
+export type UpdatePolicyRequest = Schemas["UpdatePolicyRequest"];
+export type JwtIssuer = Schemas["JwtIssuer"];
+export type JwtAlgorithm = Schemas["JwtAlgorithm"];
+export type JwksSource = Schemas["JwksSource"];
+export type JwksFetchReason = Schemas["JwksFetchReason"];
+export type JwksInput = Schemas["JwksInput"];
+export type Jwk = Schemas["Jwk"];
+export type CreateJwtIssuerRequest = Schemas["CreateJwtIssuerRequest"];
+export type UpdateJwtIssuerRequest = Schemas["UpdateJwtIssuerRequest"];
+export type RouteAuth = Schemas["RouteAuth"];
+export type RouteRetries = Schemas["RouteRetries"];
+export type HealthCheck = Schemas["HealthCheck"];
+export type PolicySnapshot = Schemas["PolicySnapshot"];
+export type JwtIssuerSnapshot = Schemas["JwtIssuerSnapshot"];
+
 /** JSON body of the given operation's response for `status`. */
 export type ResponseBody<
   Op extends keyof operations,

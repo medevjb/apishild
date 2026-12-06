@@ -27,6 +27,18 @@ export type KnownErrorCode =
   | "limit_exceeded"
   | "resource_in_use"
   | "environment_published"
+  // Phase 3 (docs/API.md §14)
+  | "key_not_active"
+  | "key_already_rotated"
+  | "retries_require_safe_methods"
+  | "rate_limit_requires_auth"
+  | "cors_requires_options"
+  | "policy_type_conflict"
+  | "cidr_not_canonical"
+  | "cors_credentials_wildcard"
+  | "jwks_fetch_failed"
+  | "jwks_invalid"
+  | "jwks_source_inline"
   | "network_error"
   | "invalid_response";
 
@@ -108,6 +120,32 @@ export function destinationDetails(error: ApiError): DestinationDetail[] {
 export function inUseRouteIds(error: ApiError): string[] {
   const list = error.details.route_ids;
   return Array.isArray(list) ? list.filter((id): id is string => typeof id === "string") : [];
+}
+
+/** One entry of `details.entries` on a 422 `cidr_not_canonical` (docs/API.md §14). */
+export interface CidrEntryDetail {
+  /** Field path, e.g. `config.allow.0`. */
+  field: string;
+  value: string;
+  /** The canonical form, or null when none exists. */
+  canonical: string | null;
+}
+
+export function cidrEntries(error: ApiError): CidrEntryDetail[] {
+  const list = error.details.entries;
+  if (!Array.isArray(list)) return [];
+  return list
+    .filter((item): item is Record<string, unknown> => isRecord(item) && typeof item.field === "string")
+    .map((item) => ({
+      field: item.field as string,
+      value: typeof item.value === "string" ? item.value : "",
+      canonical: typeof item.canonical === "string" ? item.canonical : null,
+    }));
+}
+
+/** `details.reason` (string) of Phase 3 errors such as `jwks_fetch_failed` and `jwks_invalid`. */
+export function detailReason(error: ApiError): string | null {
+  return typeof error.details.reason === "string" ? error.details.reason : null;
 }
 
 const FALLBACK_CODE_BY_STATUS: Record<number, string> = {

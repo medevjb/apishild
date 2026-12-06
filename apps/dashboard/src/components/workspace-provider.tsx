@@ -34,7 +34,8 @@ export interface WorkspaceContextValue {
   setEnvironment: (id: string) => void;
 }
 
-const WorkspaceContext = createContext<WorkspaceContextValue | null>(null);
+/** Exported for tests, which provide a fixed workspace without the switcher queries. */
+export const WorkspaceContext = createContext<WorkspaceContextValue | null>(null);
 
 export function WorkspaceProvider({ me, children }: { me: Me; children: ReactNode }) {
   const selection = useSyncExternalStore(subscribeSelection, getSelection, () => EMPTY_SELECTION);

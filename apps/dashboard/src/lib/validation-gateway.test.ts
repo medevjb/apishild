@@ -22,7 +22,16 @@ describe("upstreamHostProblem", () => {
 });
 
 const target = { host: "upstream-rest", port: 8080, weight: 100 };
-const service = { name: "orders", description: "", connect_timeout_ms: 2000, request_timeout_ms: 15000, targets: [target] };
+const healthCheck = { path: "/healthz", interval_seconds: 10, timeout_ms: 2000, healthy_threshold: 2, unhealthy_threshold: 3 };
+const service = {
+  name: "orders",
+  description: "",
+  connect_timeout_ms: 2000,
+  request_timeout_ms: 15000,
+  targets: [target],
+  health_check_enabled: false,
+  health_check: healthCheck,
+};
 
 describe("serviceSchema", () => {
   it("accepts a valid service", () => {
@@ -43,7 +52,24 @@ describe("serviceSchema", () => {
   });
 });
 
-const route = { name: "users", description: "", service_id: "s1", methods: ["GET"], path_match: "prefix" as const, path: "/api", priority: 0, prefix_rewrite: "" };
+const route = {
+  name: "users",
+  description: "",
+  service_id: "s1",
+  methods: ["GET"],
+  path_match: "prefix" as const,
+  path: "/api",
+  priority: 0,
+  prefix_rewrite: "",
+  auth: "none" as const,
+  jwt_issuer_id: "",
+  policy_rate_limit: "",
+  policy_ip: "",
+  policy_cors: "",
+  retries_enabled: false,
+  num_retries: 2,
+  per_try_timeout_ms: 2000,
+};
 
 describe("routeSchema", () => {
   it("accepts a valid route", () => {
