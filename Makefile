@@ -5,7 +5,7 @@
 BACKEND := apps/backend
 DASHBOARD := apps/dashboard
 
-.PHONY: help setup secrets lint typecheck test build check up down ps logs seed e2e
+.PHONY: help setup secrets lint typecheck test build check up down ps logs seed demo e2e
 
 help: ## List available targets
 	@grep -E '^[a-z0-9-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-10s %s\n", $$1, $$2}'
@@ -51,6 +51,9 @@ logs: ## Follow logs of all services
 
 seed: ## Seed the two demo tenants (refuses to run in production)
 	$(COMPOSE) exec backend php artisan db:seed --force
+
+demo: ## Send real demo traffic through the gateway (needs a published dev config)
+	./scripts/demo-traffic.sh
 
 e2e: ## Playwright end-to-end tests against the running stack
 	cd tests/e2e && npm ci --no-audit --no-fund && npx playwright test
