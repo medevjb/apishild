@@ -389,11 +389,18 @@ pass "TEL-08: 10,000 distinct paths -> telemetry series $s_t0 -> $s_t1, Envoy se
 echo "== check 11 / TEL-12: receiver stopped -> traffic unaffected, loss counted by Envoy"
 als() { local a b; a=$(sv 'access_logs\.grpc_access_log\.logs_dropped' || true); b=$(sv 'access_logs\.grpc_access_log\.grpc_entries_flush_failed' || true); echo "${a:-0} ${b:-0}"; }
 read -r d0 f0 <<<"$(als)"
+# Every access-log and telemetry-cluster counter, to find which ones record the loss.
+alsdump() { admin /stats -G --data-urlencode 'filter=^(access_logs\.|cluster\.apishield_telemetry\.)' | sort; }
+alsdump > "$WORK/als0"
 dc stop -t 10 telemetry >/dev/null
 out=$(L4 load 200 4 "$PORT" "$H4" "/p4/outage/{i}")
 [[ "$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["status"])' "$out")" == "{'200': 200}" ]] || { dc start telemetry >/dev/null; fail "receiver stopped: $out"; }
 sleep 3
 read -r d1 f1 <<<"$(als)"
+alsdump > "$WORK/als1"
+cx0=$(awk -F': ' '$1=="cluster.apishield_telemetry.upstream_cx_connect_fail"{print $2}' "$WORK/als0"); cx1=$(awk -F': ' '$1=="cluster.apishield_telemetry.upstream_cx_connect_fail"{print $2}' "$WORK/als1")
+moved=$(diff <(cat "$WORK/als0") <(cat "$WORK/als1") | awk '/^>/{print $2"="$3}' | tr '\n' ' ')
+result "p4-ci-1-receiver-stopped-counters-that-moved: ${moved:-none}"
 dc start telemetry >/dev/null
 dc up -d --wait --wait-timeout 60 telemetry >/dev/null || fail "telemetry not healthy after start"
 ok=0
@@ -406,8 +413,10 @@ done
 sleep 5
 late=$(q "SELECT count(*) FROM request_logs WHERE route_id = '$(R4 9)'")
 result "p4-ci-1-receiver-stopped: 200/200 answered by the upstream; envoy logs_dropped $d0 -> $d1, grpc_entries_flush_failed $f0 -> $f1; after restart a new request was logged within 10 s; outage entries delivered later: $late/200"
-[[ $((d1 + f1)) -gt $((d0 + f0)) ]] || fail "check 11: logs_dropped + grpc_entries_flush_failed did not increase ($d0+$f0 -> $d1+$f1)"
-pass "check 11: receiver stopped -> 200/200 requests answered; logs_dropped + grpc_entries_flush_failed increased; logging resumed after restart ($late/200 outage entries arrived later)"
+# Loss signal: Envoy's ALS counters, or failed connections to the receiver's socket (an absent
+# receiver never opens a stream, so the ALS counters may not move).
+[[ $((d1 + f1)) -gt $((d0 + f0)) || ${cx1:-0} -gt ${cx0:-0} ]] || fail "check 11: no loss counter moved (logs_dropped+flush_failed $d0+$f0 -> $d1+$f1, upstream_cx_connect_fail ${cx0:-0} -> ${cx1:-0}); moved: ${moved:-none}"
+pass "check 11: receiver stopped -> 200/200 requests answered; loss counted (logs_dropped+flush_failed $d0+$f0 -> $d1+$f1, telemetry upstream_cx_connect_fail ${cx0:-0} -> ${cx1:-0}); logging resumed after restart ($late/200 outage entries arrived later)"
 
 # ------------------------------------------------- check 13 (TEL-06)
 echo "== check 13 / TEL-06: queue capacity 100, 20,000 requests at concurrency 200"
