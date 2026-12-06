@@ -20,7 +20,7 @@ import type {
 /** Test-only helpers: a fixed workspace (role + selected environment) and typed fixtures. */
 
 export const ENV_ID = "0193a6b2-0000-7000-8000-00000000e001";
-const ORG_ID = "0193a6b2-0000-7000-8000-00000000a001";
+export const ORG_ID = "0193a6b2-0000-7000-8000-00000000a001";
 const T = "2026-12-06T10:00:00Z";
 
 export const environment: Environment = {

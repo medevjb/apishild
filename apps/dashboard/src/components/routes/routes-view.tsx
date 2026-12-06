@@ -1,7 +1,7 @@
 "use client";
 
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { MoreHorizontalIcon, PencilIcon, PlusIcon, SearchIcon, Trash2Icon } from "lucide-react";
+import { FileUpIcon, MoreHorizontalIcon, PencilIcon, PlusIcon, SearchIcon, Trash2Icon } from "lucide-react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useMemo, useState } from "react";
@@ -227,11 +227,18 @@ function RoutesList({ environment }: { environment: Environment }) {
         }
         actions={
           canEdit ? (
-            <Button asChild>
-              <Link href="/routes/new">
-                <PlusIcon aria-hidden /> New route
-              </Link>
-            </Button>
+            <>
+              <Button asChild variant="outline">
+                <Link href="/routes/import">
+                  <FileUpIcon aria-hidden /> Import OpenAPI
+                </Link>
+              </Button>
+              <Button asChild>
+                <Link href="/routes/new">
+                  <PlusIcon aria-hidden /> New route
+                </Link>
+              </Button>
+            </>
           ) : null
         }
       />

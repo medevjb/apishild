@@ -60,6 +60,15 @@ export const queryKeys = {
     ["environments", envId, "jwt-issuers", "page", q, cursor] as const,
   jwtIssuersAll: (envId: string) => ["environments", envId, "jwt-issuers", "all"] as const,
   jwtIssuer: (id: string) => ["jwt-issuers", id] as const,
+  consumersAll: (envId: string) => ["environments", envId, "consumers", "all"] as const,
+  // Phase 4. Keys carry the resolved query, so a filter change never shows another filter's rows.
+  requestLogs: (envId: string) => ["environments", envId, "request-logs"] as const,
+  requestLogsPage: (envId: string, query: object) => ["environments", envId, "request-logs", "page", query] as const,
+  requestLog: (id: string) => ["request-logs", id] as const,
+  metrics: (envId: string, query: object) => ["environments", envId, "metrics", query] as const,
+  auditLogs: (orgId: string) => ["organizations", orgId, "audit-logs"] as const,
+  auditLogsPage: (orgId: string, query: object) => ["organizations", orgId, "audit-logs", "page", query] as const,
+  auditLog: (id: string) => ["audit-logs", id] as const,
 };
 
 /** Follows `next_cursor` up to `maxPages` pages of 100 (the API caps `limit` at 100). */
@@ -104,6 +113,15 @@ export function useAllJwtIssuers(envId: string | null) {
   return useQuery({
     queryKey: queryKeys.jwtIssuersAll(envId ?? ""),
     queryFn: ({ signal }) => collectPages((cursor) => api.listJwtIssuers(envId!, { limit: 100, cursor }, signal), 1),
+    enabled: Boolean(envId),
+  });
+}
+
+/** Up to 100 consumers of the environment (for filter selects and name lookups). */
+export function useAllConsumers(envId: string | null) {
+  return useQuery({
+    queryKey: queryKeys.consumersAll(envId ?? ""),
+    queryFn: ({ signal }) => collectPages((cursor) => api.listConsumers(envId!, { limit: 100, cursor }, signal), 1),
     enabled: Boolean(envId),
   });
 }

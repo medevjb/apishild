@@ -86,3 +86,16 @@ export function canManageSecurity(role: Role | null | undefined): boolean {
 export function manageSecurityHint(role: Role | null | undefined, what: string): string {
   return `Only owners, admins and editors can ${what}${role ? ` (your role: ${ROLE_LABELS[role]})` : ""}.`;
 }
+
+/**
+ * Phase 4: the organization audit log is readable by owners and admins only (docs/API.md §15.7,
+ * ADR-0017 item 29): rows include other members' IP addresses and user agents.
+ */
+export function canReadAudit(role: Role | null | undefined): boolean {
+  return role === "owner" || role === "admin";
+}
+
+/** Phase 4: OpenAPI import preview and apply (owner, admin, editor; docs/API.md §15.7). */
+export function canImportOpenApi(role: Role | null | undefined): boolean {
+  return canEditGateway(role);
+}

@@ -1,6 +1,5 @@
 "use client";
 
-import { ActivityIcon, GaugeIcon, ServerIcon, TriangleAlertIcon } from "lucide-react";
 import Link from "next/link";
 
 import { EmptyState, ErrorState } from "@/components/feedback/states";
@@ -11,14 +10,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { ROLE_LABELS, canManageWorkspace } from "@/lib/rbac";
 
 import { GatewayPanels } from "./gateway-panels";
-
-/** Metrics the PRD lists for Overview. No values are shown until real traffic exists. */
-const METRICS = [
-  { id: "requests", label: "Requests", icon: ActivityIcon },
-  { id: "errors", label: "Error rate", icon: TriangleAlertIcon },
-  { id: "latency", label: "p95 latency", icon: GaugeIcon },
-  { id: "services", label: "Active services", icon: ServerIcon },
-] as const;
+import { TrafficPanels } from "./traffic-panels";
 
 export function OverviewView() {
   const {
@@ -93,23 +85,7 @@ export function OverviewView() {
         />
       ) : null}
 
-      <section aria-labelledby="traffic-heading" className="space-y-3">
-        <h2 id="traffic-heading" className="text-base font-medium">
-          Traffic
-        </h2>
-        <ul className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
-          {METRICS.map(({ id, label, icon: Icon }) => (
-            <li key={id} className="rounded-lg border bg-surface-1 p-4">
-              <div className="flex items-center gap-2 text-dense text-text-muted">
-                <Icon className="size-4" aria-hidden />
-                {label}
-              </div>
-              <p className="mt-2 text-sm font-medium">No traffic data yet</p>
-              <p className="text-xs text-text-muted">Traffic metrics arrive in Phase 4.</p>
-            </li>
-          ))}
-        </ul>
-      </section>
+      {environment ? <TrafficPanels key={environment.id} environment={environment} /> : null}
 
       {environment ? <GatewayPanels environment={environment} /> : null}
     </div>

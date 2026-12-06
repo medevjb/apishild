@@ -2,6 +2,8 @@ import { apiRequest, apiRequestWithResponse, refreshCsrfCookie } from "./client"
 import { parseRetryAfter } from "./errors";
 import type { QueryOf, ResponseBody } from "./types";
 import type {
+  OpenApiImportApplyRequest,
+  OpenApiImportPreviewRequest,
   CreateApiKeyRequest,
   CreateConsumerRequest,
   CreateJwtIssuerRequest,
@@ -338,6 +340,45 @@ export const api = {
     apiRequest<ResponseBody<"refreshJwtIssuerKeys", 200>>(`/api/v1/jwt-issuers/${enc(issuerId)}/refresh-keys`, {
       method: "POST",
     }),
+
+  // ------------------------------------------------------------- Phase 4: request logs, metrics
+  listRequestLogs: (environmentId: string, query?: QueryOf<"listRequestLogs">, signal?: AbortSignal) =>
+    apiRequest<ResponseBody<"listRequestLogs", 200>>(`/api/v1/environments/${enc(environmentId)}/request-logs`, {
+      query,
+      signal,
+    }),
+
+  getRequestLog: (requestLogId: string, signal?: AbortSignal) =>
+    apiRequest<ResponseBody<"getRequestLog", 200>>(`/api/v1/request-logs/${enc(requestLogId)}`, { signal }),
+
+  getEnvironmentMetrics: (environmentId: string, query?: QueryOf<"getEnvironmentMetrics">, signal?: AbortSignal) =>
+    apiRequest<ResponseBody<"getEnvironmentMetrics", 200>>(`/api/v1/environments/${enc(environmentId)}/metrics`, {
+      query,
+      signal,
+    }),
+
+  // ------------------------------------------------------------- Phase 4: audit logs
+  listAuditLogs: (organizationId: string, query?: QueryOf<"listAuditLogs">, signal?: AbortSignal) =>
+    apiRequest<ResponseBody<"listAuditLogs", 200>>(`/api/v1/organizations/${enc(organizationId)}/audit-logs`, {
+      query,
+      signal,
+    }),
+
+  getAuditLog: (auditLogId: string, signal?: AbortSignal) =>
+    apiRequest<ResponseBody<"getAuditLog", 200>>(`/api/v1/audit-logs/${enc(auditLogId)}`, { signal }),
+
+  // ------------------------------------------------------------- Phase 4: OpenAPI import
+  previewOpenApiImport: (environmentId: string, body: OpenApiImportPreviewRequest) =>
+    apiRequest<ResponseBody<"previewOpenApiImport", 200>>(
+      `/api/v1/environments/${enc(environmentId)}/openapi-imports/preview`,
+      { method: "POST", body },
+    ),
+
+  applyOpenApiImport: (environmentId: string, body: OpenApiImportApplyRequest) =>
+    apiRequest<ResponseBody<"applyOpenApiImport", 201>>(
+      `/api/v1/environments/${enc(environmentId)}/openapi-imports/apply`,
+      { method: "POST", body },
+    ),
 };
 
 async function acceptDeployment(path: string, body: unknown, idempotencyKey: string): Promise<AcceptedDeployment> {
