@@ -264,9 +264,13 @@ pass "check 9: api_key route -> consumer_id = the key's consumer (client header 
 echo "== check 10: prefix_rewrite route logs the client path"
 c=$(one "$H4" /p4/v1/echo); [[ "$c" == 200 && "$(js "d['path']")" == /v1/echo ]] || fail "/p4/v1/echo -> $c $(js "d.get('path')")"
 logged=$(rj "$(row_json "$(rid)")" "['path']")
-result "p4-ci-3-original-path-with-rewrite: client /p4/v1/echo, upstream /v1/echo, logged $logged (x-envoy-original-path with suppress_envoy_headers)"
+result "p4-ci-3-original-path-with-rewrite: client /p4/v1/echo, upstream /v1/echo, logged $logged (client path captured by set_filter_state apishield.client_path; suppress_envoy_headers keeps x-envoy-original-path unset)"
 [[ "$logged" == /p4/v1/echo ]] || fail "check 10: logged path $logged, want the client path /p4/v1/echo"
-pass "check 10: rewritten route logged with the client path /p4/v1/echo"
+[[ "$(js "[n for n in d['reserved_header_names']]")" == "[]" ]] || fail "check 10: reserved headers reached the upstream: $(js "d['reserved_header_names']")"
+c=$(one "$H4" "/p4/v1/echo?api_key=${P4CANARY}-rewrite&q=1"); [[ "$c" == 200 && "$(js "d['path']")" == /v1/echo ]] || fail "/p4/v1/echo?… -> $c"
+row=$(row_json "$(rid)")
+[[ "$(rj "$row" "['path']")" == /p4/v1/echo && "$(rj "$row" "['has_query']")" == True && "$row" != *"$P4CANARY"* ]] || fail "check 10 with query: $row"
+pass "check 10: rewritten route logged with the client path /p4/v1/echo (with a query: has_query=true, query text not stored); nothing new reaches the upstream"
 
 # ----------------------------------------------------- check 14 (TEL-09/19)
 echo "== check 14 / TEL-09 / TEL-19: 100 x 200 + 37 mixed 4xx/5xx -> 137 rows and exact aggregates"
