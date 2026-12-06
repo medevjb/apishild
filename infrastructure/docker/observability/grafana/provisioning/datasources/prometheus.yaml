@@ -1,0 +1,13 @@
+# One Prometheus datasource (GATEWAY_CONTRACT §14.11). Read-only for users.
+apiVersion: 1
+datasources:
+  - name: Prometheus
+    uid: apishield-prometheus
+    type: prometheus
+    access: proxy
+    url: http://prometheus:9090
+    isDefault: true
+    editable: false
+    jsonData:
+      httpMethod: POST
+      timeInterval: 15s
