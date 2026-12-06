@@ -399,7 +399,7 @@ sleep 3
 read -r d1 f1 <<<"$(als)"
 alsdump > "$WORK/als1"
 cx0=$(awk -F': ' '$1=="cluster.apishield_telemetry.upstream_cx_connect_fail"{print $2}' "$WORK/als0"); cx1=$(awk -F': ' '$1=="cluster.apishield_telemetry.upstream_cx_connect_fail"{print $2}' "$WORK/als1")
-moved=$(diff <(cat "$WORK/als0") <(cat "$WORK/als1") | awk '/^>/{print $2"="$3}' | tr '\n' ' ')
+moved=$( { diff "$WORK/als0" "$WORK/als1" || true; } | awk '/^>/{print $2"="$3}' | tr '\n' ' ')
 result "p4-ci-1-receiver-stopped-counters-that-moved: ${moved:-none}"
 dc start telemetry >/dev/null
 dc up -d --wait --wait-timeout 60 telemetry >/dev/null || fail "telemetry not healthy after start"
