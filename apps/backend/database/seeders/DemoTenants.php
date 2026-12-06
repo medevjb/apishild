@@ -99,7 +99,7 @@ final class DemoTenants
             ],
             'routes' => [
                 ['id' => self::id($t, 7, 1), 'service_id' => $rest, 'name' => 'REST v1', 'methods' => ['*'], 'path_match' => 'prefix', 'path' => '/v1', 'priority' => 0],
-                ['id' => self::id($t, 7, 2), 'service_id' => $graphql, 'name' => 'GraphQL', 'methods' => ['POST'], 'path_match' => 'exact', 'path' => '/graphql', 'priority' => 0],
+                ['id' => self::id($t, 7, 2), 'service_id' => $graphql, 'name' => 'GraphQL', 'methods' => ['GET', 'POST'], 'path_match' => 'exact', 'path' => '/graphql', 'priority' => 0],
                 ['id' => self::id($t, 7, 3), 'service_id' => $webhook, 'name' => 'Webhooks', 'methods' => ['POST'], 'path_match' => 'prefix', 'path' => '/webhooks', 'priority' => 0],
             ],
         ];

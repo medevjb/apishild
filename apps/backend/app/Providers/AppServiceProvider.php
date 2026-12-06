@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Providers;
 
 use App\Models\ApiKey;
+use App\Models\AuditLog;
 use App\Models\ConfigurationDeployment;
 use App\Models\ConfigurationVersion;
 use App\Models\Consumer;
@@ -15,6 +16,7 @@ use App\Models\JwtIssuer;
 use App\Models\Membership;
 use App\Models\Organization;
 use App\Models\Project;
+use App\Models\RequestLog;
 use App\Models\Service;
 use App\Models\User;
 use Illuminate\Auth\AuthenticationException;
@@ -68,6 +70,8 @@ class AppServiceProvider extends ServiceProvider
         Route::bind('key', static fn (string $id): ApiKey => ApiKey::query()->visibleTo($user())->findOrFail($id));
         Route::bind('policy', static fn (string $id): GatewayPolicy => GatewayPolicy::query()->visibleTo($user())->findOrFail($id));
         Route::bind('issuer', static fn (string $id): JwtIssuer => JwtIssuer::query()->visibleTo($user())->findOrFail($id));
+        Route::bind('audit_log', static fn (string $id): AuditLog => AuditLog::query()->visibleTo($user())->findOrFail($id));
+        Route::bind('request_log', static fn (string $id): RequestLog => RequestLog::query()->visibleTo($user())->findOrFail($id));
     }
 
     private function configureRateLimiting(): void
@@ -89,6 +93,16 @@ class AppServiceProvider extends ServiceProvider
             $user = $request->user();
 
             return Limit::perMinute($perMinute)->by('configurations:'.($user instanceof User ? $user->id : $request->ip()));
+        });
+
+        // OpenAPI import parses up to 1 MiB in the request (ADR-0017 §35): preview + apply
+        // share 10 requests per minute per user.
+        RateLimiter::for('openapi-imports', static function (Request $request): Limit {
+            /** @var int $perMinute */
+            $perMinute = config('apishield.openapi_import_rate_limit_per_minute', 10);
+            $user = $request->user();
+
+            return Limit::perMinute($perMinute)->by('openapi-imports:'.($user instanceof User ? $user->id : $request->ip()));
         });
 
         RateLimiter::for('login', static function (Request $request): Limit {

@@ -9,7 +9,9 @@ use Illuminate\Validation\ValidationException;
 
 /**
  * Opaque keyset cursor: direction, last sort value, last id and a fingerprint of the
- * sort and filters it was issued for (API.md §7: a cursor is bound to them).
+ * sort and filters it was issued for (API.md §7: a cursor is bound to them). An optional
+ * context carries state that later pages must reuse, e.g. the resolved time window of
+ * request logs (API.md §15.2); it is covered by the fingerprint through the filters.
  */
 final readonly class Cursor
 {
@@ -18,24 +20,31 @@ final readonly class Cursor
         public string|int|float|null $value,
         public string $id,
         public string $fingerprint,
+        /** @var array<string, string>|null */
+        public ?array $context = null,
     ) {}
 
     public function encode(): string
     {
-        $json = json_encode([
+        $data = [
             'n' => $this->pointsToNext,
             'v' => $this->value,
             'i' => $this->id,
             'f' => $this->fingerprint,
-        ], JSON_THROW_ON_ERROR);
+        ];
+
+        if ($this->context !== null) {
+            $data['x'] = $this->context;
+        }
+
+        $json = json_encode($data, JSON_THROW_ON_ERROR);
 
         return rtrim(strtr(base64_encode($json), '+/', '-_'), '=');
     }
 
     public static function decode(string $encoded, string $expectedFingerprint): self
     {
-        $json = base64_decode(strtr($encoded, '-_', '+/'), true);
-        $data = $json === false ? null : json_decode($json, true);
+        $data = self::payload($encoded);
 
         if (
             ! is_array($data)
@@ -58,7 +67,53 @@ final readonly class Cursor
         /** @var string|int|float|null $value */
         $value = $data['v'];
 
-        return new self($data['n'], $value, $data['i'], $data['f']);
+        return new self($data['n'], $value, $data['i'], $data['f'], self::contextOf($data));
+    }
+
+    /**
+     * The context of a cursor before its fingerprint can be checked (the fingerprint
+     * covers the context, so a tampered context fails decode() afterwards). Null when the
+     * cursor is malformed or has no context.
+     *
+     * @return array<string, string>|null
+     */
+    public static function peekContext(string $encoded): ?array
+    {
+        $data = self::payload($encoded);
+
+        return is_array($data) ? self::contextOf($data) : null;
+    }
+
+    private static function payload(string $encoded): mixed
+    {
+        $json = base64_decode(strtr($encoded, '-_', '+/'), true);
+
+        return $json === false ? null : json_decode($json, true, 4);
+    }
+
+    /**
+     * @param  array<mixed>  $data
+     * @return array<string, string>|null
+     */
+    private static function contextOf(array $data): ?array
+    {
+        $context = $data['x'] ?? null;
+
+        if (! is_array($context)) {
+            return null;
+        }
+
+        $clean = [];
+
+        foreach ($context as $key => $item) {
+            if (! is_string($key) || ! is_string($item) || strlen($item) > 64) {
+                return null;
+            }
+
+            $clean[$key] = $item;
+        }
+
+        return $clean;
     }
 
     /**

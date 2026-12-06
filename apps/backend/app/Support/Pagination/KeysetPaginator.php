@@ -20,9 +20,10 @@ final class KeysetPaginator
      *
      * @param  Builder<TModel>  $query
      * @param  array<string, mixed>  $filters
+     * @param  array<string, string>|null  $context  carried in every issued cursor (must also be part of $filters)
      * @return Page<TModel>
      */
-    public function paginate(Builder $query, SortOption $sort, int $limit, ?string $encodedCursor, array $filters): Page
+    public function paginate(Builder $query, SortOption $sort, int $limit, ?string $encodedCursor, array $filters, ?array $context = null): Page
     {
         $fingerprint = Cursor::fingerprint(['sort' => $sort->key, 'filters' => $filters]);
         $cursor = $encodedCursor === null ? null : Cursor::decode($encodedCursor, $fingerprint);
@@ -66,17 +67,20 @@ final class KeysetPaginator
         $prev = null;
 
         if ($last !== null && ($pointsToNext ? $hasMore : true)) {
-            $next = $this->cursorFor($last, true, $fingerprint)->encode();
+            $next = $this->cursorFor($last, true, $fingerprint, $context)->encode();
         }
 
         if ($first !== null && $cursor !== null && ($pointsToNext ? true : $hasMore)) {
-            $prev = $this->cursorFor($first, false, $fingerprint)->encode();
+            $prev = $this->cursorFor($first, false, $fingerprint, $context)->encode();
         }
 
         return new Page($items, $limit, $next, $prev);
     }
 
-    private function cursorFor(Model $model, bool $pointsToNext, string $fingerprint): Cursor
+    /**
+     * @param  array<string, string>|null  $context
+     */
+    private function cursorFor(Model $model, bool $pointsToNext, string $fingerprint, ?array $context): Cursor
     {
         $value = $model->getAttribute(self::SORT_KEY_ALIAS);
         $id = $model->getKey();
@@ -86,6 +90,7 @@ final class KeysetPaginator
             is_string($value) || is_int($value) || is_float($value) ? $value : null,
             is_string($id) ? $id : '',
             $fingerprint,
+            $context,
         );
     }
 }

@@ -1,6 +1,7 @@
 <?php
 
 use App\Http\Controllers\Api\ApiKeyController;
+use App\Http\Controllers\Api\AuditLogController;
 use App\Http\Controllers\Api\AuthController;
 use App\Http\Controllers\Api\ConfigurationController;
 use App\Http\Controllers\Api\ConfigurationDiffController;
@@ -10,9 +11,12 @@ use App\Http\Controllers\Api\EnvironmentController;
 use App\Http\Controllers\Api\GatewayNodeController;
 use App\Http\Controllers\Api\JwtIssuerController;
 use App\Http\Controllers\Api\MembershipController;
+use App\Http\Controllers\Api\MetricsController;
+use App\Http\Controllers\Api\OpenApiImportController;
 use App\Http\Controllers\Api\OrganizationController;
 use App\Http\Controllers\Api\PolicyController;
 use App\Http\Controllers\Api\ProjectController;
+use App\Http\Controllers\Api\RequestLogController;
 use App\Http\Controllers\Api\RouteController;
 use App\Http\Controllers\Api\ServiceController;
 use Illuminate\Support\Facades\Route;
@@ -30,6 +34,7 @@ Route::patterns([
     'organization' => $uuid, 'membership' => $uuid, 'project' => $uuid, 'environment' => $uuid,
     'service' => $uuid, 'route' => $uuid, 'configuration' => $uuid, 'deployment' => $uuid,
     'consumer' => $uuid, 'key' => $uuid, 'policy' => $uuid, 'issuer' => $uuid,
+    'request_log' => $uuid, 'audit_log' => $uuid,
 ]);
 
 Route::prefix('v1')->name('api.v1.')->group(function (): void {
@@ -116,5 +121,16 @@ Route::prefix('v1')->name('api.v1.')->group(function (): void {
         Route::post('jwt-issuers/{issuer}/refresh-keys', [JwtIssuerController::class, 'refreshKeys'])
             ->middleware('throttle:configurations')
             ->name('jwt-issuers.refresh-keys');
+
+        // Phase 4: telemetry reads (ADR-0017 §8), audit read API (§7), OpenAPI import (§33).
+        Route::get('environments/{environment}/request-logs', [RequestLogController::class, 'index'])->name('request-logs.index');
+        Route::get('request-logs/{request_log}', [RequestLogController::class, 'show'])->name('request-logs.show');
+        Route::get('environments/{environment}/metrics', [MetricsController::class, 'show'])->name('metrics.show');
+        Route::get('organizations/{organization}/audit-logs', [AuditLogController::class, 'index'])->name('audit-logs.index');
+        Route::get('audit-logs/{audit_log}', [AuditLogController::class, 'show'])->name('audit-logs.show');
+        Route::middleware('throttle:openapi-imports')->group(function (): void {
+            Route::post('environments/{environment}/openapi-imports/preview', [OpenApiImportController::class, 'preview'])->name('openapi-imports.preview');
+            Route::post('environments/{environment}/openapi-imports/apply', [OpenApiImportController::class, 'apply'])->name('openapi-imports.apply');
+        });
     });
 });

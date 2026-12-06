@@ -1,15 +1,18 @@
 <?php
 
 use App\Models\ApiKey;
+use App\Models\AuditLog;
 use App\Models\Consumer;
 use App\Models\GatewayPolicy;
 use App\Models\JwtIssuer;
 use App\Models\Project;
+use Database\Seeders\DemoTenants;
 use Illuminate\Routing\Route as RoutingRoute;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Route;
 use Tests\Support\Gateway\GoldenFixtureV2;
 use Tests\Support\Jwks\FakeJwks;
+use Tests\Support\Telemetry;
 use Tests\Support\Tenants;
 
 /*
@@ -61,7 +64,57 @@ function rbacMatrix(string $emptyProjectId, array $gw = []): array
             ['guest' => 401] + array_replace($mutate, ['owner' => 200, 'admin' => 200])],
         'DELETE api/v1/environments/{environment}' => [fn () => ['DELETE', "/api/v1/environments/{$env}", null],
             ['guest' => 401] + array_replace($mutate, ['owner' => 204, 'admin' => 204])],
-    ] + rbacGatewayMatrix($gw) + rbacSecurityMatrix($gw);
+    ] + rbacGatewayMatrix($gw) + rbacSecurityMatrix($gw) + rbacTelemetryMatrix($gw);
+}
+
+/**
+ * Phase 4 fixtures: one request log in acme dev and one acme audit row.
+ *
+ * @return array<string, string>
+ */
+function rbacTelemetryFixtures(): array
+{
+    $audit = AuditLog::query()->create([
+        'organization_id' => Tenants::org('acme'), 'actor_type' => 'system', 'action' => 'project.updated',
+        'resource_type' => 'project', 'resource_id' => Tenants::project('acme'), 'occurred_at' => now(),
+    ]);
+
+    return ['request_log' => Telemetry::log(), 'audit_log' => $audit->id];
+}
+
+/**
+ * Phase 4 (API.md §15.7): any member reads logs and metrics; owner and admin read the
+ * audit log; owner, admin and editor import OpenAPI documents.
+ *
+ * @param  array<string, string>  $gw  includes rbacTelemetryFixtures()
+ */
+function rbacTelemetryMatrix(array $gw): array
+{
+    if (! isset($gw['request_log'])) {
+        return [];
+    }
+
+    $read = ['guest' => 401] + array_fill_keys(['owner', 'admin', 'editor', 'viewer'], 200);
+    $audit = ['guest' => 401, 'owner' => 200, 'admin' => 200, 'editor' => 403, 'viewer' => 403];
+    $importStatus = static fn (int $ok): array => ['guest' => 401, 'owner' => $ok, 'admin' => $ok, 'editor' => $ok, 'viewer' => 403];
+    $dev = $gw['dev'];
+    $org = Tenants::org('acme');
+    $log = $gw['request_log'];
+    $row = $gw['audit_log'];
+    $import = static fn (string $actor): string => (string) json_encode(['openapi' => '3.1.0', 'info' => ['title' => 'Matrix', 'version' => '1'], 'paths' => ['/matrix-'.$actor => ['get' => ['operationId' => 'matrix-'.$actor]]]]);
+    $service = DemoTenants::gateway('acme')['services'][0]['id'];
+
+    return [
+        'GET|HEAD api/v1/environments/{environment}/request-logs' => [fn () => ['GET', "/api/v1/environments/{$dev}/request-logs", null], $read],
+        'GET|HEAD api/v1/request-logs/{request_log}' => [fn () => ['GET', "/api/v1/request-logs/{$log}", null], $read],
+        'GET|HEAD api/v1/environments/{environment}/metrics' => [fn () => ['GET', "/api/v1/environments/{$dev}/metrics", null], $read],
+        'GET|HEAD api/v1/organizations/{organization}/audit-logs' => [fn () => ['GET', "/api/v1/organizations/{$org}/audit-logs", null], $audit],
+        'GET|HEAD api/v1/audit-logs/{audit_log}' => [fn () => ['GET', "/api/v1/audit-logs/{$row}", null], $audit],
+        'POST api/v1/environments/{environment}/openapi-imports/preview' => [fn (string $actor) => ['POST', "/api/v1/environments/{$dev}/openapi-imports/preview", ['document' => $import($actor)]], $importStatus(200)],
+        'POST api/v1/environments/{environment}/openapi-imports/apply' => [fn (string $actor) => ['POST', "/api/v1/environments/{$dev}/openapi-imports/apply", [
+            'document' => $import($actor), 'document_sha256' => hash('sha256', $import($actor)), 'service_id' => $service, 'routes' => [['key' => 'exact:/matrix-'.$actor]],
+        ]], $importStatus(201)],
+    ];
 }
 
 /**
@@ -185,7 +238,7 @@ function rbacGatewayMatrix(array $gw): array
 it('RBAC-01 every /api/v1 route returns the expected status for every role', function () {
     tenants();
     $empty = Project::query()->create(['organization_id' => Tenants::org('acme'), 'name' => 'Empty', 'slug' => 'empty']);
-    $matrix = rbacMatrix($empty->id, gatewayFixtures() + rbacSecurityFixtures());
+    $matrix = rbacMatrix($empty->id, gatewayFixtures() + rbacSecurityFixtures() + rbacTelemetryFixtures());
 
     $routes = collect(Route::getRoutes()->getRoutes())
         ->filter(fn (RoutingRoute $route) => str_starts_with($route->uri(), 'api/v1/'))

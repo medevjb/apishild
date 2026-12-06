@@ -15,6 +15,9 @@ final readonly class SubscriptionStats
 
     public readonly ResourceStats $jwt;
 
+    /** Phase 4: access-log loss counters read by the same stats query (contract §14.8). */
+    public readonly AccessLogStats $accessLog;
+
     /**
      * For `jwt`, updateSuccess is `config_reload`, updateRejected is `config_fail`,
      * updateAttempt their sum, and versionText is null (ECDS has no version readout).
@@ -23,8 +26,10 @@ final readonly class SubscriptionStats
         public ResourceStats $cds,
         public ResourceStats $rds,
         ?ResourceStats $jwt = null,
+        ?AccessLogStats $accessLog = null,
     ) {
         $this->jwt = $jwt ?? new ResourceStats(0, 0, 0, 0, null);
+        $this->accessLog = $accessLog ?? new AccessLogStats(null, null);
     }
 
     public function for(string $resource): ResourceStats
@@ -60,6 +65,11 @@ final readonly class SubscriptionStats
         $reload = $int('config_reload');
         $fail = $int('config_fail');
 
-        return new self($build(self::CDS_PREFIX), $build(self::RDS_PREFIX), new ResourceStats($reload + $fail, $reload, $fail, 0, null));
+        return new self(
+            $build(self::CDS_PREFIX),
+            $build(self::RDS_PREFIX),
+            new ResourceStats($reload + $fail, $reload, $fail, 0, null),
+            AccessLogStats::fromValues($values),
+        );
     }
 }

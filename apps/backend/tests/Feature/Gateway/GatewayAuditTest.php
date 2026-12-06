@@ -69,3 +69,39 @@ it('AUD-02 gateway audit snapshots are allow-listed', function () {
     $after = AuditLog::query()->where('action', 'service.created')->sole()->after;
     expect(array_keys($after))->toEqualCanonicalizing(['id', 'organization_id', 'environment_id', 'name', 'description', 'protocol', 'connect_timeout_ms', 'request_timeout_ms', 'targets', 'health_check', 'version', 'created_at', 'updated_at', 'deleted_at']);
 });
+
+it('AUD-01 an OpenAPI import apply that creates N routes writes N + 1 complete rows in one request; a preview writes none', function () {
+    tenants();
+    $client = as_('acme', 'editor');
+    $url = '/api/v1/environments/'.Tenants::environment('acme').'/openapi-imports/';
+    $document = (string) json_encode(['openapi' => '3.0.3', 'info' => ['title' => 'Audited', 'version' => '1'], 'paths' => ['/aud/a' => ['get' => []], '/aud/b' => ['post' => []]]]);
+    $headers = ['User-Agent' => 'pest-audit/1.0'];
+
+    $count = AuditLog::query()->count();
+    $client->request('POST', $url.'preview', ['document' => $document], $headers + ['X-Request-Id' => 'aud01-import-preview'])->assertOk();
+    expect(AuditLog::query()->count())->toBe($count);
+
+    $client->request('POST', $url.'apply', [
+        'document' => $document, 'document_sha256' => hash('sha256', $document),
+        'service_id' => DemoTenants::gateway('acme')['services'][0]['id'],
+        'routes' => [['key' => 'exact:/aud/a'], ['key' => 'exact:/aud/b']],
+    ], $headers + ['X-Request-Id' => 'aud01-import-apply'])->assertCreated();
+
+    $rows = AuditLog::query()->where('request_id', 'aud01-import-apply')->orderBy('id')->get();
+    expect(AuditLog::query()->count())->toBe($count + 3)
+        ->and($rows->pluck('action')->all())->toBe(['route.created', 'route.created', 'openapi_import.applied']);
+
+    foreach ($rows as $row) {
+        expect($row->organization_id)->toBe(Tenants::org('acme'))
+            ->and($row->environment_id)->toBe(Tenants::environment('acme'))
+            ->and($row->actor_type)->toBe('user')
+            ->and($row->actor_user_id)->toBe(Tenants::user('acme', 'editor'))
+            ->and($row->ip_address)->toBe('127.0.0.1')
+            ->and($row->user_agent)->toBe('pest-audit/1.0')
+            ->and($row->resource_id)->not->toBeNull();
+    }
+
+    // AUD-02: the import rows keep only allow-listed members.
+    expect(array_keys($rows[2]->after))->toEqualCanonicalizing(['document_sha256', 'openapi_version', 'title', 'path_prefix', 'service_id', 'route_ids'])
+        ->and($rows[0]->after['source'])->toBe('openapi_import');
+});

@@ -4,6 +4,7 @@ use App\Http\Controllers\ReadinessController;
 use App\Http\Errors\ApiErrorRenderer;
 use App\Http\Errors\ApiException;
 use App\Http\Middleware\AssignRequestId;
+use App\Http\Middleware\LimitOpenApiImportBody;
 use App\Http\Middleware\RejectMalformedJson;
 use App\Http\Middleware\TrustHostsStrictly;
 use App\Http\Middleware\VerifyCsrfToken;
@@ -33,7 +34,10 @@ return Application::configure(basePath: dirname(__DIR__))
 
         $middleware->statefulApi();
         $middleware->throttleApi('api');
-        $middleware->api(prepend: [RejectMalformedJson::class]);
+        $middleware->api(prepend: [LimitOpenApiImportBody::class, RejectMalformedJson::class]);
+
+        // The OpenAPI document is hashed and parsed byte-for-byte (API.md §15.6).
+        $middleware->trimStrings(except: ['document']);
 
         $middleware->web(replace: [PreventRequestForgery::class => VerifyCsrfToken::class]);
 

@@ -173,4 +173,22 @@ final class ApiException extends RuntimeException
     {
         return new self(422, 'validation_failed', ErrorCatalog::message('validation_failed'), $details, [$field => [$message]]);
     }
+
+    /**
+     * 422 invalid_time_range (API.md §15.1).
+     */
+    public static function invalidTimeRange(string $field, string $message, int $maxDays): self
+    {
+        return new self(422, 'invalid_time_range', ErrorCatalog::message('invalid_time_range'), ['max_days' => $maxDays], [$field => [$message]]);
+    }
+
+    /**
+     * 422 with a Phase 4 import code on `document` (API.md §15.1).
+     *
+     * @param  array<string, mixed>  $details
+     */
+    public static function document(string $code, string $message, array $details = []): self
+    {
+        return new self(422, $code, ErrorCatalog::message($code), $details, ['document' => [$message]]);
+    }
 }

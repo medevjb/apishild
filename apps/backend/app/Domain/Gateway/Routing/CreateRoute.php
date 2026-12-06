@@ -30,8 +30,10 @@ final class CreateRoute
 
     /**
      * @param  RouteState  $data
+     * @param  array<string, string>  $auditContext  extra `after` members of the route.created
+     *                                               row (OpenAPI import: source, document_sha256)
      */
-    public function handle(User $actor, Environment $environment, array $data): GatewayRoute
+    public function handle(User $actor, Environment $environment, array $data, array $auditContext = []): GatewayRoute
     {
         $data += ['auth' => 'none', 'jwt_issuer_id' => null, 'retries' => null, 'policy_ids' => []];
         $data['methods'] = Spec::canonicalMethods($data['methods']);
@@ -39,7 +41,7 @@ final class CreateRoute
 
         try {
             /** @var GatewayRoute */
-            return $this->db->transaction(function () use ($actor, $environment, $data): GatewayRoute {
+            return $this->db->transaction(function () use ($actor, $environment, $data, $auditContext): GatewayRoute {
                 AdvisoryLock::environmentRoutes($this->db, $environment->id);
                 /** @var Environment $parent */
                 $parent = Environment::query()->whereKey($environment->id)->sharedLock()->firstOrFail();
@@ -71,7 +73,7 @@ final class CreateRoute
                     actor: $actor,
                     organizationId: $route->organization_id,
                     environmentId: $route->environment_id,
-                    after: RouteRules::snapshot($route),
+                    after: RouteRules::snapshot($route) + $auditContext,
                 );
 
                 return $route;

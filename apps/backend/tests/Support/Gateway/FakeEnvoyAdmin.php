@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Tests\Support\Gateway;
 
+use App\Domain\Gateway\Envoy\AccessLogStats;
 use App\Domain\Gateway\Envoy\EnvoyAdmin;
 use App\Domain\Gateway\Envoy\EnvoyAdminUnavailable;
 use App\Domain\Gateway\Envoy\ResourceStats;
@@ -39,6 +40,14 @@ final class FakeEnvoyAdmin implements EnvoyAdmin
     public string $version = '1.40.2';
 
     public string $state = 'LIVE';
+
+    /**
+     * Envoy's gRPC access-log counters (contract §14.8): null = not yet created (the logger
+     * has not been used since start). restart() resets them like a real Envoy restart.
+     */
+    public ?int $alsLogsDropped = null;
+
+    public ?int $alsFlushFailed = null;
 
     /** @var array<string, list<string>> */
     private array $rejectMarkers = [
@@ -78,6 +87,8 @@ final class FakeEnvoyAdmin implements EnvoyAdmin
         $this->stats = [];
         $this->seen = [];
         $this->jwtResources = null;
+        $this->alsLogsDropped = null;
+        $this->alsFlushFailed = null;
 
         foreach (array_keys(ConfigFiles::NAMES) as $resource) {
             $this->stats[$resource] = ['attempt' => 0, 'success' => 0, 'rejected' => 0, 'version' => null];
@@ -85,6 +96,18 @@ final class FakeEnvoyAdmin implements EnvoyAdmin
         }
 
         $this->poll();
+    }
+
+    /**
+     * Simulates the access logger running: entries written (counters exist, value 0) or
+     * dropped / failed to flush (counters grow).
+     */
+    public function accessLog(int $dropped = 0, int $flushFailed = 0): self
+    {
+        $this->alsLogsDropped = ($this->alsLogsDropped ?? 0) + $dropped;
+        $this->alsFlushFailed = ($this->alsFlushFailed ?? 0) + $flushFailed;
+
+        return $this;
     }
 
     public function rejectWhenContains(string $resource, string $marker): self
@@ -122,7 +145,12 @@ final class FakeEnvoyAdmin implements EnvoyAdmin
 
         $jwt = $this->stats['jwt'];
 
-        return new SubscriptionStats($build('cds'), $build('rds'), new ResourceStats($jwt['attempt'], $jwt['success'], $jwt['rejected'], 0, null));
+        return new SubscriptionStats(
+            $build('cds'),
+            $build('rds'),
+            new ResourceStats($jwt['attempt'], $jwt['success'], $jwt['rejected'], 0, null),
+            new AccessLogStats($this->alsLogsDropped, $this->alsFlushFailed),
+        );
     }
 
     public function serverInfo(): ServerInfo

@@ -69,6 +69,8 @@ final class NodeStatusProjector
             'stale_after_seconds' => $this->staleSeconds,
             'status' => $status,
             'applied_composition_digest' => $applied,
+            // Gateway-wide loss signal only; the counts are never exposed (ADR-0017 §28).
+            'access_log' => ['last_loss_at' => Timestamp::format($node->als_last_loss_at)],
             'environment' => [
                 'desired_configuration_version_id' => $desiredVersion?->id,
                 'desired_digest' => $desiredDigest,
