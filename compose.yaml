@@ -188,8 +188,9 @@ services:
   gateway-init:
     <<: *backend-service
     restart: "no"
-    # Writes last-known-good (or the empty §6.1) files before Envoy starts.
-    command: ["php", "artisan", "gateway:sync-files"]
+    # One-time renderer upgrade (GATEWAY_CONTRACT §13.12; idempotent, queues new versions
+    # for horizon), then last-known-good (or the empty) cds/rds/jwt.json before Envoy starts.
+    command: ["sh", "-c", "php artisan gateway:upgrade-renderer && php artisan gateway:sync-files"]
     volumes:
       - *envoy-config-rw
 
