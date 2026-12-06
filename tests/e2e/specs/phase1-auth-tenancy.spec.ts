@@ -53,7 +53,8 @@ test("wrong password is rejected with an inline error", async ({ page }) => {
 test("owner signs in, sees an honest empty overview, and signs out", async ({ page, isMobile }) => {
   test.skip(isMobile, "the account menu sign-out path is exercised on desktop");
   await signIn(page, "owner@acme.test");
-  await expect(page.getByText("No traffic data yet").first()).toBeVisible();
+  // Phase 4: the overview reads real metrics; before any traffic it says so instead of showing zeros.
+  await expect(page.getByText("No traffic in the last 24 hours").first()).toBeVisible({ timeout: 15_000 });
 
   // Control: the same first-party request succeeds while signed in, so the 401
   // after sign-out below proves the session ended rather than a header problem.
