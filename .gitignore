@@ -39,3 +39,6 @@ blob-report/
 
 # Locally generated secrets (make setup)
 .secrets/
+
+# E2E state handed to CI shell steps (gateway hosts only, never secrets)
+tests/e2e/.state/

@@ -1,3 +1,4 @@
+import { mkdirSync, writeFileSync } from "node:fs";
 import { Agent, request as httpRequest } from "node:http";
 import { createSign, generateKeyPairSync, randomBytes, randomUUID } from "node:crypto";
 import { expect, test, type APIRequestContext, type BrowserContext, type Page } from "@playwright/test";
@@ -189,6 +190,10 @@ test("setup: a fresh environment with key, rate-limit, IP and JWT routes is publ
   const deployment = await publish(page, context, environmentId);
   expect(deployment.state, `${deployment.reason}: ${deployment.message}`).toBe("applied");
   expect((await gateway("/open/items", host)).status).toBe(200);
+
+  // For the CI outage step (policy stopped, Redis paused): the host only, no secrets.
+  mkdirSync(".state", { recursive: true });
+  writeFileSync(".state/phase3.json", JSON.stringify({ host, env_tag: environmentId.replace(/-/g, "").slice(-8), protected_path: "/keyed/items", open_path: "/open/items" }));
 });
 
 test("API key: valid key passes with the verified consumer; missing, unknown and malformed keys get the same 401", async () => {

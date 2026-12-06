@@ -1,6 +1,6 @@
-# APIShield local stack — Phase 1 + Phase 2 services (management plane, Envoy
-# gateway, sample upstreams). Plan and rationale: docs/LOCAL_STARTUP.md and
-# gateway/COMPOSE_INTEGRATION.md. The policy service joins in Phase 3.
+# APIShield local stack — management plane, Envoy gateway, policy service and
+# sample upstreams. Plan and rationale: docs/LOCAL_STARTUP.md and
+# gateway/COMPOSE_INTEGRATION.md.
 # Run `make setup` first (creates .env and secrets).
 #
 # Rules: host ports bind to loopback only; Postgres and Redis are never
@@ -220,7 +220,17 @@ services:
       - type: volume
         source: envoy-admin
         target: /var/run/apishield
+      # ext_authz over a unix socket (ADR-0016): no TCP listener, so only containers
+      # that mount this volume (envoy ro, policy rw) can call the policy service.
+      - type: volume
+        source: policy-socket
+        target: /var/run/apishield-policy
+        read_only: true
+        volume:
+          nocopy: true
     stop_grace_period: 15s
+    # No depends_on policy: Envoy must start and serve public routes while the policy
+    # service is down; protected routes fail closed with 503 (OUT-PS-03).
     depends_on:
       gateway-init:
         condition: service_completed_successfully
@@ -228,6 +238,36 @@ services:
       <<: *healthcheck-defaults
       # /ready is 200 once the initial CDS/RDS are loaded (server state LIVE).
       test: ["CMD", "/usr/local/bin/apishield-probe", "http", "--unix-socket", "/var/run/apishield/envoy-admin.sock", "--url", "http://envoy/ready", "--expect-status", "200"]
+
+  policy:
+    image: apishield/policy:local
+    pull_policy: build
+    build:
+      context: ./gateway/policy
+      dockerfile: ../../infrastructure/docker/policy/Dockerfile
+      target: runtime
+    restart: unless-stopped
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    read_only: true
+    environment:
+      APISHIELD_API_KEY_PEPPER: ${APISHIELD_API_KEY_PEPPER:?run make setup}
+      APISHIELD_POLICY_REDIS_ADDR: redis:6379
+      APISHIELD_POLICY_REDIS_USERNAME: apishield_policy
+      APISHIELD_POLICY_REDIS_PASSWORD: ${REDIS_POLICY_PASSWORD:?run make setup}
+      APISHIELD_POLICY_LOG_LEVEL: ${APISHIELD_POLICY_LOG_LEVEL:-info}
+    networks: [cache]             # Redis only; the gRPC API is the unix socket below
+    volumes:
+      - type: volume
+        source: policy-socket
+        target: /var/run/apishield-policy   # first mount copies up 65532:65532 0755
+    stop_grace_period: 10s
+    depends_on:
+      redis:
+        condition: service_healthy
+    healthcheck:
+      <<: *healthcheck-defaults
+      test: ["CMD", "/usr/local/bin/apishield-policy", "healthcheck"]
 
   upstream-rest-a:
     <<: *upstream-service
@@ -286,6 +326,7 @@ volumes:
   redisdata: {}
   envoy-config: {}                # rw: horizon, gateway-init. ro: envoy. Nobody else.
   envoy-admin: {}                 # rw: envoy, horizon. Nobody else.
+  policy-socket: {}               # rw: policy. ro: envoy. Nobody else.
 
 secrets:
   redis_acl:

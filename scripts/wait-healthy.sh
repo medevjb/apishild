@@ -4,7 +4,7 @@
 # one-shot containers inconsistently across Compose versions).
 set -euo pipefail
 timeout="${1:-300}"
-services=(postgres redis backend horizon dashboard envoy upstream-rest-a upstream-rest-b upstream-graphql upstream-webhook)
+services=(postgres redis backend horizon dashboard policy envoy upstream-rest-a upstream-rest-b upstream-graphql upstream-webhook)
 deadline=$((SECONDS + timeout))
 
 while (( SECONDS < deadline )); do
