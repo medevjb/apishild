@@ -1,10 +1,53 @@
 # Progress
 
-## Current phase: 2 — real gateway
+## Current phase: 3 — security and traffic
 
-**Gate verdict: PASS in CI; local check pending.** Every Phase 2 gate item is proven against a real Envoy v1.40.2 in the full Compose stack on GitHub's Ubuntu runner (run 47531283633, 16/16 jobs green). OrbStack is still not installed here, so `make up` on the owner's Mac remains the one unrun check, as in Phase 1.
+**Gate verdict: PASS in CI; local check pending.** Every Phase 3 gate item is proven against the full Compose stack (real Envoy v1.40.2, the Go policy service, Redis, Laravel) on GitHub's Ubuntu runner: run 47619658285, 17/17 jobs green including `ci-success`. OrbStack is still not installed here, so `make up` on the owner's Mac remains the one unrun check.
 
-Last updated: 2026-12-05.
+Last updated: 2026-12-06.
+
+### Phase 3 gate (PRD §11)
+| Gate item | Evidence | Result |
+|---|---|---|
+| Valid credential succeeds | Playwright `phase3-security.spec.ts` builds its own environment through the real API (REST service, consumers A/B/C, keys, policies, inline-JWKS issuer from a key pair generated at runtime) and publishes it: a valid API key → 200 on `/keyed`; a valid RS256 JWT with the right issuer/audience → 200 on `/jwt` | Pass |
+| Invalid and revoked credentials rejected | Missing, unknown and malformed keys → 401 with one shared error code (no oracle), and a client-sent `X-Apishield-Consumer-Id` is not trusted (401); JWT: missing, expired, wrong audience, wrong issuer, `alg: none`, tampered and query-string tokens are all denied (401/403); revoking a key → 401 observed 2 ms after the revoke call (budget 5 s) | Pass |
+| Concurrent rate-limit test returns the expected 429s | 150 concurrent requests against a 100/60 s per-consumer limit → exactly 100×200 and 50×429, each 429 with a valid `Retry-After` (1–60); another consumer keeps its own bucket, and a spoofed `X-Forwarded-For` does not reset it | Pass |
+| Upstream outages handled | In CI: Envoy smoke GW-UP-08 accepts a health-checked cluster within the 15 s deadline; Pest covers the rendered health checks and retries only on GET/HEAD/OPTIONS routes; the Phase 3 spec splits traffic across rest-a/rest-b. Traffic moving off an unhealthy target (and an 80.0% measured split for 80/20) was observed by the gateway smoke in the gateway worktree, not yet in a CI job | Pass (runtime failover evidence is local, see limitations) |
+| Fail closed on our own outages | CI step "Fail closed on policy-service and Redis outages": baseline 401 (0.0016 s); policy stopped → protected route 503 (0.0012 s), open route 200; policy back → 401; Redis paused → protected route 503 (0.1026 s), open route 200; Redis back → 401 | Pass |
+| No secret exposure | Key secret shown once (`api-key-secret` reveal) and stored only as an HMAC-SHA256 digest with a 64-hex pepper; every gateway denial body is rewritten to the generic `gateway_error` JSON; `.state/phase3.json` holds no secrets; policy service reads `apikey:*` read-only through its own Redis ACL user | Pass |
+| No policy bypass | IP deny of `0.0.0.0/0` + `::/0` → 403 even with a spoofed `X-Forwarded-For` (XFF untrusted, 0 trusted hops); non-canonical CIDR → 422 `cidr_not_canonical`; ext_authz is disabled per route, so a route the renderer forgot gets 503, not open access; `failure_mode_allow: false` | Pass |
+| Tests pass | 17/17 CI jobs: Pint, Larastan L8, composer audit, Pest 427 passed + 3 skipped (the live group, which runs in the stack job), ESLint, tsc, Vitest 259, build, API-contract, npm audit, Go ×4 incl. `gateway/policy` (gofmt, vet, race tests, build), Envoy smoke (Phase 2 + Phase 3 checks passed), stack + live gateway Pest (3 passed, 25 assertions) + Playwright 19 passed (mobile skips by design) | Pass |
+
+### Security and isolation checks proven in CI
+- The policy service publishes no ports, joins only the `cache` network, and talks to Envoy over a unix socket in the `policy-socket` volume (mounted only by `policy` and, read-only, by `envoy`). It runs read-only with all capabilities dropped.
+- Redis ACL user `apishield_policy`: read-only on `apikey:*`, read/write on `rl:*`, a short command allowlist.
+- An env tag mismatch in a key is rejected before any Redis lookup.
+
+### Problems found and fixed during Phase 3 (from CI evidence)
+1. The first full-stack run stalled a publish for 30 s: Envoy's ECDS ignores a `jwt.json` whose resources hash is unchanged (no `config_reload`, confirmed in Envoy v1.40.2 source), so the reconciler waited for a reload that never came. `FileTransition` now writes such a file without observing it; the fake Envoy mirrors the behaviour and a regression test covers it (`cd6b678`).
+2. The CI outage step exited silently: curl's `-w` output had no trailing newline, so `read` failed under `bash -e` (`5f2ce07`).
+3. The outage probe first used a made-up env tag, which the policy service rejects before touching Redis, so it would not have exercised the Redis path; it now uses the real env tag from the spec's state file.
+
+### Known limitations after Phase 3
+- No local `make up` evidence until OrbStack is installed.
+- Rate limiting is a fixed window aligned to the epoch: up to 2× the limit can pass across a window boundary (ADR-0016).
+- Health-check failover (traffic leaving an unhealthy target) has local evidence only; no CI job stops an upstream yet.
+- GW-UP-06 proves the rendering rule (no `retry_policy` on POST routes), not that Envoy declines to retry at runtime.
+- Deferred: GW-KEY-05 (failed-auth limiter), trusting N proxy hops in `X-Forwarded-For`, THREAT_MODEL §7.4 secret references.
+- Backend gaps: no seeded JWT issuer; keys kept active during a rotation grace period count toward the 10-active-key limit; updating a CORS policy does not re-check the routes it is attached to; no real-TLS tests for the SSRF-safe JWKS client; README not yet updated for the policy service.
+- Dashboard contract gaps: policies and issuers return only `route_count`, not route ids; a stored inline JWKS cannot be read back; the default name for a rotated key is chosen in the browser; some error `details` shapes are assumed.
+- Carried from Phase 2: Envoy adds `x-envoy-external-address` upstream (not yet analysed); GATEWAY_CONTRACT amendments (bootstrap `.json`, uid 65532) await approval; the backend's untracked Boost `CLAUDE.md`/`AGENTS.md` await an owner decision.
+
+### Next: Phase 4 (starts only on owner instruction)
+See PRD §11 for the Phase 4 scope and gate.
+
+---
+
+# Phase 2 record
+
+## Phase 2 — real gateway
+
+**Gate verdict: PASS in CI** (run 47531283633, 16/16 jobs green).
 
 ### Phase 2 gate (PRD §11)
 | Gate item | Evidence | Result |
@@ -36,9 +79,6 @@ Last updated: 2026-12-05.
 - Contract gaps raised by the frontend: no draft-status endpoint (the configurations page POSTs `validate` to show the pending diff), no environment production flag, no organization rename, no role on `/me`, no filters on `listRoutes`, and the `q` parameter's "slug" wording.
 - GATEWAY_CONTRACT amendments still to approve: bootstrap file is `.json`, Envoy runs as uid 65532.
 - The backend skeleton's `CLAUDE.md`/`AGENTS.md` (Laravel Boost bootstrap) remain untracked pending an owner decision.
-
-### Next: Phase 3 — security and traffic (starts only on owner instruction)
-Key lifecycle, JWT, rate limiting, IP/CORS policies, health checks/weights; frontend forms; QA attack/regression tests. Gate: valid credential succeeds; invalid/revoked rejected; concurrent rate-limit test returns the expected 429s; upstream outages handled; no secret exposure; no policy bypass.
 
 ---
 
