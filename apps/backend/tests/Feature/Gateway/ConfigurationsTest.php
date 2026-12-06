@@ -236,7 +236,7 @@ it('CFG-11 history lists versions newest first with is_applied; detail returns s
     expect($client->get(envUrl('/configurations'), ['sort' => 'number'])->json('data.*.number'))->toBe([1, 2]);
 
     $detail = $client->get("/api/v1/configurations/{$v1}")->assertOk();
-    expect($detail->json('data.spec.schema_version'))->toBe(1)
+    expect($detail->json('data.spec.schema_version'))->toBe(2)
         ->and($detail->json('data.fragment.clusters'))->toHaveCount(3)
         ->and($detail->json('data.fragment.virtual_host.domains'))->toContain('dev.storefront.acme.localhost');
 

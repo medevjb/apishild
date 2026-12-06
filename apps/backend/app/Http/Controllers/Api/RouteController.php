@@ -30,7 +30,7 @@ final class RouteController extends Controller
     {
         Gate::authorize('view', $environment);
 
-        $query = GatewayRoute::query()->where('routes.environment_id', $environment->id);
+        $query = GatewayRoute::query()->where('routes.environment_id', $environment->id)->with('policyLinks');
 
         if (($serviceId = $request->serviceId()) !== null) {
             $query->where('routes.service_id', $serviceId);

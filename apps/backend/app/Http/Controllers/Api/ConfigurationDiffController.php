@@ -53,6 +53,8 @@ final class ConfigurationDiffController extends Controller
             'digest_changed' => ($against->digest ?? Composer::EMPTY_FRAGMENT_DIGEST) !== $configuration->digest,
             'services' => $diff['services'],
             'routes' => $diff['routes'],
+            'jwt_issuers' => $diff['jwt_issuers'],
+            'policies' => $diff['policies'],
         ]]);
     }
 }

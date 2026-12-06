@@ -151,4 +151,26 @@ final class ApiException extends RuntimeException
     {
         return new self(422, 'validation_failed', ErrorCatalog::message('validation_failed'), fields: [$field => [$message]]);
     }
+
+    /**
+     * A Phase 3 rule violation with its own code (API.md §14), attributed to one field.
+     *
+     * @param  array<string, mixed>  $details
+     */
+    public static function rule(int $status, string $code, ?string $field, array $details = [], ?string $message = null): self
+    {
+        $message ??= ErrorCatalog::message($code);
+
+        return new self($status, $code, ErrorCatalog::message($code), $details, $field === null ? [] : [$field => [$message]]);
+    }
+
+    /**
+     * 422 validation_failed on one field, with details.
+     *
+     * @param  array<string, mixed>  $details
+     */
+    public static function fieldInvalidWith(string $field, string $message, array $details): self
+    {
+        return new self(422, 'validation_failed', ErrorCatalog::message('validation_failed'), $details, [$field => [$message]]);
+    }
 }

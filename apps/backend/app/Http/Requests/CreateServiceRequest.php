@@ -29,7 +29,7 @@ final class CreateServiceRequest extends FormRequest
     }
 
     /**
-     * @return array{name: string, description?: string|null, protocol?: string, connect_timeout_ms?: int, request_timeout_ms?: int, targets: list<array{host: string, port: int, weight?: int}>}
+     * @return array{name: string, description?: string|null, protocol?: string, connect_timeout_ms?: int, request_timeout_ms?: int, health_check?: array{path: string, interval_seconds: int, timeout_ms: int, healthy_threshold: int, unhealthy_threshold: int}|null, targets: list<array{host: string, port: int, weight?: int}>}
      */
     public function payload(): array
     {
@@ -43,7 +43,11 @@ final class CreateServiceRequest extends FormRequest
 
         $data['targets'] = self::targets($this->validated('targets'));
 
-        /** @var array{name: string, description?: string|null, protocol?: string, connect_timeout_ms?: int, request_timeout_ms?: int, targets: list<array{host: string, port: int, weight?: int}>} */
+        if ($this->exists('health_check')) {
+            $data['health_check'] = GatewayRules::healthCheck($this->validated('health_check'));
+        }
+
+        /** @var array{name: string, description?: string|null, protocol?: string, connect_timeout_ms?: int, request_timeout_ms?: int, health_check?: array{path: string, interval_seconds: int, timeout_ms: int, healthy_threshold: int, unhealthy_threshold: int}|null, targets: list<array{host: string, port: int, weight?: int}>} */
         return $data;
     }
 

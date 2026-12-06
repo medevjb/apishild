@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Http\Resources;
 
+use App\Domain\Gateway\Spec\SpecBuilder;
 use App\Models\Service;
 use App\Models\UpstreamTarget;
 use Illuminate\Http\Request;
@@ -37,6 +38,7 @@ final class ServiceResource extends JsonResource
                 ->map(static fn (UpstreamTarget $t): array => ['host' => $t->host, 'port' => $t->port, 'weight' => $t->weight])
                 ->values()
                 ->all(),
+            'health_check' => SpecBuilder::healthCheck($service->health_check),
             'route_count' => (int) ($service->routes_count ?? 0),
             'version' => $service->version,
             'created_at' => Timestamp::format($service->created_at),

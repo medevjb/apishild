@@ -25,6 +25,7 @@ use Illuminate\Database\Eloquent\SoftDeletes;
  * @property string $protocol
  * @property int $connect_timeout_ms
  * @property int $request_timeout_ms
+ * @property array{path: string, interval_seconds: int, timeout_ms: int, healthy_threshold: int, unhealthy_threshold: int}|null $health_check
  * @property int $version
  * @property CarbonImmutable $created_at
  * @property CarbonImmutable $updated_at
@@ -39,7 +40,7 @@ class Service extends Model
     /** @var list<string> */
     protected $fillable = [
         'id', 'organization_id', 'environment_id', 'name', 'description', 'protocol',
-        'connect_timeout_ms', 'request_timeout_ms',
+        'connect_timeout_ms', 'request_timeout_ms', 'health_check',
     ];
 
     /** @var array<string, mixed> */
@@ -59,6 +60,7 @@ class Service extends Model
             'version' => 'integer',
             'connect_timeout_ms' => 'integer',
             'request_timeout_ms' => 'integer',
+            'health_check' => 'array',
             'created_at' => 'immutable_datetime',
             'updated_at' => 'immutable_datetime',
             'deleted_at' => 'immutable_datetime',

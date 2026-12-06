@@ -10,14 +10,30 @@ final readonly class SubscriptionStats
 
     public const RDS_PREFIX = 'http.apishield_http.rds.apishield_routes.';
 
+    /** ECDS counters of the jwt_authn filter (contract §13.3). */
+    public const JWT_PREFIX = 'extension_config_discovery.http_filter.envoy.filters.http.jwt_authn.';
+
+    public readonly ResourceStats $jwt;
+
+    /**
+     * For `jwt`, updateSuccess is `config_reload`, updateRejected is `config_fail`,
+     * updateAttempt their sum, and versionText is null (ECDS has no version readout).
+     */
     public function __construct(
         public ResourceStats $cds,
         public ResourceStats $rds,
-    ) {}
+        ?ResourceStats $jwt = null,
+    ) {
+        $this->jwt = $jwt ?? new ResourceStats(0, 0, 0, 0, null);
+    }
 
     public function for(string $resource): ResourceStats
     {
-        return $resource === 'cds' ? $this->cds : $this->rds;
+        return match ($resource) {
+            'cds' => $this->cds,
+            'jwt' => $this->jwt,
+            default => $this->rds,
+        };
     }
 
     /**
@@ -40,6 +56,10 @@ final readonly class SubscriptionStats
             );
         };
 
-        return new self($build(self::CDS_PREFIX), $build(self::RDS_PREFIX));
+        $int = static fn (string $name): int => is_numeric($values[self::JWT_PREFIX.$name] ?? null) ? (int) $values[self::JWT_PREFIX.$name] : 0;
+        $reload = $int('config_reload');
+        $fail = $int('config_fail');
+
+        return new self($build(self::CDS_PREFIX), $build(self::RDS_PREFIX), new ResourceStats($reload + $fail, $reload, $fail, 0, null));
     }
 }

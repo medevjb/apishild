@@ -160,7 +160,8 @@ final class Reconciler
 
         // Envoy already serves exactly this composition (republish of LKG, or recovery).
         if ($served->cds->versionText === $candidate->digest && $served->rds->versionText === $candidate->digest
-            && $this->files->read('cds') === $candidate->cdsBytes() && $this->files->read('rds') === $candidate->rdsBytes()) {
+            && $this->files->read('cds') === $candidate->cdsBytes() && $this->files->read('rds') === $candidate->rdsBytes()
+            && $this->files->read('jwt') === $candidate->jwtBytes()) {
             $this->deployments->applied($deployment);
 
             return;
@@ -198,6 +199,24 @@ final class Reconciler
         return $restore->accepted
             ? ' The last known good configuration was restored.'
             : ' The last known good configuration was written but its restore was not confirmed by Envoy.';
+    }
+
+    /**
+     * The composition a deployment writes: its version plus every other environment's
+     * last applied fragment (used by recovery to compare jwt.json bytes, §13.3).
+     */
+    public function candidateFor(ConfigurationDeployment $deployment): ?Composition
+    {
+        $version = ConfigurationVersion::query()->find($deployment->configuration_version_id);
+
+        if ($version === null) {
+            return null;
+        }
+
+        return $this->composer->compose([
+            ...$this->state->lastKnownGoodEntries($deployment->environment_id),
+            new FragmentEntry($deployment->environment_id, $version->digest, $version->fragment),
+        ]);
     }
 
     /**

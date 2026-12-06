@@ -29,6 +29,14 @@ final class ResourceNames
         return 'rt_'.self::hex($routeId);
     }
 
+    /**
+     * JWT provider and requirement name of an issuer (§13.4.1).
+     */
+    public static function jwtProvider(string $issuerId): string
+    {
+        return 'iss_'.self::hex($issuerId);
+    }
+
     private static function hex(string $uuid): string
     {
         $hex = str_replace('-', '', strtolower($uuid));

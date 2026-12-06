@@ -14,10 +14,11 @@ use Closure;
 
 /**
  * In-process stand-in for Envoy's filesystem xDS subscriptions plus its admin API. Every
- * stats read "polls" cds.json / rds.json in the config directory like Envoy's inotify
- * watch: a changed file counts an update_attempt, then either update_success (and the
- * document's version_info becomes version_text) or update_rejected (version_text keeps
- * the last accepted value), mirroring contract §7.1.
+ * stats read "polls" cds.json / rds.json / jwt.json in the config directory like Envoy's
+ * inotify watch: a changed file counts an update_attempt, then either update_success (and
+ * the document's version_info becomes version_text) or update_rejected (version_text keeps
+ * the last accepted value), mirroring contract §7.1. For jwt.json (ECDS, §13.3) the
+ * reported stats are config_reload / config_fail only, with no version readout.
  *
  * Rejection rules match the two broken-renderer corruptions (contract §10) plus any
  * marker added with rejectWhenContains(). Modes simulate an unreachable admin socket and
@@ -43,6 +44,7 @@ final class FakeEnvoyAdmin implements EnvoyAdmin
     private array $rejectMarkers = [
         'cds' => ['"connect_timeout":"'.BrokenFragmentRenderer::INVALID_DURATION.'"'],
         'rds' => ['"regex":"'.BrokenFragmentRenderer::INVALID_REGEX.'"'],
+        'jwt' => ['"clock_skew_seconds":'.BrokenFragmentRenderer::INVALID_CLOCK_SKEW.','],
     ];
 
     /** @var array<string, array{attempt: int, success: int, rejected: int, version: string|null}> */
@@ -114,7 +116,9 @@ final class FakeEnvoyAdmin implements EnvoyAdmin
             $this->stats[$r]['version'],
         );
 
-        return new SubscriptionStats($build('cds'), $build('rds'));
+        $jwt = $this->stats['jwt'];
+
+        return new SubscriptionStats($build('cds'), $build('rds'), new ResourceStats($jwt['attempt'], $jwt['success'], $jwt['rejected'], 0, null));
     }
 
     public function serverInfo(): ServerInfo

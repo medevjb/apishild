@@ -9,7 +9,8 @@ use UnexpectedValueException;
 
 /**
  * Builds the gateway composition from environment fragments (GATEWAY_CONTRACT §5.4).
- * Pure: fragments are taken as stored canonical bytes, never re-rendered.
+ * Pure: fragments are taken as stored canonical bytes, never re-rendered. JWT providers
+ * of every included fragment form the ECDS document (§13.3).
  */
 final class Composer
 {
@@ -29,6 +30,7 @@ final class Composer
         $lines = '';
         $clusters = [];
         $virtualHosts = [];
+        $providers = [];
         $index = [];
 
         foreach ($entries as $entry) {
@@ -45,16 +47,21 @@ final class Composer
             if ($fragment['virtual_host'] !== null) {
                 $virtualHosts[] = $fragment['virtual_host'];
             }
+
+            foreach ($fragment['jwt_providers'] ?? [] as $provider) {
+                $providers[$provider['name']] = $provider['provider'];
+            }
         }
 
         ksort($clusters, SORT_STRING);
+        ksort($providers, SORT_STRING);
         usort($virtualHosts, static fn (array $a, array $b): int => strcmp((string) $a['name'], (string) $b['name']));
 
-        return new Composition($index, hash('sha256', $lines), $clusters, $virtualHosts);
+        return new Composition($index, hash('sha256', $lines), $clusters, $virtualHosts, $providers);
     }
 
     /**
-     * @return array{clusters: list<array{name: string}&array<string, mixed>>, virtual_host: (array{name: string}&array<string, mixed>)|null}
+     * @return array{clusters: list<array{name: string}&array<string, mixed>>, virtual_host: (array{name: string}&array<string, mixed>)|null, jwt_providers?: list<array{name: string, provider: array<string, mixed>}>}
      */
     private static function decode(string $bytes): array
     {
@@ -78,7 +85,19 @@ final class Composer
             throw new UnexpectedValueException('Stored fragment has an unexpected virtual host shape.');
         }
 
-        /** @var array{clusters: list<array{name: string}&array<string, mixed>>, virtual_host: (array{name: string}&array<string, mixed>)|null} */
+        if (array_key_exists('jwt_providers', $fragment)) {
+            if (! is_array($fragment['jwt_providers']) || ! array_is_list($fragment['jwt_providers'])) {
+                throw new UnexpectedValueException('Stored fragment has an unexpected jwt_providers shape.');
+            }
+
+            foreach ($fragment['jwt_providers'] as $provider) {
+                if (! is_array($provider) || ! is_string($provider['name'] ?? null) || ! is_array($provider['provider'] ?? null)) {
+                    throw new UnexpectedValueException('Stored fragment has an unexpected JWT provider shape.');
+                }
+            }
+        }
+
+        /** @var array{clusters: list<array{name: string}&array<string, mixed>>, virtual_host: (array{name: string}&array<string, mixed>)|null, jwt_providers?: list<array{name: string, provider: array<string, mixed>}>} */
         return $fragment;
     }
 }

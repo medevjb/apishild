@@ -27,10 +27,11 @@ final class CreateService
     ) {}
 
     /**
-     * @param  array{name: string, description?: string|null, protocol?: string, connect_timeout_ms?: int, request_timeout_ms?: int, targets: list<array{host: string, port: int, weight?: int}>}  $data
+     * @param  array{name: string, description?: string|null, protocol?: string, connect_timeout_ms?: int, request_timeout_ms?: int, health_check?: array{path: string, interval_seconds: int, timeout_ms: int, healthy_threshold: int, unhealthy_threshold: int}|null, targets: list<array{host: string, port: int, weight?: int}>}  $data
      */
     public function handle(User $actor, Environment $environment, array $data): Service
     {
+        ServiceWriter::assertHealthCheck($data['health_check'] ?? null);
         ServiceWriter::assertTargetShape($data['targets']);
         $this->destinations->assertAllowed($data['targets']);
 
@@ -55,6 +56,7 @@ final class CreateService
                     'protocol' => $data['protocol'] ?? 'http1',
                     'connect_timeout_ms' => $data['connect_timeout_ms'] ?? 2000,
                     'request_timeout_ms' => $data['request_timeout_ms'] ?? 15000,
+                    'health_check' => $data['health_check'] ?? null,
                 ]);
 
                 ServiceWriter::replaceTargets($service, $data['targets']);

@@ -29,7 +29,7 @@ final class CreateRouteRequest extends FormRequest
     }
 
     /**
-     * @return array{name: string, description: string|null, service_id: string, methods: list<string>, path_match: string, path: string, priority: int, prefix_rewrite: string|null}
+     * @return array{name: string, description: string|null, service_id: string, methods: list<string>, path_match: string, path: string, priority: int, prefix_rewrite: string|null, auth: string, jwt_issuer_id: string|null, retries: array{num_retries: int, per_try_timeout_ms: int}|null, policy_ids: list<string>}
      */
     public function payload(): array
     {
@@ -45,6 +45,10 @@ final class CreateRouteRequest extends FormRequest
             'path' => (string) $this->validated('path'),
             'priority' => (int) $this->validated('priority', 0),
             'prefix_rewrite' => is_string($r = $this->validated('prefix_rewrite')) ? $r : null,
+            'auth' => (string) $this->validated('auth', 'none'),
+            'jwt_issuer_id' => is_string($j = $this->validated('jwt_issuer_id')) ? strtolower($j) : null,
+            'retries' => GatewayRules::retries($this->validated('retries')),
+            'policy_ids' => GatewayRules::policyIds($this->validated('policy_ids', [])),
         ];
     }
 }

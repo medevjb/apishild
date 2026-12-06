@@ -25,11 +25,15 @@ final class UpdateService
     ) {}
 
     /**
-     * @param  array{name?: string, description?: string|null, connect_timeout_ms?: int, request_timeout_ms?: int}  $changes
+     * @param  array{name?: string, description?: string|null, connect_timeout_ms?: int, request_timeout_ms?: int, health_check?: array{path: string, interval_seconds: int, timeout_ms: int, healthy_threshold: int, unhealthy_threshold: int}|null}  $changes
      * @param  list<array{host: string, port: int, weight?: int}>|null  $targets
      */
     public function handle(User $actor, Service $service, array $changes, ?array $targets, int $expectedVersion): Service
     {
+        if (array_key_exists('health_check', $changes)) {
+            ServiceWriter::assertHealthCheck($changes['health_check']);
+        }
+
         if ($targets !== null) {
             ServiceWriter::assertTargetShape($targets);
             $this->destinations->assertAllowed($targets);
@@ -47,7 +51,13 @@ final class UpdateService
                     ServiceWriter::assertNameAvailable($locked->environment_id, $changes['name'], $locked->id);
                 }
 
-                OptimisticLock::update($locked, $expectedVersion, $changes);
+                if (isset($changes['request_timeout_ms']) && $locked->version === $expectedVersion) {
+                    ServiceWriter::assertRetriesFit($locked, $changes['request_timeout_ms']);
+                }
+
+                // jsonb goes through the model cast (the update is a raw builder call).
+                $dirty = array_intersect_key((new Service)->forceFill($changes)->getAttributes(), $changes);
+                OptimisticLock::update($locked, $expectedVersion, $dirty);
 
                 if ($targets !== null) {
                     ServiceWriter::replaceTargets($locked, $targets);

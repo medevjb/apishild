@@ -4,10 +4,14 @@ declare(strict_types=1);
 
 namespace App\Providers;
 
+use App\Models\ApiKey;
 use App\Models\ConfigurationDeployment;
 use App\Models\ConfigurationVersion;
+use App\Models\Consumer;
 use App\Models\Environment;
+use App\Models\GatewayPolicy;
 use App\Models\GatewayRoute;
+use App\Models\JwtIssuer;
 use App\Models\Membership;
 use App\Models\Organization;
 use App\Models\Project;
@@ -60,6 +64,10 @@ class AppServiceProvider extends ServiceProvider
         Route::bind('route', static fn (string $id): GatewayRoute => GatewayRoute::query()->visibleTo($user())->findOrFail($id));
         Route::bind('configuration', static fn (string $id): ConfigurationVersion => ConfigurationVersion::query()->visibleTo($user())->findOrFail($id));
         Route::bind('deployment', static fn (string $id): ConfigurationDeployment => ConfigurationDeployment::query()->visibleTo($user())->findOrFail($id));
+        Route::bind('consumer', static fn (string $id): Consumer => Consumer::query()->visibleTo($user())->findOrFail($id));
+        Route::bind('key', static fn (string $id): ApiKey => ApiKey::query()->visibleTo($user())->findOrFail($id));
+        Route::bind('policy', static fn (string $id): GatewayPolicy => GatewayPolicy::query()->visibleTo($user())->findOrFail($id));
+        Route::bind('issuer', static fn (string $id): JwtIssuer => JwtIssuer::query()->visibleTo($user())->findOrFail($id));
     }
 
     private function configureRateLimiting(): void

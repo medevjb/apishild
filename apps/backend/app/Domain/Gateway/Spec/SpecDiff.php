@@ -10,27 +10,37 @@ namespace App\Domain\Gateway\Spec;
  */
 final class SpecDiff
 {
-    private const SERVICE_FIELDS = ['connect_timeout_ms', 'name', 'protocol', 'request_timeout_ms', 'targets'];
+    private const SERVICE_FIELDS = ['connect_timeout_ms', 'health_check', 'name', 'protocol', 'request_timeout_ms', 'targets'];
 
-    private const ROUTE_FIELDS = ['methods', 'name', 'path', 'path_match', 'prefix_rewrite', 'priority', 'service_id'];
+    private const ROUTE_FIELDS = ['auth', 'jwt_issuer_id', 'methods', 'name', 'path', 'path_match', 'policy_ids', 'prefix_rewrite', 'priority', 'retries', 'service_id'];
+
+    private const ISSUER_FIELDS = ['algorithms', 'audiences', 'clock_skew_seconds', 'issuer', 'jwks', 'jwks_digest', 'name'];
+
+    private const POLICY_FIELDS = ['config', 'name', 'type'];
 
     /**
      * @param  array<mixed>|null  $from  null = the empty configuration
      * @param  array<mixed>  $to
-     * @return array{has_changes: bool, services: array{added: list<mixed>, removed: list<mixed>, changed: list<mixed>}, routes: array{added: list<mixed>, removed: list<mixed>, changed: list<mixed>}}
+     * @return array{has_changes: bool, services: array{added: list<mixed>, removed: list<mixed>, changed: list<mixed>}, routes: array{added: list<mixed>, removed: list<mixed>, changed: list<mixed>}, jwt_issuers: array{added: list<mixed>, removed: list<mixed>, changed: list<mixed>}, policies: array{added: list<mixed>, removed: list<mixed>, changed: list<mixed>}}
      */
     public static function between(?array $from, array $to): array
     {
+        // Both sides as schema_version 2, so a v1 → v2 upgrade alone shows no change.
+        $from = $from === null ? null : Spec::upgrade($from);
+        $to = Spec::upgrade($to);
+
         $services = self::diff(self::list($from, 'services'), self::list($to, 'services'), self::SERVICE_FIELDS);
         $routes = self::diff(self::list($from, 'routes'), self::list($to, 'routes'), self::ROUTE_FIELDS);
+        $issuers = self::diff(self::list($from, 'jwt_issuers'), self::list($to, 'jwt_issuers'), self::ISSUER_FIELDS);
+        $policies = self::diff(self::list($from, 'policies'), self::list($to, 'policies'), self::POLICY_FIELDS);
 
         $hasChanges = false;
 
-        foreach ([$services, $routes] as $part) {
+        foreach ([$services, $routes, $issuers, $policies] as $part) {
             $hasChanges = $hasChanges || $part['added'] !== [] || $part['removed'] !== [] || $part['changed'] !== [];
         }
 
-        return ['has_changes' => $hasChanges, 'services' => $services, 'routes' => $routes];
+        return ['has_changes' => $hasChanges, 'services' => $services, 'routes' => $routes, 'jwt_issuers' => $issuers, 'policies' => $policies];
     }
 
     /**
@@ -73,7 +83,8 @@ final class SpecDiff
                 $old = $before[$field] ?? null;
                 $new = $after[$field] ?? null;
 
-                if ($old !== $new) {
+                // Compare canonically: jsonb does not keep object key order.
+                if (self::canonical($old) !== self::canonical($new)) {
                     $changes[] = ['field' => $field, 'before' => $old, 'after' => $new];
                 }
             }
@@ -84,5 +95,23 @@ final class SpecDiff
         }
 
         return ['added' => $added, 'removed' => $removed, 'changed' => $changed];
+    }
+
+    private static function canonical(mixed $value): string
+    {
+        return json_encode(self::sortKeys($value), JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR);
+    }
+
+    private static function sortKeys(mixed $value): mixed
+    {
+        if (! is_array($value)) {
+            return $value;
+        }
+
+        if (! array_is_list($value)) {
+            ksort($value, SORT_STRING);
+        }
+
+        return array_map(self::sortKeys(...), $value);
     }
 }

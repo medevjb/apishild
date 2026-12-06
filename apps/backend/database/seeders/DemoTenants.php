@@ -106,6 +106,33 @@ final class DemoTenants
     }
 
     /**
+     * Phase 3 demo security objects for acme dev: one consumer without keys (a key's secret is
+     * shown once at creation, so keys are created through the API, never seeded) and
+     * unattached, unpublished policies. Globex gets none, so the tenants stay distinguishable.
+     *
+     * @return array{
+     *     consumers: list<array{id: string, name: string, description: string}>,
+     *     policies: list<array{id: string, type: string, name: string, description: string, config: array<string, mixed>}>
+     * }
+     */
+    public static function security(string $tenant): array
+    {
+        if ($tenant !== 'acme') {
+            return ['consumers' => [], 'policies' => []];
+        }
+
+        return [
+            'consumers' => [
+                ['id' => self::id('a', 9, 1), 'name' => 'Demo mobile app', 'description' => 'Demo consumer. Create its API key in the dashboard; the secret is shown once.'],
+            ],
+            'policies' => [
+                ['id' => self::id('a', 10, 1), 'type' => 'rate_limit', 'name' => 'Demo limit per consumer', 'description' => 'Demo policy: 60 requests per minute per consumer.', 'config' => ['key_by' => 'consumer', 'requests' => 60, 'window_seconds' => 60]],
+                ['id' => self::id('a', 10, 2), 'type' => 'rate_limit', 'name' => 'Demo limit per client IP', 'description' => 'Demo policy: 10 requests per second per client IP.', 'config' => ['key_by' => 'ip', 'requests' => 10, 'window_seconds' => 1]],
+            ],
+        ];
+    }
+
+    /**
      * UUIDv7 layout with a fixed timestamp (2024-12-05T00:00:00Z), version 7, variant 10.
      * Tenant, entity kind and sequence are encoded in the random part for readability.
      */

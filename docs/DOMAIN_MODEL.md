@@ -701,6 +701,12 @@ CONSTRAINT jwt_issuers_audiences_valid CHECK (
 CONSTRAINT jwt_issuers_source_url CHECK ((jwks_source = 'url') = (jwks_url IS NOT NULL)),
 CONSTRAINT jwt_issuers_fetch_fields CHECK (jwks_source = 'url' OR (jwks_fetched_at IS NULL AND jwks_last_attempt_at IS NULL AND jwks_last_error IS NULL))
 ```
+> **Amendment (backend, 2026-12-06)** — PostgreSQL regular expressions reject repetition counts
+> above 255 (`RE_DUP_MAX`; the insert fails with SQLSTATE 2201B "invalid repetition count(s)"), so
+> the `issuer` and `jwt_issuers_audiences_valid` CHECKs above cannot be created as written. The
+> migration uses equivalent forms: `issuer ~ '^[\x21-\x7E]+$'` (the 512 limit is `varchar(512)`),
+> and each audience as `[\x21-\x7E]{1,255}[\x21-\x7E]?` (1–256 characters). Request validation is
+> unchanged (`^[\x21-\x7E]{1,512}$` / `{1,256}` in PHP, where the limit does not apply).
 Constraints: FK `(environment_id, organization_id)` → environments; UNIQUE `(id, organization_id)`;
 UNIQUE `(id, environment_id, organization_id)` (target of the routes FK).
 Indexes: partial UNIQUE `(environment_id, lower(name)) WHERE deleted_at IS NULL`; partial UNIQUE

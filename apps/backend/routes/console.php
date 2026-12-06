@@ -1,10 +1,15 @@
 <?php
 
+use App\Domain\ApiKeys\ApiKeySync;
+use App\Domain\Gateway\Publishing\RendererUpgrade;
 use App\Domain\Gateway\Reconciler\GatewayRecovery;
+use App\Domain\JwtIssuers\JwksFetchFailed;
+use App\Domain\JwtIssuers\JwtIssuerWriter;
 use App\Jobs\ReconcileGateway;
 use App\Jobs\RecordGatewayHeartbeat;
 use App\Jobs\RecoverGateway;
 use App\Models\IdempotencyKey;
+use App\Models\JwtIssuer;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\Schedule;
 
@@ -40,6 +45,65 @@ Artisan::command('gateway:recover', function (GatewayRecovery $recovery): int {
     return 0;
 })->purpose('Recover an interrupted gateway deployment if the reconcile lock is free');
 
+/*
+| Renderer upgrade (GATEWAY_CONTRACT §13.12, UPG-01): run by gateway-init BEFORE
+| gateway:sync-files. Idempotent. An environment whose upgraded spec no longer validates
+| is reported and keeps failing closed (503) until someone publishes; it does not stop
+| the stack from starting.
+*/
+Artisan::command('gateway:upgrade-renderer', function (RendererUpgrade $upgrade): int {
+    $report = $upgrade->run();
+
+    foreach ($report['failed'] as $environmentId => $code) {
+        $this->warn("Environment {$environmentId} was not upgraded ({$code}); publish it to restore traffic.");
+    }
+
+    $this->info(sprintf(
+        'Renderer upgrade: %d version(s) queued, %d environment(s) already current or empty, %d failed.',
+        count($report['upgraded']),
+        $report['skipped'],
+        count($report['failed']),
+    ));
+
+    return 0;
+})->purpose('Re-publish every environment whose applied configuration was rendered by an older renderer');
+
+/*
+| Phase 3 runtime state (GATEWAY_CONTRACT §13.5.4, DOMAIN_MODEL §6.3).
+*/
+Artisan::command('api-keys:resync', function (ApiKeySync $sync): int {
+    $result = $sync->resync();
+    $this->info(sprintf('API key records written: %d, stale records deleted: %d.', $result['written'], $result['deleted']));
+
+    return 0;
+})->purpose('Write every active API key record to Redis and delete stale apikey:* records');
+
+Artisan::command('jwt-issuers:refresh', function (JwtIssuerWriter $writer): int {
+    $refreshed = 0;
+    $failed = 0;
+
+    $issuers = JwtIssuer::query()
+        ->where('jwks_source', 'url')
+        ->whereIn('environment_id', static fn ($q) => $q->select('id')->from('environments')->whereNull('deleted_at'))
+        ->orderBy('id')
+        ->get();
+
+    foreach ($issuers as $issuer) {
+        try {
+            $writer->refresh(null, $issuer);
+            $refreshed++;
+        } catch (JwksFetchFailed $e) {
+            // Stored keys are kept; jwks_last_error records the reason (no audit row).
+            $failed++;
+            $this->warn("JWT issuer {$issuer->id}: refresh failed ({$e->reason}).");
+        }
+    }
+
+    $this->info("JWT issuers refreshed: {$refreshed}, failed: {$failed}.");
+
+    return 0;
+})->purpose('Re-fetch the JWKS of every url-sourced JWT issuer (new keys reach the gateway on the next publish)');
+
 Artisan::command('idempotency:purge', function (): int {
     $deleted = IdempotencyKey::query()->where('expires_at', '<', now())->delete();
     $this->info("Deleted {$deleted} expired idempotency keys.");
@@ -59,3 +123,5 @@ Schedule::job(new RecordGatewayHeartbeat)->everyFifteenSeconds()->name('gateway-
 Schedule::job(new RecoverGateway)->everyMinute()->name('gateway-recover');
 Schedule::job(new ReconcileGateway)->everyMinute()->name('gateway-reconcile');
 Schedule::command('idempotency:purge')->hourly();
+Schedule::command('api-keys:resync')->everyMinute()->withoutOverlapping()->name('api-keys-resync');
+Schedule::command('jwt-issuers:refresh')->everyFifteenMinutes()->withoutOverlapping()->name('jwt-issuers-refresh');
