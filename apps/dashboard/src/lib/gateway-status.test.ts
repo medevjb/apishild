@@ -21,6 +21,7 @@ function node(status: GatewayNodeStatus["status"], stale: boolean, inSync = true
     stale_after_seconds: 30,
     status,
     applied_composition_digest: null,
+    access_log: { last_loss_at: null },
     environment: {
       desired_configuration_version_id: null,
       desired_digest: null,

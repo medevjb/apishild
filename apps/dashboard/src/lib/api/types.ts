@@ -87,6 +87,35 @@ export type HealthCheck = Schemas["HealthCheck"];
 export type PolicySnapshot = Schemas["PolicySnapshot"];
 export type JwtIssuerSnapshot = Schemas["JwtIssuerSnapshot"];
 
+// Phase 4: telemetry, audit, OpenAPI import
+export type StatusClass = Schemas["StatusClass"];
+export type LoggedMethod = Schemas["LoggedMethod"];
+export type RouteRef = Schemas["RouteRef"];
+export type ServiceRef = Schemas["ServiceRef"];
+export type TelemetryStatus = Schemas["TelemetryStatus"];
+export type RequestLog = Schemas["RequestLog"];
+export type RequestLogListMeta = Schemas["RequestLogListMeta"];
+export type MetricGranularity = Schemas["MetricGranularity"];
+export type Percentile = Schemas["Percentile"];
+export type PercentileSet = Schemas["PercentileSet"];
+export type StatusClassCounts = Schemas["StatusClassCounts"];
+export type MetricTotals = Schemas["MetricTotals"];
+export type MetricPoint = Schemas["MetricPoint"];
+export type MetricSeries = Schemas["MetricSeries"];
+export type MetricGroup = Schemas["MetricGroup"];
+export type EnvironmentMetrics = Schemas["EnvironmentMetrics"];
+export type AuditActor = Schemas["AuditActor"];
+export type AuditLogSummary = Schemas["AuditLogSummary"];
+export type AuditLog = Schemas["AuditLog"];
+export type OpenApiDocumentFormat = Schemas["OpenApiDocumentFormat"];
+export type OpenApiImportPreviewRequest = Schemas["OpenApiImportPreviewRequest"];
+export type OpenApiImportApplyRequest = Schemas["OpenApiImportApplyRequest"];
+export type OpenApiImportPreview = Schemas["OpenApiImportPreview"];
+export type OpenApiImportResult = Schemas["OpenApiImportResult"];
+export type ProposedRoute = Schemas["ProposedRoute"];
+export type ProposedRouteStatus = Schemas["ProposedRouteStatus"];
+export type ImportProblem = Schemas["ImportProblem"];
+
 /** JSON body of the given operation's response for `status`. */
 export type ResponseBody<
   Op extends keyof operations,

@@ -39,6 +39,18 @@ export type KnownErrorCode =
   | "jwks_fetch_failed"
   | "jwks_invalid"
   | "jwks_source_inline"
+  // Phase 4 (docs/API.md §15)
+  | "invalid_time_range"
+  | "too_many_points"
+  | "document_too_large"
+  | "payload_too_large"
+  | "yaml_alias_not_allowed"
+  | "yaml_tag_not_allowed"
+  | "document_too_deep"
+  | "too_many_operations"
+  | "external_ref_not_allowed"
+  | "invalid_openapi"
+  | "document_digest_mismatch"
   | "network_error"
   | "invalid_response";
 

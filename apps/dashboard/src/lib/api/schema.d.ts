@@ -5,6 +5,30 @@
  */
 
 export interface paths {
+    "/api/v1/audit-logs/{audit_log}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                audit_log: components["parameters"]["AuditLogId"];
+            };
+            cookie?: never;
+        };
+        /**
+         * Get one audit log row with its redacted before/after
+         * @description Owner or admin of the row's organization. Rows without an organization, and rows of
+         *     organizations the user is not a member of, are 404. Editors and viewers of the
+         *     organization get 403.
+         */
+        get: operations["getAuditLog"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/auth/login": {
         parameters: {
             query?: never;
@@ -430,6 +454,101 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/environments/{environment}/metrics": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                environment: components["parameters"]["EnvironmentId"];
+            };
+            cookie?: never;
+        };
+        /**
+         * Request counts, error rates and latency percentiles from real traffic
+         * @description Any member. Computed from `metric_aggregates` (minute buckets written by the telemetry
+         *     receiver from the same rows as the request logs). Give either `range` (default `1h`, the
+         *     window ending now) or both `from` and `to` (at most 30 days apart). The window is aligned
+         *     to the granularity: `from` is floored and `to` is ceiled. `granularity` defaults by window
+         *     length (≤ 1 h → `1m`, ≤ 24 h → `5m`, ≤ 7 d → `1h`, else `1d`); more than 1,440 points →
+         *     422 `too_many_points`. Percentiles are computed by summing histogram buckets and
+         *     interpolating inside the bucket that holds the rank; they are `null` with reason
+         *     `insufficient_samples` below `min_samples` (100) observations. `group_by=route` returns
+         *     per-route totals in `groups` (no time points); otherwise `series` holds time points (one
+         *     series, or one per status class).
+         */
+        get: operations["getEnvironmentMetrics"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/environments/{environment}/openapi-imports/apply": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                environment: components["parameters"]["EnvironmentId"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Create selected proposed routes in the draft (nothing is published)
+         * @description Owner, admin or editor. Re-send the same `document`, `format` and `path_prefix` as the
+         *     preview, its `document_sha256`, the target `service_id` (a non-deleted service of this
+         *     environment) and the selected proposal `key`s. The server parses the document again with
+         *     the same limits, rejects a digest that differs from the SHA-256 of the document bytes
+         *     (422 `document_digest_mismatch`), recomputes the proposals, and creates every selected
+         *     route in one transaction under the environment lock. A key that is unknown or whose
+         *     proposal is not `ready` → 422 `validation_failed` on `routes.N.key`. A collision found now
+         *     → 409 `route_conflict` and nothing is created; more than 200 routes → 422
+         *     `limit_exceeded`. Created routes have `auth: none`, `priority: 0`, no policies and no
+         *     retries, and reach the gateway only after a publish. Audited as one `route.created` per
+         *     route plus one `openapi_import.applied`.
+         */
+        post: operations["applyOpenApiImport"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/environments/{environment}/openapi-imports/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                environment: components["parameters"]["EnvironmentId"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Parse a local OpenAPI document and propose routes (no side effects)
+         * @description Owner, admin or editor. Nothing is stored. The document is sent as text (JSON or YAML,
+         *     OpenAPI 3.0.x or 3.1.x). Limits are checked in this order, each before the next step:
+         *     document size ≤ 1,048,576 UTF-8 bytes (413 `document_too_large`), then parsing with YAML
+         *     aliases (`yaml_alias_not_allowed`) and custom tags (`yaml_tag_not_allowed`) rejected,
+         *     depth ≤ 64 (`document_too_deep`), ≤ 100,000 nodes, ≤ 500 paths and ≤ 1,000 operations
+         *     (`too_many_operations`), every `$ref` a local `#/` pointer (`external_ref_not_allowed`;
+         *     nothing is fetched or opened), then OpenAPI structure (`invalid_openapi`). Each proposal is
+         *     validated against the route grammar and checked for collisions with existing routes, but
+         *     nothing is created. Text from the document (titles, summaries, operation ids) is returned
+         *     as plain strings and must be rendered as text. Throttled to 10 import requests per minute
+         *     per user (429). See docs/API.md §15.5.
+         */
+        post: operations["previewOpenApiImport"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/environments/{environment}/policies": {
         parameters: {
             query?: never;
@@ -454,6 +573,34 @@ export interface paths {
          *     to a route (`policy_ids`) and the environment is published. Audited as `policy.created`.
          */
         post: operations["createPolicy"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/environments/{environment}/request-logs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                environment: components["parameters"]["EnvironmentId"];
+            };
+            cookie?: never;
+        };
+        /**
+         * List gateway request logs of an environment
+         * @description Any member. Rows come only from real gateway traffic, ingested from Envoy's access log by
+         *     the telemetry receiver (docs/GATEWAY_CONTRACT.md §14). Sort `-occurred_at` (default) or
+         *     `occurred_at`, then `id`. The time window defaults to the last 24 hours; `to - from` may be
+         *     at most 31 days and `from` must be before `to` (otherwise 422 `invalid_time_range`). Bodies,
+         *     query strings and header values other than user agent and content types are never stored.
+         *     `meta.telemetry` reports ingestion health; when `loss_detected` is true the list may be
+         *     incomplete. Filters naming IDs of another environment or tenant simply match nothing.
+         */
+        get: operations["listRequestLogs"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -743,6 +890,31 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/organizations/{organization}/audit-logs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                organization: components["parameters"]["OrganizationId"];
+            };
+            cookie?: never;
+        };
+        /**
+         * List the organization's audit log
+         * @description Owner or admin (editor and viewer → 403; non-members → 404). Returns only rows of this
+         *     organization; user-level rows without an organization (`auth.*`) are never listed. Sort
+         *     `-occurred_at` (default) or `occurred_at`, then `id`. `to - from` at most 366 days. Items
+         *     omit `before`/`after`; fetch one row for them.
+         */
+        get: operations["listAuditLogs"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/organizations/{organization}/memberships": {
         parameters: {
             query?: never;
@@ -874,6 +1046,28 @@ export interface paths {
          * @description Owner or admin. Slug unique within the project. Audited as `environment.created`.
          */
         post: operations["createEnvironment"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/request-logs/{request_log}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                request_log: components["parameters"]["RequestLogId"];
+            };
+            cookie?: never;
+        };
+        /**
+         * Get one request log
+         * @description Any member of the owning organization. Same representation as the list.
+         */
+        get: operations["getRequestLog"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -1024,6 +1218,78 @@ export interface components {
         ApiKeyStatus: "active" | "expired" | "revoked";
         ApiKeyWithSecret: components["schemas"]["ApiKey"] & {
             secret: components["schemas"]["ApiKeySecret"];
+        };
+        AuditActor: {
+            /** @enum {string} */
+            type: "user" | "system";
+            /** @description Set iff `type = user`. Includes former members. */
+            user: {
+                /** Format: email */
+                email: string;
+                id: components["schemas"]["Uuid"];
+                name: string;
+            } | null;
+        };
+        AuditLog: components["schemas"]["AuditLogSummary"] & {
+            /** @description Redacted snapshot after the change. */
+            after: {
+                [key: string]: unknown;
+            } | null;
+            /** @description Redacted snapshot before the change (allow-listed fields only; never secrets). Render as data. */
+            before: {
+                [key: string]: unknown;
+            } | null;
+        };
+        AuditLogSummary: {
+            /** @example route.created */
+            action: string;
+            actor: components["schemas"]["AuditActor"];
+            /** Format: uuid */
+            environment_id: string | null;
+            id: components["schemas"]["Uuid"];
+            /** @description Client address of the management API request (IPv4 or IPv6 text). */
+            ip_address: string | null;
+            occurred_at: components["schemas"]["Timestamp"];
+            organization_id: components["schemas"]["Uuid"];
+            request_id: string | null;
+            /** Format: uuid */
+            resource_id: string | null;
+            resource_type: string;
+            user_agent: string | null;
+        };
+        /** @description Histogram bucket upper bounds (inclusive). Values above the last bound fall in an overflow bucket. docs/DOMAIN_MODEL.md §7.3. */
+        BoundarySet: {
+            /**
+             * @example [
+             *       0.25,
+             *       0.5,
+             *       1,
+             *       2,
+             *       3,
+             *       5,
+             *       7.5,
+             *       10,
+             *       15,
+             *       20,
+             *       30,
+             *       50,
+             *       75,
+             *       100,
+             *       150,
+             *       200,
+             *       300,
+             *       500,
+             *       750,
+             *       1000,
+             *       2000,
+             *       5000,
+             *       10000,
+             *       30000
+             *     ]
+             */
+            upper_bounds_ms: number[];
+            /** @enum {integer} */
+            version: 1;
         };
         /**
          * @description Canonical CIDR with an explicit prefix length: IPv4 `a.b.c.d/n` (no leading zeros) or
@@ -1342,6 +1608,25 @@ export interface components {
             updated_at: components["schemas"]["Timestamp"];
             version: components["schemas"]["Version"];
         };
+        EnvironmentMetrics: {
+            boundary_set: components["schemas"]["BoundarySet"];
+            from: components["schemas"]["Timestamp"];
+            granularity: components["schemas"]["MetricGranularity"];
+            /** @enum {integer} */
+            granularity_seconds: 60 | 300 | 3600 | 86400;
+            /** @enum {string} */
+            group_by: "none" | "route" | "status_class";
+            /** @description Per-route totals when `group_by=route` (routes with traffic in the window, sorted by requests desc, then route id); empty otherwise. */
+            groups: components["schemas"]["MetricGroup"][];
+            /** @enum {integer} */
+            min_samples: 100;
+            /** Format: uuid */
+            route_id: string | null;
+            /** @description Empty when `group_by=route`. Status-class series appear only for classes with traffic in the window. */
+            series: components["schemas"]["MetricSeries"][];
+            to: components["schemas"]["Timestamp"];
+            totals: components["schemas"]["MetricTotals"];
+        };
         Error: {
             /**
              * @description Stable machine-readable code (see docs/API.md).
@@ -1374,6 +1659,17 @@ export interface components {
         /** @enum {string} */
         GatewayNodeHealth: "healthy" | "stale" | "unreachable" | "config_pending" | "config_rejected";
         GatewayNodeStatus: {
+            /**
+             * @description Phase 4. Gateway-wide access-log loss signal from Envoy's own counters
+             *     (`logs_dropped`, `grpc_entries_flush_failed`); counts are not exposed.
+             */
+            access_log: {
+                /**
+                 * Format: date-time
+                 * @description Last heartbeat that saw Envoy drop or fail to flush access-log entries; null if never since tracking began.
+                 */
+                last_loss_at: string | null;
+            };
             /** @description `version_info` the node serves for both CDS and RDS; `null` if unknown or the two differ (transition). */
             applied_composition_digest: components["schemas"]["Sha256Hex"] | null;
             cluster: string;
@@ -1426,6 +1722,12 @@ export interface components {
             timeout_ms: number;
             unhealthy_threshold: number;
         } | null;
+        ImportProblem: {
+            /** @enum {string} */
+            code: "path_not_supported" | "template_in_first_segment" | "method_not_supported" | "unresolvable_ref" | "path_too_long" | "validation_failed";
+            field?: string | null;
+            message: string;
+        };
         IpPolicy: components["schemas"]["PolicyBase"] & {
             config: components["schemas"]["IpPolicyConfig"];
             /** @constant */
@@ -1537,6 +1839,8 @@ export interface components {
             jwks_digest: components["schemas"]["Sha256Hex"];
             name: string;
         };
+        /** @enum {string} */
+        LoggedMethod: "GET" | "HEAD" | "POST" | "PUT" | "DELETE" | "CONNECT" | "OPTIONS" | "TRACE" | "PATCH" | "OTHER";
         LoginRequest: {
             /** Format: email */
             email: string;
@@ -1564,6 +1868,94 @@ export interface components {
                 user: components["schemas"]["User"];
             };
         };
+        /** @enum {string} */
+        MetricGranularity: "1m" | "5m" | "1h" | "1d";
+        MetricGroup: {
+            route: components["schemas"]["RouteRef"];
+            totals: components["schemas"]["MetricTotals"];
+        };
+        MetricPoint: {
+            client_errors: number;
+            error_rate: number | null;
+            errors: number;
+            latency: components["schemas"]["PercentileSet"];
+            requests: number;
+            t: components["schemas"]["Timestamp"];
+        };
+        MetricSeries: {
+            /** @description One point per granularity step from `from` to `to`, including empty steps (zeros). */
+            points: components["schemas"]["MetricPoint"][];
+            /** @description Set when `group_by=status_class`; null for the single ungrouped series. */
+            status_class: components["schemas"]["StatusClass"] | null;
+        };
+        MetricTotals: {
+            by_status_class: components["schemas"]["StatusClassCounts"];
+            client_error_rate: number | null;
+            /** @description 4xx responses (including gateway denials such as 401, 403, 429). */
+            client_errors: number;
+            /** @description `errors / requests`; null when `requests` is 0. */
+            error_rate: number | null;
+            /** @description 5xx responses plus requests without a response. */
+            errors: number;
+            latency: components["schemas"]["PercentileSet"];
+            /** @description Exact mean duration (sum / count); null when `requests` is 0. */
+            mean_ms: number | null;
+            requests: number;
+        };
+        /**
+         * @description `auto` treats the document as JSON if its first non-whitespace character is `{`, else YAML.
+         * @default auto
+         * @enum {string}
+         */
+        OpenApiDocumentFormat: "auto" | "json" | "yaml";
+        OpenApiImportApplyRequest: {
+            document: string;
+            document_sha256: components["schemas"]["Sha256Hex"];
+            format?: components["schemas"]["OpenApiDocumentFormat"];
+            path_prefix?: components["schemas"]["RoutePath"] | null;
+            /** @description Selected proposals; `key`s must be unique. */
+            routes: {
+                key: string;
+                /** @description Overrides the proposed name. */
+                name?: string;
+            }[];
+            service_id: components["schemas"]["Uuid"];
+        };
+        OpenApiImportPreview: {
+            /** @description `info.version`, plain text, truncated. */
+            api_version: string | null;
+            counts: {
+                conflict: number;
+                invalid: number;
+                operations: number;
+                paths: number;
+                proposed_routes: number;
+                ready: number;
+                unsupported: number;
+            };
+            document_sha256: components["schemas"]["Sha256Hex"];
+            /** @enum {string} */
+            format: "json" | "yaml";
+            /** @example 3.1.0 */
+            openapi_version: string;
+            path_prefix: string | null;
+            /** @description Sorted by `path`, then `path_match` (`exact` first). */
+            routes: components["schemas"]["ProposedRoute"][];
+            /** @description `info.title`, plain text, truncated. */
+            title: string | null;
+        };
+        OpenApiImportPreviewRequest: {
+            /** @description The OpenAPI document text. At most 1,048,576 UTF-8 bytes (checked before parsing). */
+            document: string;
+            format?: components["schemas"]["OpenApiDocumentFormat"];
+            /** @description Optional prefix prepended to every proposed path (OpenAPI `servers` are ignored). Same grammar as a prefix route path. */
+            path_prefix?: components["schemas"]["RoutePath"] | null;
+        };
+        OpenApiImportResult: {
+            document_sha256: components["schemas"]["Sha256Hex"];
+            /** @description Created routes in the order of the request's `routes`. */
+            routes: components["schemas"]["Route"][];
+        };
         Organization: {
             created_at: components["schemas"]["Timestamp"];
             current_user_role: components["schemas"]["Role"];
@@ -1583,6 +1975,23 @@ export interface components {
          * @enum {string}
          */
         PathMatch: "prefix" | "exact";
+        /**
+         * @description Interpolated estimate. The true value lies in [`lower_ms`, `upper_ms`]; `upper_ms` is null
+         *     for the overflow bucket (then `value_ms` = `lower_ms`). All null with
+         *     `reason: insufficient_samples` below `min_samples` observations.
+         */
+        Percentile: {
+            lower_ms: number | null;
+            /** @enum {string|null} */
+            reason: "insufficient_samples" | null;
+            upper_ms: number | null;
+            value_ms: number | null;
+        };
+        PercentileSet: {
+            p50: components["schemas"]["Percentile"];
+            p95: components["schemas"]["Percentile"];
+            p99: components["schemas"]["Percentile"];
+        };
         Policy: components["schemas"]["RateLimitPolicy"] | components["schemas"]["IpPolicy"] | components["schemas"]["CorsPolicy"];
         PolicyBase: {
             created_at: components["schemas"]["Timestamp"];
@@ -1633,6 +2042,48 @@ export interface components {
             updated_at: components["schemas"]["Timestamp"];
             version: components["schemas"]["Version"];
         };
+        ProposedOperation: {
+            /** @description Upper-case OpenAPI method (`TRACE` is reported but never routable). */
+            method: string;
+            operation_id: string | null;
+            /** @description The OpenAPI path template as written (untrusted text). */
+            path: string;
+            /** @description Plain text, truncated. May contain HTML or Markdown; render as text only. */
+            summary: string | null;
+        };
+        ProposedRoute: {
+            /** @description Same items as `route_conflict` `details.conflicts`, sorted by `route_id`. */
+            conflicts: {
+                name: string;
+                overlapping_methods: string[];
+                path: string;
+                path_match: components["schemas"]["PathMatch"];
+                priority: number;
+                route_id: components["schemas"]["Uuid"];
+            }[];
+            /**
+             * @description Stable proposal id, `<path_match>:<path>`; use it in apply.
+             * @example prefix:/v1/items
+             */
+            key: string;
+            methods: ("GET" | "HEAD" | "POST" | "PUT" | "PATCH" | "DELETE" | "OPTIONS")[];
+            /** @description Proposed route name, unique within the environment at preview time. */
+            name: string;
+            /** @description OpenAPI operations merged into this proposal (first 50). */
+            operations: components["schemas"]["ProposedOperation"][];
+            /** @description Proposed route path (meets the `RoutePath` grammar when `status` is `ready` or `conflict`). */
+            path: string;
+            path_match: components["schemas"]["PathMatch"];
+            problems: components["schemas"]["ImportProblem"][];
+            status: components["schemas"]["ProposedRouteStatus"];
+        };
+        /**
+         * @description `ready`: can be applied. `conflict`: collides with an existing route (`conflicts`).
+         *     `invalid`: fails route validation (`problems`). `unsupported`: the OpenAPI path or method
+         *     cannot be expressed as a route (`problems`).
+         * @enum {string}
+         */
+        ProposedRouteStatus: "ready" | "conflict" | "invalid" | "unsupported";
         PublishConfigurationRequest: {
             note?: string | null;
         };
@@ -1659,6 +2110,54 @@ export interface components {
              * @enum {string}
              */
             type: "rate_limit";
+        };
+        /**
+         * @description One request seen by the gateway. `path`, `user_agent`, `jwt_sub`, content types and
+         *     `response_code_details` are untrusted text: render them as text, never as HTML or links.
+         */
+        RequestLog: {
+            /**
+             * Format: uuid
+             * @description Verified consumer of an API-key route (from the policy service), else null.
+             */
+            consumer_id: string | null;
+            /** @description Total time in the gateway from first request byte to last response byte (µs precision). */
+            duration_ms: number;
+            environment_id: components["schemas"]["Uuid"];
+            /** @description The request had a query string (never stored). */
+            has_query: boolean;
+            id: components["schemas"]["Uuid"];
+            /** @description `sub` of a verified JWT (jwt routes), truncated to 256 characters, else null. */
+            jwt_sub: string | null;
+            method: components["schemas"]["LoggedMethod"];
+            occurred_at: components["schemas"]["Timestamp"];
+            organization_id: components["schemas"]["Uuid"];
+            /** @description Normalized client path without the query string. */
+            path: string;
+            path_truncated: boolean;
+            /** @description Request body bytes. */
+            request_bytes: number;
+            request_content_type: string | null;
+            request_id: components["schemas"]["Uuid"];
+            /** @description Response body bytes. */
+            response_bytes: number;
+            /** @description Envoy's reason for the status (e.g. `via_upstream`, `ext_authz_denied`), or `unrecognized`. */
+            response_code_details: string | null;
+            response_content_type: string | null;
+            /** @description Envoy response flag short codes (e.g. `NR`, `UF`, `UAEX`), sorted. */
+            response_flags: string[];
+            route: components["schemas"]["RouteRef"];
+            service: components["schemas"]["ServiceRef"];
+            status: number;
+            status_class: components["schemas"]["StatusClass"];
+            /** @description Upstream attempts including retries; null if the request never reached an upstream. */
+            upstream_attempts: number | null;
+            user_agent: string | null;
+        };
+        RequestLogListMeta: components["schemas"]["CursorMeta"] & {
+            from: components["schemas"]["Timestamp"];
+            telemetry: components["schemas"]["TelemetryStatus"];
+            to: components["schemas"]["Timestamp"];
         };
         /**
          * @description Envoy route `timeout` for every route targeting this service.
@@ -1749,6 +2248,14 @@ export interface components {
          * @default 0
          */
         RoutePriority: number;
+        /** @description The route as it is now (it may have been renamed or soft-deleted since the request). */
+        RouteRef: {
+            deleted: boolean;
+            id: components["schemas"]["Uuid"];
+            name: string;
+            path: components["schemas"]["RoutePath"];
+            path_match: components["schemas"]["PathMatch"];
+        };
         /**
          * @description Retries on `5xx,reset,connect-failure`. Allowed only when the route's methods are a subset
          *     of GET, HEAD, OPTIONS (not `*`), otherwise 422 `retries_require_safe_methods`.
@@ -1807,6 +2314,11 @@ export interface components {
          * @enum {string}
          */
         ServiceProtocol: "http1";
+        ServiceRef: {
+            deleted: boolean;
+            id: components["schemas"]["Uuid"];
+            name: string;
+        } | null;
         ServiceSnapshot: {
             connect_timeout_ms: number;
             /** @description schema_version 2 only. */
@@ -1821,6 +2333,32 @@ export interface components {
         Sha256Hex: string;
         /** @description Lower-case DNS label, 1-40 chars. Immutable after creation. */
         Slug: string;
+        /**
+         * @description `none` = the gateway sent no response (status 0), e.g. the client disconnected first.
+         * @enum {string}
+         */
+        StatusClass: "1xx" | "2xx" | "3xx" | "4xx" | "5xx" | "none";
+        StatusClassCounts: {
+            "1xx": number;
+            "2xx": number;
+            "3xx": number;
+            "4xx": number;
+            "5xx": number;
+            none: number;
+        };
+        /**
+         * @description Health of log ingestion, derived from the receiver's gateway-wide counters (never shown as
+         *     counts). `unavailable`: no receiver write in the last 90 s. `degraded`: the receiver
+         *     dropped entries during the requested window. `ok`: otherwise. See docs/API.md §15.4.
+         */
+        TelemetryStatus: {
+            /** Format: date-time */
+            last_write_at: string | null;
+            /** @description True if any entry was dropped by the receiver during the window; results may be incomplete. */
+            loss_detected: boolean;
+            /** @enum {string} */
+            status: "ok" | "degraded" | "unavailable";
+        };
         /**
          * Format: date-time
          * @description RFC 3339 UTC timestamp with `Z`.
@@ -2063,6 +2601,31 @@ export interface components {
             };
         };
         /**
+         * @description `code` = `document_too_large` (the OpenAPI document exceeds 1,048,576 UTF-8 bytes;
+         *     `details.max_bytes`), or `payload_too_large` (the whole request body exceeds 3 MiB).
+         */
+        PayloadTooLarge: {
+            headers: {
+                "X-Request-Id": components["headers"]["X-Request-Id"];
+                [name: string]: unknown;
+            };
+            content: {
+                /**
+                 * @example {
+                 *       "error": {
+                 *         "code": "document_too_large",
+                 *         "message": "The document is larger than 1 MiB.",
+                 *         "request_id": "0193a6b2-7c1e-7a3b-9f10-2b6f4b8e2d11",
+                 *         "details": {
+                 *           "max_bytes": 1048576
+                 *         }
+                 *       }
+                 *     }
+                 */
+                "application/json": components["schemas"]["ErrorResponse"];
+            };
+        };
+        /**
          * @description `code` = `route_conflict` (another route has the same priority, path_match and path
          *     with overlapping methods; `details.conflicts` sorted by `route_id`), or
          *     `stale_version` on PATCH.
@@ -2139,7 +2702,12 @@ export interface components {
          *     `cidr_not_canonical` (`details.entries[] = {field, value, canonical}`),
          *     `cors_credentials_wildcard`, `jwks_fetch_failed` (`details.reason`, a `JwksFetchReason`),
          *     `jwks_invalid` (`details.reason` ∈ `invalid_json`, `invalid_jwks`, `no_usable_keys`,
-         *     `too_many_keys`; `details.dropped`). See docs/API.md §14.
+         *     `too_many_keys`; `details.dropped`). See docs/API.md §14. Phase 4 adds
+         *     `invalid_time_range`, `too_many_points`, `yaml_alias_not_allowed`, `yaml_tag_not_allowed`,
+         *     `external_ref_not_allowed` (`details.pointers`), `document_too_deep` (`details.max_depth`),
+         *     `too_many_operations` (`details.limit` ∈ `paths`, `operations`, `nodes`; `details.max`),
+         *     `invalid_openapi` (`details.reason`, optional `details.line`/`details.column`) and
+         *     `document_digest_mismatch`. See docs/API.md §15.
          */
         UnprocessableEntity: {
             headers: {
@@ -2177,12 +2745,15 @@ export interface components {
     };
     parameters: {
         ApiKeyId: components["schemas"]["Uuid"];
+        AuditLogId: components["schemas"]["Uuid"];
         ConfigurationId: components["schemas"]["Uuid"];
         ConsumerId: components["schemas"]["Uuid"];
         /** @description Opaque cursor from `meta.next_cursor` / `meta.prev_cursor`. Bound to sort and filters. */
         Cursor: string;
         DeploymentId: components["schemas"]["Uuid"];
         EnvironmentId: components["schemas"]["Uuid"];
+        /** @description Inclusive start of the time window (RFC 3339). See each operation for defaults and maximum span. */
+        From: string;
         /**
          * @description Client-generated key (use a UUID). Scope (user, environment, endpoint, key), retained
          *     24 h. Missing or invalid → 400 `idempotency_key_required`.
@@ -2197,10 +2768,13 @@ export interface components {
         OrganizationId: components["schemas"]["Uuid"];
         PolicyId: components["schemas"]["Uuid"];
         ProjectId: components["schemas"]["Uuid"];
+        RequestLogId: components["schemas"]["Uuid"];
         RouteId: components["schemas"]["Uuid"];
         /** @description Case-insensitive substring search on name and slug; for memberships, on user name and email. */
         Search: string;
         ServiceId: components["schemas"]["Uuid"];
+        /** @description Exclusive end of the time window (RFC 3339). Must be after `from`. */
+        To: string;
         /** @description Optional client correlation ID. Ignored and replaced if it does not match the pattern. */
         XRequestId: string;
     };
@@ -2217,6 +2791,37 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
+    getAuditLog: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Optional client correlation ID. Ignored and replaced if it does not match the pattern. */
+                "X-Request-Id"?: components["parameters"]["XRequestId"];
+            };
+            path: {
+                audit_log: components["parameters"]["AuditLogId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The audit log row. */
+            200: {
+                headers: {
+                    "X-Request-Id": components["headers"]["X-Request-Id"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        data: components["schemas"]["AuditLog"];
+                    };
+                };
+            };
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+        };
+    };
     login: {
         parameters: {
             query?: never;
@@ -2995,6 +3600,130 @@ export interface operations {
             422: components["responses"]["UnprocessableEntity"];
         };
     };
+    getEnvironmentMetrics: {
+        parameters: {
+            query?: {
+                /** @description Inclusive start of the time window (RFC 3339). See each operation for defaults and maximum span. */
+                from?: components["parameters"]["From"];
+                granularity?: components["schemas"]["MetricGranularity"];
+                group_by?: "none" | "route" | "status_class";
+                /** @description Preset window ending now. Ignored when `from` and `to` are given. */
+                range?: "15m" | "1h" | "6h" | "24h" | "7d" | "30d";
+                /** @description Restrict everything to one route of this environment (unknown → empty result). */
+                route_id?: components["schemas"]["Uuid"];
+                /** @description Exclusive end of the time window (RFC 3339). Must be after `from`. */
+                to?: components["parameters"]["To"];
+            };
+            header?: {
+                /** @description Optional client correlation ID. Ignored and replaced if it does not match the pattern. */
+                "X-Request-Id"?: components["parameters"]["XRequestId"];
+            };
+            path: {
+                environment: components["parameters"]["EnvironmentId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Metrics for the window. */
+            200: {
+                headers: {
+                    "X-Request-Id": components["headers"]["X-Request-Id"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        data: components["schemas"]["EnvironmentMetrics"];
+                        meta: {
+                            telemetry: components["schemas"]["TelemetryStatus"];
+                        };
+                    };
+                };
+            };
+            401: components["responses"]["Unauthenticated"];
+            404: components["responses"]["NotFound"];
+            422: components["responses"]["UnprocessableEntity"];
+        };
+    };
+    applyOpenApiImport: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Optional client correlation ID. Ignored and replaced if it does not match the pattern. */
+                "X-Request-Id"?: components["parameters"]["XRequestId"];
+            };
+            path: {
+                environment: components["parameters"]["EnvironmentId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["OpenApiImportApplyRequest"];
+            };
+        };
+        responses: {
+            /** @description Routes created in the draft. */
+            201: {
+                headers: {
+                    "X-Request-Id": components["headers"]["X-Request-Id"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        data: components["schemas"]["OpenApiImportResult"];
+                    };
+                };
+            };
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["RouteConflict"];
+            413: components["responses"]["PayloadTooLarge"];
+            419: components["responses"]["CsrfTokenMismatch"];
+            422: components["responses"]["UnprocessableEntity"];
+            429: components["responses"]["TooManyRequests"];
+        };
+    };
+    previewOpenApiImport: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Optional client correlation ID. Ignored and replaced if it does not match the pattern. */
+                "X-Request-Id"?: components["parameters"]["XRequestId"];
+            };
+            path: {
+                environment: components["parameters"]["EnvironmentId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["OpenApiImportPreviewRequest"];
+            };
+        };
+        responses: {
+            /** @description Proposed routes. */
+            200: {
+                headers: {
+                    "X-Request-Id": components["headers"]["X-Request-Id"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        data: components["schemas"]["OpenApiImportPreview"];
+                    };
+                };
+            };
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            413: components["responses"]["PayloadTooLarge"];
+            419: components["responses"]["CsrfTokenMismatch"];
+            422: components["responses"]["UnprocessableEntity"];
+            429: components["responses"]["TooManyRequests"];
+        };
+    };
     listPolicies: {
         parameters: {
             query?: {
@@ -3073,6 +3802,59 @@ export interface operations {
             404: components["responses"]["NotFound"];
             409: components["responses"]["Conflict"];
             419: components["responses"]["CsrfTokenMismatch"];
+            422: components["responses"]["UnprocessableEntity"];
+        };
+    };
+    listRequestLogs: {
+        parameters: {
+            query?: {
+                consumer_id?: components["schemas"]["Uuid"];
+                /** @description Opaque cursor from `meta.next_cursor` / `meta.prev_cursor`. Bound to sort and filters. */
+                cursor?: components["parameters"]["Cursor"];
+                /** @description Inclusive start of the time window (RFC 3339). See each operation for defaults and maximum span. */
+                from?: components["parameters"]["From"];
+                /** @description Page size. Values outside 1..100 return 422. */
+                limit?: components["parameters"]["Limit"];
+                method?: components["schemas"]["LoggedMethod"];
+                /** @description Only requests that took at least this long. */
+                min_duration_ms?: number;
+                /** @description Exact gateway request id (the `x-request-id` response header). */
+                request_id?: components["schemas"]["Uuid"];
+                route_id?: components["schemas"]["Uuid"];
+                service_id?: components["schemas"]["Uuid"];
+                sort?: "-occurred_at" | "occurred_at";
+                /** @description Exact HTTP status; `0` means no response was sent. */
+                status?: number;
+                status_class?: components["schemas"]["StatusClass"];
+                /** @description Exclusive end of the time window (RFC 3339). Must be after `from`. */
+                to?: components["parameters"]["To"];
+            };
+            header?: {
+                /** @description Optional client correlation ID. Ignored and replaced if it does not match the pattern. */
+                "X-Request-Id"?: components["parameters"]["XRequestId"];
+            };
+            path: {
+                environment: components["parameters"]["EnvironmentId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description A page of request logs. */
+            200: {
+                headers: {
+                    "X-Request-Id": components["headers"]["X-Request-Id"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        data: components["schemas"]["RequestLog"][];
+                        meta: components["schemas"]["RequestLogListMeta"];
+                    };
+                };
+            };
+            401: components["responses"]["Unauthenticated"];
+            404: components["responses"]["NotFound"];
             422: components["responses"]["UnprocessableEntity"];
         };
     };
@@ -3623,6 +4405,57 @@ export interface operations {
             404: components["responses"]["NotFound"];
         };
     };
+    listAuditLogs: {
+        parameters: {
+            query?: {
+                /** @description Comma-separated exact action names (at most 10), e.g. `route.created,route.deleted`. */
+                action?: string;
+                actor_type?: "user" | "system";
+                actor_user_id?: components["schemas"]["Uuid"];
+                /** @description Opaque cursor from `meta.next_cursor` / `meta.prev_cursor`. Bound to sort and filters. */
+                cursor?: components["parameters"]["Cursor"];
+                /** @description Rows recorded against this environment (unknown or foreign IDs match nothing). */
+                environment_id?: components["schemas"]["Uuid"];
+                /** @description Inclusive start of the time window (RFC 3339). See each operation for defaults and maximum span. */
+                from?: components["parameters"]["From"];
+                /** @description Page size. Values outside 1..100 return 422. */
+                limit?: components["parameters"]["Limit"];
+                resource_id?: components["schemas"]["Uuid"];
+                resource_type?: string;
+                sort?: "-occurred_at" | "occurred_at";
+                /** @description Exclusive end of the time window (RFC 3339). Must be after `from`. */
+                to?: components["parameters"]["To"];
+            };
+            header?: {
+                /** @description Optional client correlation ID. Ignored and replaced if it does not match the pattern. */
+                "X-Request-Id"?: components["parameters"]["XRequestId"];
+            };
+            path: {
+                organization: components["parameters"]["OrganizationId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description A page of audit log rows. */
+            200: {
+                headers: {
+                    "X-Request-Id": components["headers"]["X-Request-Id"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        data: components["schemas"]["AuditLogSummary"][];
+                        meta: components["schemas"]["CursorMeta"];
+                    };
+                };
+            };
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            422: components["responses"]["UnprocessableEntity"];
+        };
+    };
     listMemberships: {
         parameters: {
             query?: {
@@ -4002,6 +4835,36 @@ export interface operations {
             409: components["responses"]["Conflict"];
             419: components["responses"]["CsrfTokenMismatch"];
             422: components["responses"]["ValidationFailed"];
+        };
+    };
+    getRequestLog: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Optional client correlation ID. Ignored and replaced if it does not match the pattern. */
+                "X-Request-Id"?: components["parameters"]["XRequestId"];
+            };
+            path: {
+                request_log: components["parameters"]["RequestLogId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The request log. */
+            200: {
+                headers: {
+                    "X-Request-Id": components["headers"]["X-Request-Id"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        data: components["schemas"]["RequestLog"];
+                    };
+                };
+            };
+            401: components["responses"]["Unauthenticated"];
+            404: components["responses"]["NotFound"];
         };
     };
     getRoute: {

@@ -52,7 +52,7 @@ function Nodes({ environment }: { environment: Environment }) {
           return (
             <span className="flex flex-col items-end gap-0.5 md:items-start">
               <StatusBadge status={presentation} />
-              <span className="max-w-56 text-xs text-text-muted">{presentation.description}</span>
+              <span className="max-w-56 text-xs whitespace-normal text-text-muted">{presentation.description}</span>
             </span>
           );
         },
@@ -110,6 +110,11 @@ function Nodes({ environment }: { environment: Environment }) {
             </span>
           );
         },
+      }),
+      helper.display({
+        id: "access_log",
+        header: "Access log",
+        cell: (info) => <AccessLogStatus lastLossAt={info.row.original.access_log.last_loss_at} />,
       }),
       helper.display({
         id: "deployment",
@@ -170,6 +175,34 @@ function Nodes({ environment }: { environment: Environment }) {
         Statuses: Healthy (fresh heartbeat, serving the desired version) · Config pending · Config rejected · Stale (no fresh
         heartbeat; never shown as healthy) · Unreachable.
       </p>
+      <p className="text-xs text-text-muted">
+        Access log: whether Envoy dropped or failed to flush request-log entries to the telemetry receiver. When it did,
+        request logs and analytics around that time are a lower bound. Traffic itself is never blocked by telemetry.
+      </p>
     </>
+  );
+}
+
+/**
+ * Envoy-side access-log loss (ADR-0017 item 28): when Envoy last dropped or failed to flush access-log
+ * entries. Counts are gateway-wide and never shown to tenants.
+ */
+export function AccessLogStatus({ lastLossAt }: { lastLossAt: string | null }) {
+  if (!lastLossAt) {
+    return (
+      <span className="inline-flex items-center gap-1 text-success">
+        <CircleCheckIcon className="size-4" aria-hidden /> No loss recorded
+      </span>
+    );
+  }
+  return (
+    <span className="flex flex-col items-end gap-0.5 md:items-start">
+      <span className="inline-flex items-center gap-1 text-warning">
+        <CircleAlertIcon className="size-4" aria-hidden /> Entries dropped
+      </span>
+      <span className="text-xs text-text-muted">
+        Last loss <RelativeTime iso={lastLossAt} showAbsolute />
+      </span>
+    </span>
   );
 }

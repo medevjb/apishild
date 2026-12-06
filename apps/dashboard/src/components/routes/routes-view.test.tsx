@@ -44,4 +44,14 @@ describe("RoutesView security column", () => {
     expect(within(securedRow).getByText("2 retries")).toBeInTheDocument();
     expect(within(openRow).getByText("No auth")).toBeInTheDocument();
   });
+
+  it("links to the OpenAPI import for editors only (docs/API.md §15.7)", async () => {
+    const { unmount } = renderWithWorkspace(<RoutesView />, { role: "editor" });
+    await screen.findByRole("table", { name: "Routes in Staging" });
+    expect(screen.getByRole("link", { name: "Import OpenAPI" })).toHaveAttribute("href", "/routes/import");
+    unmount();
+    renderWithWorkspace(<RoutesView />, { role: "viewer" });
+    await screen.findByRole("table", { name: "Routes in Staging" });
+    expect(screen.queryByRole("link", { name: "Import OpenAPI" })).toBeNull();
+  });
 });

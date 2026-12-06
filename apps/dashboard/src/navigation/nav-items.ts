@@ -52,8 +52,8 @@ export const NAV_GROUPS: NavGroup[] = [
     id: "observe",
     label: "Observe",
     items: [
-      { id: "requests", title: "Request inspector", icon: ActivityIcon, availableInPhase: 4 },
-      { id: "analytics", title: "Analytics", icon: BarChart3Icon, availableInPhase: 4 },
+      { id: "requests", title: "Request inspector", icon: ActivityIcon, url: "/requests" },
+      { id: "analytics", title: "Analytics", icon: BarChart3Icon, url: "/analytics" },
       { id: "gateway-nodes", title: "Gateway nodes", icon: ServerIcon, url: "/gateway-nodes" },
     ],
   },
@@ -62,7 +62,7 @@ export const NAV_GROUPS: NavGroup[] = [
     label: "Manage",
     items: [
       { id: "configurations", title: "Configurations", icon: GitBranchIcon, url: "/configurations" },
-      { id: "audit", title: "Audit", icon: ScrollTextIcon, availableInPhase: 4 },
+      { id: "audit", title: "Audit", icon: ScrollTextIcon, url: "/audit" },
       { id: "settings", title: "Settings", icon: SettingsIcon, url: "/settings" },
     ],
   },
@@ -78,12 +78,15 @@ export const SETTINGS_SECTIONS = [
 
 /** Labels for detail sub-views (the resource name is shown in the page heading). */
 const SUB_VIEW_LABELS: Record<string, (rest: string) => string> = {
-  routes: (rest) => (rest === "new" ? "New route" : "Edit route"),
+  routes: (rest) => (rest === "new" ? "New route" : rest === "import" ? "Import OpenAPI" : "Edit route"),
   configurations: () => "Version",
   consumers: () => "Consumer",
   policies: (rest) => (rest === "new" ? "New policy" : "Edit policy"),
   "jwt-issuers": (rest) => (rest === "new" ? "New issuer" : "Edit issuer"),
 };
+
+/** Pages scoped to the organization rather than the selected project (no project crumb). */
+const ORGANIZATION_SCOPED = ["/audit"];
 
 export function isNavItemActive(item: NavItem, pathname: string): boolean {
   if (!item.url) return false;
@@ -112,7 +115,8 @@ export function buildBreadcrumbs(
     if (section) crumbs.push({ label: section.title });
     return crumbs;
   }
-  if (context.project) crumbs.push({ label: context.project, href: "/" });
+  // The audit log is organization-scoped like settings, so it has no project crumb either.
+  if (context.project && !ORGANIZATION_SCOPED.some((url) => pathname.startsWith(url))) crumbs.push({ label: context.project, href: "/" });
   const item = NAV_GROUPS.flatMap((g) => g.items).find((i) => isNavItemActive(i, pathname));
   crumbs.push({ label: item?.title ?? "Not found", href: item?.url });
   const sub = item?.url ? pathname.slice(item.url.length) : "";
