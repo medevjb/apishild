@@ -36,9 +36,11 @@ func TestPS04AllowHeaders(t *testing.T) {
 	if strings.Join(ok.GetHeadersToRemove(), ",") != "x-api-key" {
 		t.Fatalf("headers_to_remove %v", ok.GetHeadersToRemove())
 	}
-	if len(ok.GetResponseHeadersToAdd()) != 0 || resp.GetDynamicMetadata() != nil || len(ok.GetQueryParametersToSet()) != 0 {
-		t.Fatal("allow must not add response headers, metadata or query parameters")
+	if len(ok.GetResponseHeadersToAdd()) != 0 || len(ok.GetQueryParametersToSet()) != 0 {
+		t.Fatal("allow must not add response headers or query parameters")
 	}
+	// §14.13 (amends §13.7.4): the only dynamic metadata is consumer_id.
+	assertConsumerMetadata(t, resp, true)
 
 	// jwt / ip rate-limited allow: no headers at all.
 	ce := withRL(map[string]string{"env": tEnv, "route": tRoute, "auth": "none"}, "5", "60", "ip")
