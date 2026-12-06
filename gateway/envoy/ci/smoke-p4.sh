@@ -470,6 +470,10 @@ tm; live1=$(dropped_all)
 [[ "$dups" == 0 ]] || fail "TEL-13: $dups duplicate request_id values in request_logs"
 pass "check 12: Postgres paused 15 s -> 300/300 answered; written $paused_rows + counted dropped $((live1 - live0)) = 300 (no silent loss; stats table $st0 -> $st1); no duplicate request_id"
 result "tel-13-pause: metrics dropped queue_full=$(tv 'entries_dropped_total{reason="queue_full"}') db_error=$(tv 'entries_dropped_total{reason="db_error"}') commit_unknown=$(tv 'entries_dropped_total{reason="commit_unknown"}')"
+# The pause failed Postgres' healthchecks; its status turns healthy again only on the next passing
+# check, and Compose refuses to (re)create a dependant while it is unhealthy.
+for i in $(seq 1 60); do [[ "$(docker inspect -f '{{.State.Health.Status}}' "$(dc ps -q postgres)")" == healthy ]] && break; sleep 1; done
+[[ "$(docker inspect -f '{{.State.Health.Status}}' "$(dc ps -q postgres)")" == healthy ]] || fail "postgres not healthy 60 s after unpause"
 dc up -d --wait --wait-timeout 60 telemetry >/dev/null || fail "telemetry (default capacity) not healthy"
 tm; [[ "$(tv queue_capacity)" == 10000 ]] || fail "queue capacity not restored"
 
