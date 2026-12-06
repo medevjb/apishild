@@ -5,12 +5,14 @@ use App\Domain\Gateway\Publishing\RendererUpgrade;
 use App\Domain\Gateway\Reconciler\GatewayRecovery;
 use App\Domain\JwtIssuers\JwksFetchFailed;
 use App\Domain\JwtIssuers\JwtIssuerWriter;
+use App\Domain\Telemetry\TelemetryPruner;
 use App\Jobs\ReconcileGateway;
 use App\Jobs\RecordGatewayHeartbeat;
 use App\Jobs\RecoverGateway;
 use App\Models\IdempotencyKey;
 use App\Models\JwtIssuer;
 use Illuminate\Support\Facades\Artisan;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Schedule;
 
 /*
@@ -112,6 +114,19 @@ Artisan::command('idempotency:purge', function (): int {
 })->purpose('Delete expired idempotency keys');
 
 /*
+| Phase 4 telemetry retention (DOMAIN_MODEL §7.6). Not audited (system maintenance).
+*/
+Artisan::command('telemetry:prune', function (TelemetryPruner $pruner): int {
+    foreach ($pruner->prune() as $table => $result) {
+        $line = sprintf('%s: deleted %d row(s) older than %s in %d batch(es)%s.', $table, $result['deleted'], $result['cutoff'], $result['batches'], $result['complete'] ? '' : ' (batch limit reached; the next run continues)');
+        Log::info('telemetry:prune '.$line);
+        $this->info($line);
+    }
+
+    return 0;
+})->purpose('Delete request logs, metric aggregates and ingestion stats older than their retention');
+
+/*
 | Scheduling (`php artisan schedule:work` in the scheduler container). The heartbeat
 | uses Laravel's sub-minute scheduling (schedule:run keeps dispatching every 15 s within
 | the minute); it is dispatched as a queued job because only the horizon container
@@ -124,4 +139,5 @@ Schedule::job(new RecoverGateway)->everyMinute()->name('gateway-recover');
 Schedule::job(new ReconcileGateway)->everyMinute()->name('gateway-reconcile');
 Schedule::command('idempotency:purge')->hourly();
 Schedule::command('api-keys:resync')->everyMinute()->withoutOverlapping()->name('api-keys-resync');
+Schedule::command('telemetry:prune')->hourlyAt(17)->withoutOverlapping()->name('telemetry-prune');
 Schedule::command('jwt-issuers:refresh')->everyFifteenMinutes()->withoutOverlapping()->name('jwt-issuers-refresh');

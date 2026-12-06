@@ -70,4 +70,19 @@ return [
         'dns_timeout_seconds' => (int) env('APISHIELD_UPSTREAM_DNS_TIMEOUT_SECONDS', 2),
     ],
 
+    /*
+    | Phase 4 telemetry retention (DOMAIN_MODEL §7.6). Request logs 1-90 days, metric
+    | aggregates and ingestion stats 1-400 days and never shorter than the log retention;
+    | an invalid value stops the application from booting. Deleted by `telemetry:prune`.
+    */
+    'telemetry' => [
+        'request_log_retention_days' => env('APISHIELD_REQUEST_LOG_RETENTION_DAYS', 7),
+        'metric_retention_days' => env('APISHIELD_METRIC_RETENTION_DAYS', 30),
+    ],
+
+    /*
+    | Phase 4 OpenAPI import (API.md §15.6): per-user budget for preview + apply.
+    */
+    'openapi_import_rate_limit_per_minute' => (int) env('APISHIELD_OPENAPI_IMPORT_RATE_LIMIT_PER_MINUTE', 10),
+
 ];
