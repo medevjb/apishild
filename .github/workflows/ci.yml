@@ -352,6 +352,22 @@ jobs:
           ! grep -c "$canary" /tmp/all.log
           echo "canary absent from $(wc -c < /tmp/dump.sql) bytes of data and $(wc -l < /tmp/all.log) log lines"
 
+      - name: Demo traffic through the gateway (make demo, FR-20)
+        run: |
+          set -a; source .env; set +a
+          # The Phase 2 spec left the seeded acme storefront dev config published (REST, GraphQL, webhooks).
+          psqlq() { docker compose exec -T postgres psql -U "${POSTGRES_USER:-postgres}" -d "$APISHIELD_DB" -At -c "$1"; }
+          env_id=$(psqlq "SELECT e.id FROM environments e JOIN projects p ON p.id = e.project_id JOIN organizations o ON o.id = p.organization_id WHERE o.slug = 'acme' AND p.slug = 'storefront' AND e.slug = 'dev'")
+          before=$(psqlq "SELECT count(*) FROM request_logs WHERE environment_id = '$env_id'")
+          ./scripts/demo-traffic.sh 3
+          for i in $(seq 1 40); do
+            after=$(psqlq "SELECT count(*) FROM request_logs WHERE environment_id = '$env_id'")
+            [ "$after" -ge $((before + 27)) ] && break; sleep 0.25
+          done
+          echo "dev request_logs: $before -> $after (27 demo requests sent)"
+          test "$after" -eq $((before + 27))
+          psqlq "SELECT status, count(*) FROM request_logs WHERE environment_id = '$env_id' AND occurred_at > now() - interval '2 minutes' GROUP BY status ORDER BY status"
+
       - name: Fail closed on policy-service and Redis outages (OUT-PS-*, GW-RL-08)
         run: |
           state=tests/e2e/.state/phase3.json
