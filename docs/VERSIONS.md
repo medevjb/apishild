@@ -16,6 +16,17 @@ Checked on 2026-12-05 against the official package registries (Packagist, npm, D
 | k6 | `grafana/k6:2.4.0` | Latest k6 release |
 | Container runtime | OrbStack + Docker Compose | **Not installed yet**; see docs/PROGRESS.md |
 
+## Policy service (Go module `gateway/policy`, Phase 3)
+
+| Module | Pin (go.mod / go.sum) |
+|---|---|
+| github.com/envoyproxy/go-control-plane/envoy | v1.40.0 (ext_authz v3 API, matches Envoy v1.40) |
+| google.golang.org/grpc | v1.85.0 |
+| google.golang.org/protobuf | v1.36.12 |
+| github.com/redis/go-redis/v9 | v9.24.1 (works without `HELLO`/`CLIENT SETINFO` ACL rights, proven in CI) |
+
+Built as a static binary on a `scratch` image, uid 65532 (`infrastructure/docker/policy/Dockerfile`).
+
 ## Backend (Composer)
 
 | Package | Pin at scaffold time |
