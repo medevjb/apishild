@@ -107,7 +107,7 @@ it('DEMO-02 each tenant\'s dev environment gets a draft gateway config (not publ
 
         $routes = GatewayRoute::query()->where('environment_id', $env)->orderBy('path')->get();
         expect($routes->map(fn ($r) => [$r->path_match, $r->path, $r->methods])->all())->toBe([
-            ['exact', '/graphql', ['POST']],
+            ['exact', '/graphql', ['GET', 'POST']],
             ['prefix', '/v1', ['*']],
             ['prefix', '/webhooks', ['POST']],
         ]);
@@ -147,4 +147,26 @@ it('DEMO-02 acme dev gets a demo consumer without keys and unattached, unpublish
 
     as_('acme', 'viewer')->get("/api/v1/environments/{$env}/consumers")->assertOk()->assertJsonPath('data.0.active_key_count', 0);
     as_('globex', 'owner')->get('/api/v1/consumers/'.DemoTenants::security('acme')['consumers'][0]['id'])->assertNotFound();
+});
+
+it('FR-20 the GraphQL passthrough route accepts GET and POST, and an existing seed is updated on re-seed', function () {
+    $this->seed();
+    $graphql = DemoTenants::gateway('acme')['routes'][1]['id'];
+    DB::update("UPDATE routes SET methods = '{POST}' WHERE id = ?", [$graphql]); // a Phase 2/3 database
+
+    $this->seed();
+
+    foreach (['acme', 'globex'] as $tenant) {
+        $route = GatewayRoute::query()->findOrFail(DemoTenants::gateway($tenant)['routes'][1]['id']);
+        expect([$route->name, $route->path_match, $route->path, $route->methods])->toBe(['GraphQL', 'exact', '/graphql', ['GET', 'POST']]);
+    }
+});
+
+it('FR-20 seeding never writes request logs, metric aggregates or ingestion stats', function () {
+    $this->seed();
+    $this->seed();
+
+    expect(DB::table('request_logs')->count())->toBe(0)
+        ->and(DB::table('metric_aggregates')->count())->toBe(0)
+        ->and(DB::table('telemetry_ingestion_stats')->count())->toBe(0);
 });
