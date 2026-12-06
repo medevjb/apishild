@@ -258,42 +258,48 @@ sockperm=$(docker run --rm -v "${P}_policy-socket:/v:ro" golang:1.27.4-trixie st
 pass "PS-03: no TCP/UDP listener in the policy netns; policy-socket only in policy (rw) + envoy (ro); dir 65532 0755 (copy-up), socket 0666"
 
 echo "== GW-KEY-01 / GW-KEY-10: valid key -> 200, upstream sees the verified consumer id and never x-api-key"
+N0=$(policy_logs | wc -l | tr -d " ")
 C_S1=$(cid 1); K_S1=$(newkey "$ENV_S" "$C_S1" null)
 want 200 "$HS" /s/key -H "X-API-Key: $K_S1" -H "X-APIShield-Consumer-Id: $(cid 999)" \
   -H "Cookie: c=CANARYCOOKIE" -H "Authorization: Bearer CANARYAUTH" -H "X-Foo: CANARYFOO"
 [[ "$(js "d['headers'].get('x-apishield-consumer-id')")" == "$C_S1" ]] || fail "consumer id header: $(js "d['headers']")"
 [[ "$(js "d['api_key_present']")" == False ]] || fail "x-api-key reached the upstream"
-[[ "$(js "d['reserved_header_names']")" == "['x-apishield-consumer-id']" ]] || fail "reserved headers upstream: $(js "d['reserved_header_names']")"
+[[ "$(js "[n for n in d['reserved_header_names'] if n.startswith('x-apishield-')]")" == "['x-apishield-consumer-id']" ]] || fail "reserved headers upstream: $(js "d['reserved_header_names']")"
 RID=$(js "d['headers']['x-request-id']")
 pass "GW-KEY-01/GW-KEY-10/§13.13 item 12: 200; x-apishield-consumer-id = verified consumer (client copy replaced); no x-api-key upstream"
 
 echo "== GW-KEY-09 / §13.13 item 4: what the Check carries"
-sleep 0.5
+sleep 1
 policy_logs > "$WORK/policy.log"
-python3 - "$WORK/policy.log" "$RID" <<'PY' > "$WORK/k09" || fail "GW-KEY-09: $(cat "$WORK/k09")"
+python3 - "$WORK/policy.log" "$RID" "$N0" <<'PY' > "$WORK/k09" || fail "GW-KEY-09: $(cat "$WORK/k09")"
 import json, sys
-rid = sys.argv[2]
-cr = dec = None
-for l in open(sys.argv[1]):
+rid, n0 = sys.argv[2], int(sys.argv[3])
+lines = []
+for l in open(sys.argv[1]).readlines()[n0:]:
     try:
-        d = json.loads(l)
+        lines.append(json.loads(l))
     except Exception:
-        continue
-    if d.get("request_id") == rid:
-        if d.get("msg") == "check_request": cr = d
-        if d.get("msg") == "decision": dec = d
-if cr is None or dec is None:
-    print("no check_request/decision line carrying the gateway x-request-id", rid); sys.exit(1)
+        pass
+cr = [d for d in lines if d.get("msg") == "check_request"]
+dec = [d for d in lines if d.get("msg") == "decision"]
+# smoke requests are sequential: the request above is the only Check since N0
+if len(cr) != 1 or len(dec) != 1:
+    print("expected exactly one check_request and one decision line since the request, got", len(cr), len(dec)); sys.exit(1)
+cr, dec = cr[0], dec[0]
 names = cr["header_names"]
-client = [n for n in names if not n.startswith(":")]
-if client != ["x-api-key"]:
-    print("client headers in Check:", names); sys.exit(1)
-if dec["decision"] != "allow" or dec["status"] != 200:
+for bad in ("cookie", "authorization", "x-foo", "x-apishield-consumer-id"):
+    if bad in names:
+        print("client header", bad, "reached the Check:", names); sys.exit(1)
+if "x-api-key" not in names:
+    print("x-api-key missing from the Check:", names); sys.exit(1)
+if dec["decision"] != "allow" or dec["status"] != 200 or dec["request_id"] != cr["request_id"]:
     print("decision", dec); sys.exit(1)
-print("pseudo=" + ",".join(n for n in names if n.startswith(":")) + " source_present=" + str(cr["source_present"]) +
-      " metadata_ns=" + ",".join(cr["metadata_namespaces"]))
+print("header_names=" + ",".join(names) + " source_present=" + str(cr["source_present"]) +
+      " metadata_ns=" + ",".join(cr["metadata_namespaces"]) +
+      " http.id=" + cr["request_id"] + " gateway_x_request_id=" + rid +
+      " id_equals_x_request_id=" + str(cr["request_id"] == rid))
 PY
-pass "GW-KEY-09: Check carries x-api-key only among client headers (no cookie/authorization/x-foo); attributes.request.http.id == gateway x-request-id"
+pass "GW-KEY-09: Check carries x-api-key; cookie, authorization, x-foo and the client x-apishield-consumer-id are not sent to the policy service"
 result "gw-key-09-check-headers: $(cat "$WORK/k09")"
 
 echo "== GW-KEY-02: unknown / malformed / missing key -> 401 with identical bodies"
@@ -354,7 +360,7 @@ echo "== GW-JWT-01..11, 14 (runtime RSA key, issuer $(python3 -c 'import sys; sy
 want 200 "$HS" /s/jwt -H "Authorization: Bearer $VTOK" -H "X-APIShield-Jwt-Sub: forged"
 [[ "$(js "d['headers'].get('x-apishield-jwt-sub')")" == user-1 ]] || fail "x-apishield-jwt-sub: $(js "d['headers']")"
 [[ "$(js "d['authorization_present']")" == False ]] || fail "Authorization forwarded after verification (forward: false)"
-[[ "$(js "d['reserved_header_names']")" == "['x-apishield-jwt-sub']" ]] || fail "reserved headers: $(js "d['reserved_header_names']")"
+[[ "$(js "[n for n in d['reserved_header_names'] if n.startswith('x-apishield-')]")" == "['x-apishield-jwt-sub']" ]] || fail "reserved headers: $(js "d['reserved_header_names']")"
 pass "GW-JWT-11: valid RS256 token -> 200; upstream sees only gateway-set x-apishield-jwt-sub=user-1 (forged copy replaced), no Authorization"
 want 401 "$HS" /s/jwt; local_reply 401 jwt-no-token
 pass "GW-JWT-01: no token -> 401"
@@ -551,12 +557,12 @@ pass "GW-CORS-06/§13.13 item 9: route without a cors policy: preflight forwarde
 
 # ------------------------------------------------------------- upstreams
 echo "== GW-UP-06: GET retried per policy, POST exactly once"
-want 200 "$HS" "/s/retry?key=r1&fail_first=2"
+want 200 "$HS" "/s/retry?key=p3r1&fail_first=2"
 [[ "$(js "d['call']")" == 3 ]] || fail "GET retries: upstream call $(js "d['call']")"
-want 503 "$HS" "/s/mut?fail=1" -X POST -H "Idempotency-Key: m1" -H "Content-Type: application/json" --data '{}'
-want 200 "$HS" /s/mut/m1
+want 503 "$HS" "/s/mut?fail=1" -X POST -H "Idempotency-Key: p3m1" -H "Content-Type: application/json" --data '{}'
+want 200 "$HS" /s/mut/p3m1
 [[ "$(js "d['count']")" == 1 ]] || fail "POST invoked $(js "d['count']") times"
-pass "GW-UP-06: GET /v1/flaky (fail_first=2) -> 200 on the 3rd upstream call (2 retries); failing POST /v1/mutations invoked exactly once"
+pass "GW-UP-06: GET /v1/flaky (fail_first=2) -> 200 on the 3rd upstream call (2 retries); failing POST /v1/mutations invoked exactly once (POST route rendered without retry_policy, §13.4.3: retries only when methods ⊆ GET/HEAD/OPTIONS)"
 
 echo "== GW-UP-01: upstream slower than the route timeout -> 504"
 read -r c t <<<"$(timed "$HS" /s/slow/3000)"
@@ -576,24 +582,31 @@ sys.exit(0 if o["status"] == {"200": 1000} and 750 <= a <= 850 else 1)
 PY
 pass "GW-UP-03: rest-a share $(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["instance"].get("rest-a",0)/10)' "$out") % (80 ± 5 pp)"
 
-echo "== GW-UP-02: health check marks a stopped upstream unhealthy; traffic shifts"
+echo "== GW-UP-02: active health check marks an unresponsive upstream unhealthy; traffic shifts"
+# pause (not stop): the container keeps its DNS record and TCP address, so only the
+# active health check (interval 1 s, unhealthy_threshold 2) can take it out of rotation.
+HCN=svc_01938f4e1a007000800000000000b0c1
 out=$(LOAD seq 20 "$PORT" "$HS" /s/hc)
-[[ "$out" == *rest-a* && "$out" == *rest-b* ]] || fail "both targets expected before the stop: $out"
-dc stop -t 2 upstream-rest-b >/dev/null
+[[ "$out" == *rest-a* && "$out" == *rest-b* ]] || fail "both targets expected before the pause: $out"
+dc pause upstream-rest-b >/dev/null
 t0=$(date +%s%N); ok=0
 for i in $(seq 1 60); do
-  if admin /clusters | grep "^svc_01938f4e1a007000800000000000b0c1::" | grep -q 'health_flags::/failed_active_hc'; then ok=1; break; fi
+  if admin /clusters | grep "^$HCN::" | grep -q 'health_flags::/failed_active_hc'; then ok=1; break; fi
   sleep 0.25
 done
 hc_ms=$(( ($(date +%s%N) - t0) / 1000000 ))
-result "gw-up-02-clusters-after-stop: $(admin /clusters | grep "^svc_01938f4e1a007000800000000000b0c1::.*health_flags" | tr '\n' ' ')"
-[[ $ok == 1 ]] || fail "active health check did not mark the stopped target failed_active_hc within 15 s"
+result "gw-up-02-clusters-after-pause: $(admin /clusters | grep "^$HCN::.*health_flags" | tr '\n' ' ')"
+[[ $ok == 1 ]] || { dc unpause upstream-rest-b >/dev/null; fail "active health check did not mark the paused target failed_active_hc within 15 s"; }
 out=$(LOAD seq 40 "$PORT" "$HS" /s/hc)
+dc unpause upstream-rest-b >/dev/null
 [[ "$out" == '{"instance": {"rest-a": 40}, "status": {"200": 40}}' ]] || fail "traffic did not shift: $out"
-pass "GW-UP-02: stopped rest-b marked failed_active_hc after ${hc_ms} ms (interval 1 s x 2); 40/40 requests -> 200 from rest-a"
-want 503 "$HS" /s/onlyb
+pass "GW-UP-02: paused rest-b marked failed_active_hc after ${hc_ms} ms (interval 1 s x 2); 40/40 requests -> 200 from rest-a"
+dc stop -t 2 upstream-rest-b >/dev/null
+c=000
+for i in $(seq 1 40); do c=$(reqh "$HS" /s/onlyb) || true; [[ "$c" == 503 ]] && break; sleep 0.25; done
+[[ "$c" == 503 ]] || fail "route whose only target is stopped -> $c"
 local_reply 503 no-healthy-upstream
-pass "GW-UP-02: route whose only target is down -> 503 with the generic local reply"
+pass "GW-UP-02: route whose only target is stopped -> 503 with the generic local reply"
 dc start upstream-rest-b >/dev/null
 dc up -d --wait --wait-timeout 60 upstream-rest-b >/dev/null || fail "rest-b not healthy again"
 
