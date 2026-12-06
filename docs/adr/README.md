@@ -16,7 +16,7 @@ Format and rules: [ADR-0001](0001-record-architecture-decisions.md). All dated 2
 | [0010](0010-runtime-credential-state.md) | Runtime credential state (API keys) | Accepted, refined by ADR-0016 (5 s revocation target measured in Phase 3) |
 | [0011](0011-telemetry-and-metrics.md) | Telemetry ingestion and latency metrics | Accepted (settled by ADR-0017: gRPC ALS → Go receiver) |
 | [0012](0012-audit-logging.md) | Audit logging from Phase 1, append-only | Accepted |
-| [0013](0013-license.md) | License: Apache-2.0 | Proposed (owner approval) |
+| [0013](0013-license.md) | License: Apache-2.0 | Accepted (owner, 2026-12-06) |
 | [0014](0014-dashboard-shell-from-studio-admin.md) | Dashboard shell based on Studio Admin (MIT) | Accepted (adopted in Phase 1) |
 | [0015](0015-phase2-gateway-mechanics.md) | Phase 2 gateway mechanics: global publish lock, admin over unix socket, validation | Accepted |
 | [0016](0016-phase3-enforcement-mechanics.md) | Phase 3 enforcement mechanics: policy service over a unix socket, Redis fixed windows, API key format, JWT via ECDS, filter order | Accepted (2026-12-06) |
