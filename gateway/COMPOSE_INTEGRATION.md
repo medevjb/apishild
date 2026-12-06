@@ -393,7 +393,7 @@ copy-up from the policy image sets the directory owner; Envoy's mount is `nocopy
 | `gateway/telemetry/testdata/` | `schema.sql` (DOMAIN_MODEL §7 tables + minimal `routes`/`users`/`api_keys`/`audit_logs` stand-ins, CI only), `role-cluster.sql` + `role-db.sql` (exactly the §14.9 SQL) |
 | `infrastructure/docker/telemetry/Dockerfile` | `runtime` target: scratch, `/usr/local/bin/apishield-telemetry`, `USER 65532:65532`, `/var/run/apishield-telemetry` owned 65532 (copy-up). `pgtest` target: the `pgintegration` test binary (CI only) |
 | `gateway/policy/response.go` | §14.13: `CheckResponse.dynamic_metadata = {"consumer_id": …}` on an `api_key` allow only |
-| `gateway/envoy/bootstrap.json` | §14.2: request-id settings, `http_grpc` access log (the stdout logger is gone), static clusters `apishield_telemetry` / `apishield_admin` / `apishield_telemetry_metrics`, listener `apishield_observability` on `172.30.9.2:9902` |
+| `gateway/envoy/bootstrap.json` | §14.2: request-id settings, `set_filter_state` client-path capture (9.5 item 7), `http_grpc` access log (the stdout logger is gone), static clusters `apishield_telemetry` / `apishield_admin` / `apishield_telemetry_metrics`, listener `apishield_observability` on `172.30.9.2:9902` |
 | `infrastructure/docker/observability/` | `prometheus.yml`, Grafana provisioning (datasource `apishield-prometheus`, dashboard `apishield-gateway`) |
 | `gateway/envoy/ci/smoke-p4.sh`, `p4lib.py`; `compose.smoke.yaml` (+ telemetry, postgres, smoke-db-init, obs-client, client-up, profile `observability`) | §14.14 checks 1–21, sourced by `smoke.sh` after Phase 3 |
 
@@ -679,3 +679,25 @@ the real Compose wiring rather than on the smoke stack:
 6. **Checks 4–18 run in the stand-alone smoke stack**, not only in the CI stack job: the smoke
    publishes its own environment P4 and inserts its `routes` rows (no backend needed). The
    full-stack step in 9.4 adds the Compose-wiring checks.
+7. **Client path (CI run 47627506488, check 10).** With `suppress_envoy_headers: true` the router
+   never sets `x-envoy-original-path` (v1.40.2 `router.cc`: `finalizeRequestHeaders(…,
+   !config_->suppress_envoy_headers_)`), so ALS `original_path` is empty and `path` is the
+   rewritten `:path`. The bootstrap now captures the client path before the router:
+   - first HTTP filter `envoy.filters.http.set_filter_state`, `on_request_headers`:
+     `object_key: apishield.client_path`, `factory_key: envoy.string`,
+     `format_string.text_format_source.inline_string: "%PATH(NQ:PATH)%"`,
+     `omit_empty_values: true`, `skip_if_empty: true`, `shared_with_upstream: NONE`;
+   - `common_config.filter_state_objects_to_log: ["apishield.client_path"]`.
+   Filter state is never turned into a header, so nothing new reaches the upstream and no
+   Phase 2/3 reserved-header check changes. `envoy.string` is `Router::StringAccessorImpl`, whose
+   `serializeAsProto()` is a `google.protobuf.StringValue`; the gRPC logger packs it into
+   `AccessLogCommon.filter_state_objects["apishield.client_path"]` as an `Any`
+   (`grpc_access_log_utils.cc`, `extractFilterStateData`). The receiver uses that value, then
+   `original_path`, then `path`; it still cuts at `?` first. Because the value is captured without
+   the query, `has_query` comes from the logged `:path` (a rewrite keeps the query). At Envoy
+   `debug` log level, set_filter_state logs "Created the filter state … from value '<path>'"
+   (path only, never the query); the stack runs at `info`.
+8. **TEL-05 (go job).** grpc-go v1.85.0 `serverStream.RecvMsg` writes status `Internal` itself
+   when the codec rejects invalid UTF-8, before the handler sees the error. The handler still
+   counts `messages_rejected` and logs `stream_rejected` (`undecodable_message`), but the
+   client sees `Internal`, not `InvalidArgument`. The unit test now asserts exactly that.
