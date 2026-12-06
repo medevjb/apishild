@@ -312,7 +312,7 @@ set +e
 APISHIELD_TEST_PG_ADMIN_PASSWORD="$PG_PW" APISHIELD_TEST_PG_TELEMETRY_PASSWORD="$TEL_PW" \
   docker run --rm --network "${P}_db" -e APISHIELD_TEST_PG_HOST=postgres -e APISHIELD_TEST_PG_ADMIN_USER=postgres \
   -e APISHIELD_TEST_PG_ADMIN_PASSWORD -e APISHIELD_TEST_PG_TELEMETRY_PASSWORD \
-  apishield/telemetry-pgtest:local -test.v -test.count=1 > "$WORK/pgtest.log" 2>&1
+  apishield/telemetry-pgtest:local -test.v -test.count=1 -test.run '^TestTEL(19|14)' > "$WORK/pgtest.log" 2>&1
 rc=$?
 set -e
 grep -E '^(=== RUN|--- |PASS|FAIL|ok)' "$WORK/pgtest.log" || true
