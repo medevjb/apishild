@@ -29,7 +29,7 @@ Built as a static binary on a `scratch` image, uid 65532 (`infrastructure/docker
 
 ## Telemetry service (Go module `gateway/telemetry`, Phase 4)
 
-Checked on proxy.golang.org and Docker Hub on 2026-12-06 (ADR-0017). Not yet built; pins are confirmed when the module and images land.
+Checked on proxy.golang.org and Docker Hub on 2026-12-06 (ADR-0017). Built, tested and scanned in CI run 47638625840 (go matrix, gateway smoke incl. the observability profile).
 
 | Module / image | Pin |
 |---|---|
@@ -39,10 +39,11 @@ Checked on proxy.golang.org and Docker Hub on 2026-12-06 (ADR-0017). Not yet bui
 | github.com/jackc/pgx/v5 | v5.13.0 (COPY and batched upserts) |
 | prom/prometheus (optional `observability` profile) | v3.16.0-distroless |
 | grafana/grafana (optional `observability` profile) | 13.2.7 |
+| golang.org/x/vuln/cmd/govulncheck (CI, policy + telemetry) | v1.10.0 |
 
 Built as a static binary on a `scratch` image, uid 65532 (`infrastructure/docker/telemetry/Dockerfile`).
 
-Backend addition for OpenAPI import: `symfony/yaml` ^8.2 (v8.2.0 already resolved in `composer.lock` as a dev dependency; it becomes a direct `require`).
+Backend addition for OpenAPI import: `symfony/yaml` ^8.2 (v8.2.0, a direct `require` since Phase 4).
 
 ## Backend (Composer)
 

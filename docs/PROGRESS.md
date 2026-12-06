@@ -1,10 +1,68 @@
 # Progress
 
-## Current phase: 3 — security and traffic
+## Current phase: 4 — protocols and observability (V1 feature-complete)
 
-**Gate verdict: PASS in CI; local check pending.** Every Phase 3 gate item is proven against the full Compose stack (real Envoy v1.40.2, the Go policy service, Redis, Laravel) on GitHub's Ubuntu runner: run 47619658285, 17/17 jobs green including `ci-success`. OrbStack is still not installed here, so `make up` on the owner's Mac remains the one unrun check.
+**Gate verdict: PASS in CI; local check pending.** Every Phase 4 gate item is proven against the full Compose stack (Envoy v1.40.2, the Go policy service and the new Go telemetry receiver, Postgres, Redis, Laravel, Next.js) and the stand-alone gateway smoke stack on GitHub's Ubuntu runner: run 47638625840 (commit e79e86c), 18/18 jobs green including `ci-success`. OrbStack is still not installed here, so `make up` / `make demo` on the owner's Mac remain unrun locally.
 
-Last updated: 2026-12-06.
+Last updated: 2026-12-06. Owner decision this phase: OpenAPI import (FR-15) stays in Phase 4.
+
+### Phase 4 gate (PRD §11)
+| Gate item | Evidence | Result |
+|---|---|---|
+| A real request produces matching logs and counters | Playwright `phase4-observability.spec.ts` builds its own environment and sends a known mix through Envoy (100×200, 20×503, 17×404, GraphQL GET/POST, webhook, canary requests). Metrics equal it exactly (totals, every status class, per-route counts, `errors`, `error_rate`); request logs contain exactly one row per request; the request id is identical in the response header, at the upstream and in the log (TEL-11). Smoke check 14: Σ aggregates = request_logs per (minute, class), Σ buckets = count | Pass |
+| Sensitive fields redacted | A random canary in an API-key header, query string, bearer token, cookie, JWT and request body: absent from the request-log API, from a full `pg_dump --data-only` (≈257 KB) and from every container's logs (CI step), and from the telemetry tables and the telemetry/Envoy/policy logs (smoke TEL-02). Query strings are stored as a `has_query` flag only; hostile paths (CRLF, ANSI, JSON, 4 KiB) are stored literally and capped, raw 0xFF → Envoy 400; the UI renders them as text (Vitest TEL-04/FE-03) | Pass |
+| Metrics and filters accurate | Filters by request id, status, status class, route and method return exactly the matching rows; p50/p95/p99 appear only at ≥ 100 samples and lie inside their bucket bounds, otherwise `insufficient_samples` (a 3-request route proves it); another tenant gets 404 on logs and metrics (TEN-10); 10,000 distinct paths add no metric series (TEL-08: telemetry 14→14, Envoy 3933→3933) | Pass |
+| Demo works end to end | CI runs `scripts/demo-traffic.sh` (`make demo`) against the seeded acme storefront dev environment: 27 REST/GraphQL/webhook requests with the expected statuses, each logged exactly once (plus the readiness check). The analytics page shows the empty state before traffic and the real total after; the request inspector finds the request by id | Pass |
+| GraphQL and webhook passthrough | GraphQL GET and POST answered by the real upstream operation; webhook body byte-for-byte (64 KiB random, Content-Length and chunked, SHA-256 equal); > 1 MiB → upstream 413, logged (smoke 16/17, e2e) | Pass |
+| OpenAPI import | Preview returns proposals with the title and summaries verbatim as text; apply creates draft routes only (gateway still 404), audited; 58 Pest tests (`--filter=OpenApi`) cover size cap, YAML alias bomb (< 2 s, < 64 MiB), external/file `$ref` with zero network and filesystem access, depth, counts, cyclic refs, malformed input (OAS-01..13) | Pass |
+| Audit read API | Owner reads `openapi_import.applied`; a viewer gets 403; editors 403 (Pest RBAC matrix) | Pass |
+| Telemetry never blocks traffic; loss is visible | Receiver stopped: 200/200 requests answered, the 200 entries are lost (not re-delivered) and counted as `cluster.apishield_telemetry.upstream_cx_connect_fail`, which sets the node's `access_log.last_loss_at`; queue capacity 100 under 20,000 requests: all answered, 807 drops counted, invariant received = written + dropped, 13 MiB peak; Postgres paused 15 s: 300/300 answered, written + counted drops = 300, no duplicate request id | Pass |
+| Tests pass | 18/18 CI jobs: Pint, Larastan L8, composer audit, Pest 578 passed + 3 skipped, ESLint, tsc, Vitest 345, build, API contract, npm audit, Go ×5 incl. `gateway/telemetry` (gofmt, vet, race tests, build, govulncheck for policy and telemetry), gateway smoke (Phase 2–4, 116 PASS lines, Postgres integration TEL-14/19), stack + live gateway Pest (3 passed) + Playwright 27 passed (mobile skips by design) | Pass |
+
+### Security and isolation checks proven in CI
+- The telemetry receiver listens on no TCP/UDP port (checked in its network namespace), joins only the `db` network, and is reached by Envoy over the `telemetry-socket` volume (rw: telemetry, ro: Envoy, nobody else).
+- Its Postgres role `apishield_telemetry` can INSERT logs, upsert aggregates/stats and read three columns of `routes`; SELECT on users, API keys, audit logs, request logs or `routes.name`, UPDATE/DELETE/TRUNCATE and DDL all fail with 42501 (smoke 15, full-stack CI step, Pest TEL-14).
+- The observability listener (internal network, fixed address) serves only `GET /stats/prometheus` and `GET /telemetry/metrics`; every admin mutation and other path is 404 and Envoy keeps running. Grafana publishes only on 127.0.0.1, with no anonymous access, read-only and with no capabilities; the profile is off by default.
+- Identity in logs comes only from verified metadata (ext_authz `consumer_id`, jwt_authn `sub`); a client-sent `X-APIShield-Consumer-Id` is ignored.
+
+### Problems found and fixed during Phase 4 (from CI evidence)
+1. **Rewritten path logged.** On `prefix_rewrite` routes the log held the upstream path. In v1.40.2 the router only sets `x-envoy-original-path` when `suppress_envoy_headers` is off, and the rewrite mutates the logged `:path`. Fix: `set_filter_state` captures the client path before routing; nothing is forwarded upstream (GATEWAY_CONTRACT §14.6a).
+2. **Receiver outage invisible to Envoy's access-log counters.** Envoy counts entries as flushed even when the receiver is down. The heartbeat now also reads `upstream_cx_connect_fail` for the receiver cluster (migration `000510`, GATEWAY_CONTRACT §14.6b).
+3. **TEL-05 assumption.** grpc-go rejects invalid UTF-8 before the handler; the receiver still counts `messages_rejected`, and the test now matches that.
+4. **TEL-13 expectation.** Pausing Postgres need not cause drops (one in-flight batch commits after the pause). The check is now "no silent loss": written + counted drops = sent.
+5. **Time-bomb test.** A heartbeat test used fixed times from the morning of 2026-12-06 and failed once the wall clock passed the session lifetime; it now uses times relative to now.
+6. `psql --single-transaction` is ignored without `-f`; the telemetry role script reads SQL with `-f -`. Smaller CI-harness fixes: a `diff` aborting under `pipefail`, waiting for Postgres to report healthy after a pause, and the demo readiness request in the count.
+
+### Known limitations after Phase 4
+- No local `make up` / `make demo` evidence until OrbStack is installed.
+- Log entries produced while the receiver is down are lost (counted, not re-delivered); this is the availability trade-off (telemetry never blocks traffic).
+- No gateway request-body cap in V1: Envoy streams bodies; only upstream limits apply (the webhook upstream answers 413 above 1 MiB). PRD §10 asks to reject oversized requests; a Content-Length route check or buffer limit is a Phase 5 hardening item.
+- JWT `sub` and the user agent (≤ 256 chars) are stored for the 7-day log retention; client IPs are not.
+- Percentiles are bucket estimates (24 fixed bounds from 0.25 ms to 30 s); accuracy is the bucket width, shown in the UI.
+- Dashboard gaps:
+  - Request logs have no consumer name, no path text search and no live tail; the Overview has no service-health metric.
+  - Audit entries have no resource name; the actor filter lists at most 100 members.
+  - Time ranges are presets only; the gateway nodes table scrolls sideways at 1280–1440 px.
+  - Visual checks used a mock backend, though the e2e gate drives the inspector and analytics pages against the real stack.
+- OpenAPI import: a preview proposal for a path with no routable method lists all methods as `unsupported` (the schema requires ≥ 1 method); the 3 MiB body check runs after PHP has read the body (`post_max_size` is the outer limit).
+- The observability profile is proven in the smoke stack; it has not been started in the full Compose stack.
+- Carried over:
+  - Phase 3: the fixed-window burst; the GW-UP-06 rendering-only proof; deferred GW-KEY-05, N-hop XFF and secret references.
+  - Phase 3 backend and dashboard gaps.
+  - Envoy's own `x-envoy-external-address` reaching upstreams.
+  - GATEWAY_CONTRACT amendments awaiting approval (bootstrap `.json`, uid 65532).
+  - The untracked Laravel Boost files.
+
+### Next: Phase 5 — hardening and portfolio release (starts only on owner instruction)
+See PRD §11 for the Phase 5 scope and gate.
+
+---
+
+# Phase 3 record
+
+## Phase 3 — security and traffic
+
+**Gate verdict: PASS in CI** (run 47619658285, 17/17 jobs green).
 
 ### Phase 3 gate (PRD §11)
 | Gate item | Evidence | Result |
@@ -37,9 +95,6 @@ Last updated: 2026-12-06.
 - Backend gaps: no seeded JWT issuer; keys kept active during a rotation grace period count toward the 10-active-key limit; updating a CORS policy does not re-check the routes it is attached to; no real-TLS tests for the SSRF-safe JWKS client; README not yet updated for the policy service.
 - Dashboard contract gaps: policies and issuers return only `route_count`, not route ids; a stored inline JWKS cannot be read back; the default name for a rotated key is chosen in the browser; some error `details` shapes are assumed.
 - Carried from Phase 2: Envoy adds `x-envoy-external-address` upstream (not yet analysed); GATEWAY_CONTRACT amendments (bootstrap `.json`, uid 65532) await approval; the backend's untracked Boost `CLAUDE.md`/`AGENTS.md` await an owner decision.
-
-### Next: Phase 4 (starts only on owner instruction)
-See PRD §11 for the Phase 4 scope and gate.
 
 ---
 
