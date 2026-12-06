@@ -205,6 +205,14 @@ func (rawCodec) Name() string { return "proto" }
 
 // TEL-05: an undecodable message ends the stream and counts in
 // messages_rejected; the next stream is ingested normally.
+//
+// Real behaviour (grpc-go v1.85.0, stream.go serverStream.RecvMsg): the codec
+// rejects invalid UTF-8 in a proto3 string, and RecvMsg itself writes status
+// Internal ("grpc: failed to unmarshal the received message") before
+// returning the error. The handler still receives that error and counts it
+// (reject), but its InvalidArgument status is discarded because a status was
+// already sent. So the client sees Internal, and the counter moves shortly
+// after (it is incremented by the handler goroutine, hence waitFor).
 func TestTEL05UndecodableMessageRejected(t *testing.T) {
 	h := newALSHarness(t)
 	// identifier { log_name: "\xff" } — invalid UTF-8 in a proto3 string.
@@ -227,11 +235,15 @@ func TestTEL05UndecodableMessageRejected(t *testing.T) {
 	_ = cs.CloseSend()
 	var out []byte
 	err = cs.RecvMsg(&out)
-	if err == nil || errors.Is(err, io.EOF) || status.Code(err) != codes.InvalidArgument {
-		t.Fatalf("undecodable message: %v", err)
+	if err == nil || errors.Is(err, io.EOF) || status.Code(err) != codes.Internal {
+		t.Fatalf("undecodable message: want Internal from grpc-go's codec, got %v", err)
 	}
-	if h.cnt.messagesRejected.Load() != 1 {
-		t.Fatalf("messages_rejected %d", h.cnt.messagesRejected.Load())
+	waitFor(t, "messages_rejected counted", func() bool { return h.cnt.messagesRejected.Load() == 1 })
+	waitFor(t, "stream_rejected logged", func() bool {
+		return strings.Contains(h.logs.String(), `"reason":"undecodable_message"`)
+	})
+	if h.cnt.received.Load() != 0 {
+		t.Fatalf("an undecodable message produced %d entries", h.cnt.received.Load())
 	}
 	// Envoy opens a new stream on its next flush: that one is ingested.
 	h.send(t, httpMsg(identifier(defaultLogName, "n1"), entry(t, time.Now())))

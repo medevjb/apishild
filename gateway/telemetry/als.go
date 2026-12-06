@@ -90,7 +90,11 @@ func (s *alsServer) StreamAccessLogs(stream accesslogv3.AccessLogService_StreamA
 			}
 			switch status.Code(r.err) {
 			case codes.Internal, codes.ResourceExhausted, codes.InvalidArgument:
-				// Undecodable or oversized message (TEL-05).
+				// Undecodable or oversized message (TEL-05). grpc-go's
+				// RecvMsg has already written its own status (Internal for a
+				// decoding failure, ResourceExhausted for a size violation),
+				// so the client sees that code, not the InvalidArgument
+				// returned here. The rejection is still counted and logged.
 				return s.reject("undecodable_message")
 			}
 			return nil // client went away (Canceled, Unavailable, ...)
