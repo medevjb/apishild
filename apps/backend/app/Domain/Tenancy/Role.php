@@ -40,6 +40,15 @@ enum Role: string
     }
 
     /**
+     * Owners and admins read the organization's audit log: it holds members' IP addresses,
+     * user agents and membership changes (API.md §15.7, ADR-0017 §29).
+     */
+    public function canReadAuditLog(): bool
+    {
+        return $this === self::Owner || $this === self::Admin;
+    }
+
+    /**
      * Rank used for the `role` sort: owner first.
      */
     public function rank(): int

@@ -27,4 +27,9 @@ final class OrganizationPolicy
     {
         return $user->roleIn($organization->id)?->canManageProjects() ?? false;
     }
+
+    public function viewAuditLogs(User $user, Organization $organization): bool
+    {
+        return $user->roleIn($organization->id)?->canReadAuditLog() ?? false;
+    }
 }
