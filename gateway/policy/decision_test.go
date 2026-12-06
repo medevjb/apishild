@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	authv3 "github.com/envoyproxy/go-control-plane/envoy/service/auth/v3"
 )
 
 // PS-01: one test per GATEWAY_CONTRACT §13.9 decision-table row, against a
@@ -25,6 +27,53 @@ func assertRow(t *testing.T, s Store, ce map[string]string, opts []reqOpt, statu
 	if status != 200 && d.Decision != "deny" {
 		t.Fatalf("decision %q for status %d", d.Decision, status)
 	}
+	assertConsumerMetadata(t, resp, status == 200 && ce["auth"] == "api_key")
+}
+
+// assertConsumerMetadata (§14.13): an allowed api_key check carries exactly
+// {"consumer_id": <the validated consumer>}; every other response carries no
+// dynamic metadata at all.
+func assertConsumerMetadata(t *testing.T, resp *authv3.CheckResponse, want bool) {
+	t.Helper()
+	md := resp.GetDynamicMetadata()
+	if !want {
+		if md != nil {
+			t.Fatalf("unexpected dynamic metadata %v", md)
+		}
+		return
+	}
+	if len(md.GetFields()) != 1 || md.GetFields()["consumer_id"].GetStringValue() != tConsumer {
+		t.Fatalf("dynamic metadata %v, want {consumer_id: %s}", md, tConsumer)
+	}
+	if resp.GetOkResponse().GetDynamicMetadata() != nil {
+		t.Fatal("deprecated OkHttpResponse.dynamic_metadata must not be used")
+	}
+}
+
+// PS-01 §14.13 row: consumer_id metadata on an api_key allow (with and
+// without rate limiting), never on other auth modes or on any deny.
+func TestPS01ConsumerMetadata(t *testing.T) {
+	assertRow(t, storeWithValidRecord(t), ctxAPIKey(), key(), 200, "ok")
+	assertRow(t, storeWithValidRecord(t), withRL(ctxAPIKey(), "5", "60", "consumer"), key(), 200, "ok")
+	ip := withRL(map[string]string{"env": tEnv, "route": tRoute, "auth": "none"}, "5", "60", "ip")
+	assertRow(t, newFakeStore(), ip, []reqOpt{withSource("10.1.2.3")}, 200, "ok")
+	jwt := []reqOpt{withJWT(t, map[string]any{"iss": "https://idp.example.com/", "sub": "u1"})}
+	assertRow(t, newFakeStore(), ctxJWTConsumer(), jwt, 200, "ok")
+	// Denies: 401 (no key), 429, 503 (store down, invalid context).
+	assertRow(t, newFakeStore(), ctxAPIKey(), nil, 401, "key_missing")
+	s := storeWithValidRecord(t)
+	s.pttl = 1_000
+	ce := withRL(ctxAPIKey(), "1", "60", "consumer")
+	assertRow(t, s, ce, key(), 200, "ok")
+	resp, _, _ := run(t, s, checkReq(ce, key()...))
+	if httpStatus(t, resp) != 429 {
+		t.Fatalf("want 429, got %d", httpStatus(t, resp))
+	}
+	assertConsumerMetadata(t, resp, false)
+	down := storeWithValidRecord(t)
+	down.getErr = errInjected
+	assertRow(t, down, ctxAPIKey(), key(), 503, "redis_unavailable")
+	assertRow(t, newFakeStore(), map[string]string{}, nil, 503, "context_invalid")
 }
 
 func storeWithValidRecord(t *testing.T) *fakeStore {

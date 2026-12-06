@@ -503,7 +503,7 @@ result "gw-ip-host-port-mapping: request from the runner host is seen as $REMOTE
 
 echo "== GW-IP-04: IPv6 rules (dual-stack network, IPv6 listener variant of the bootstrap)"
 dc --profile ipv6 up -d client-6 >/dev/null || fail "could not create the IPv6 test network"
-python3 - "$PWD/gateway/envoy/bootstrap.json" "$WORK/bootstrap-v6.json" <<'PY'
+python3 - "$WORK/bootstrap-noobs.json" "$WORK/bootstrap-v6.json" <<'PY'
 import json, sys
 b = json.load(open(sys.argv[1]))
 l = b["static_resources"]["listeners"][0]

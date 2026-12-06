@@ -1,9 +1,12 @@
 #!/usr/bin/env bash
-# Gateway smoke test: proves the Envoy side of GATEWAY_CONTRACT §12 (Phase 2)
-# and the data-plane side of §13 (Phase 3: policy service, Redis, jwt_authn via
-# ECDS, rbac, cors, health checks, retries) against a real Envoy v1.40.2, the
-# real policy service and a real Redis (no backend). Needs docker + compose v2,
-# curl, python3, openssl, sha256sum. Run from anywhere:
+# Gateway smoke test: proves the Envoy side of GATEWAY_CONTRACT §12 (Phase 2),
+# the data-plane side of §13 (Phase 3: policy service, Redis, jwt_authn via
+# ECDS, rbac, cors, health checks, retries) and of §14 (Phase 4: access-log
+# service, telemetry receiver, Postgres role, request ids, passthrough,
+# observability listener) against a real Envoy v1.40.2, the real policy
+# service, the real telemetry receiver, a real Redis and a real Postgres (no
+# backend). Needs docker + compose v2, curl, python3, openssl, sha256sum. Run
+# from anywhere:
 #
 #   gateway/envoy/ci/smoke.sh            # build, test, tear down
 #   KEEP=1 gateway/envoy/ci/smoke.sh     # leave the stack up afterwards
@@ -46,6 +49,12 @@ shapw() { printf '%s' "$1" | sha256sum | cut -d' ' -f1; }
 } > "$WORK/redis.acl"
 chmod 0644 "$WORK/redis.acl"
 export SMOKE_PEPPER="$PEPPER" SMOKE_POLICY_PASSWORD="$POLICY_PW" SMOKE_ADMIN_PASSWORD="$ADMIN_PW" SMOKE_REDIS_ACL="$WORK/redis.acl"
+# --- Phase 4 (GATEWAY_CONTRACT §14.9, §14.11): Postgres superuser, the
+# apishield_telemetry role, Grafana admin.
+PG_PW=$(openssl rand -hex 24)
+TEL_PW=$(openssl rand -hex 24)
+GRAFANA_PW=$(openssl rand -hex 24)
+export SMOKE_PG_PASSWORD="$PG_PW" SMOKE_TELEMETRY_PASSWORD="$TEL_PW" SMOKE_GRAFANA_PASSWORD="$GRAFANA_PW"
 
 dc() { docker compose -f "$F" -p "$P" "$@"; }
 pass() { echo "PASS  $*"; }
@@ -56,11 +65,13 @@ fail() {
   echo "--- envoy logs:" >&2; dc logs --no-color --tail=150 envoy >&2 || true
   echo "--- policy logs:" >&2; dc logs --no-color --tail=60 policy >&2 || true
   echo "--- redis logs:" >&2; dc logs --no-color --tail=20 redis >&2 || true
+  echo "--- telemetry logs:" >&2; dc logs --no-color --tail=60 telemetry >&2 || true
+  echo "--- postgres logs:" >&2; dc logs --no-color --tail=20 postgres smoke-db-init >&2 || true
   exit 1
 }
 cleanup() {
   docker rm -f "${P}-noearly" "${P}-envoy6" >/dev/null 2>&1 || true
-  if [[ "${KEEP:-0}" != 1 ]]; then dc --profile ipv6 down -v --remove-orphans >/dev/null 2>&1 || true; fi
+  if [[ "${KEEP:-0}" != 1 ]]; then dc --profile ipv6 --profile observability down -v --remove-orphans >/dev/null 2>&1 || true; fi
   rm -rf "$WORK"
 }
 trap cleanup EXIT
@@ -96,6 +107,19 @@ dc build --pull
 IMG=apishield/envoy:local
 PIMG=apishield/policy:local
 docker build -q --target redistest -f infrastructure/docker/policy/Dockerfile -t apishield/policy-redistest:local gateway/policy >/dev/null
+docker build -q --target pgtest -f infrastructure/docker/telemetry/Dockerfile -t apishield/telemetry-pgtest:local gateway/telemetry >/dev/null
+# Variants of the bootstrap started with `docker run` outside the compose
+# networks cannot bind the §14.2.4 observability address (172.30.9.2), which
+# only the compose `observability` network provides; they drop that listener.
+python3 - "$PWD/gateway/envoy/bootstrap.json" "$WORK/bootstrap-noobs.json" <<'PY'
+import json, sys
+b = json.load(open(sys.argv[1]))
+ls = b["static_resources"]["listeners"]
+assert [l["name"] for l in ls] == ["apishield_http", "apishield_observability"], [l["name"] for l in ls]
+b["static_resources"]["listeners"] = ls[:1]
+json.dump(b, open(sys.argv[2], "w"), indent=2)
+PY
+chmod 0644 "$WORK/bootstrap-noobs.json"
 
 echo "== 0. static validation of the bootstrap with the §6.1 empty files"
 docker run --rm --entrypoint /usr/local/bin/envoy \
@@ -109,7 +133,7 @@ pass "image runs as 65532:65532"
 echo "== §12 item 2b. Envoy behaviour with cds.json/rds.json MISSING (launcher bypassed)"
 set +e
 timeout 25 docker run --rm --entrypoint /usr/local/bin/envoy --tmpfs /var/lib/apishield/envoy-config \
-  "$IMG" -c /etc/apishield/envoy/bootstrap.json >"$WORK/missing.log" 2>&1
+  -v "$WORK/bootstrap-noobs.json:/ci/bootstrap.json:ro" "$IMG" -c /ci/bootstrap.json >"$WORK/missing.log" 2>&1
 rc=$?
 set -e
 if [[ $rc == 124 ]]; then result "item2-missing-files: Envoy KEPT RUNNING with missing files (timeout)";
@@ -240,14 +264,13 @@ expect_status 200 -H "Host: $H" "$GW/hooks/_receipts"
 expect_status 404 -H "Host: $H" -X PUT "$GW/hooks/github"
 pass "webhook raw body byte-exact (sha256), method matcher enforced"
 
-echo "== access log: JSON on stdout, no query strings"
+echo "== access log: no stdout access log any more (§14.2.2 replaces it with the gRPC ALS), no query strings"
 expect_status 200 -H "Host: $H" "$GW/api/echo?secret=s3cr3t-q"
-sleep 1
-logs=$(dc logs --no-color envoy)
-grep -q '"request_id"' <<<"$logs" || fail "no JSON access log lines on stdout"
-! grep -q 's3cr3t-q' <<<"$logs" || fail "query string leaked into access log"
-pass "access log is JSON and omits query strings (req_without_query formatter works)"
-result "access-log-path-field: $(grep -o '"path":"[^"]*echo"' <<<"$logs" | tail -1)"
+sleep 1.5
+logs=$(dc logs --no-color --no-log-prefix envoy)
+! grep -q 's3cr3t-q' <<<"$logs" || fail "query string reached Envoy's stdout"
+! grep -qE '^\{.*"(request_id|authority|duration_ms)"' <<<"$logs" || fail "a JSON access-log line is still written to Envoy's stdout"
+pass "Envoy stdout carries no access-log JSON and no query string (entries go only to the telemetry ALS)"
 
 echo "== §12 item 1 again: a second move (v2) is picked up"
 publish "$FIX/cds-v2.json" cds.json
@@ -284,7 +307,7 @@ expect_status 200 -H "Host: $H" "$GW/v2api/echo"
 pass "restart reuses the socket path and reloads the files on disk"
 
 echo "== §12 item 6. external x-envoy-* ignored even WITHOUT early header removal"
-python3 - "$PWD/gateway/envoy/bootstrap.json" "$WORK/bootstrap-noearly.json" <<'PY'
+python3 - "$WORK/bootstrap-noobs.json" "$WORK/bootstrap-noearly.json" <<'PY'
 import json, sys
 b = json.load(open(sys.argv[1]))
 hcm = b["static_resources"]["listeners"][0]["filter_chains"][0]["filters"][0]["typed_config"]
@@ -315,6 +338,13 @@ result "item6-names-seen-upstream-without-early-removal: $(dc exec -T writer sh 
 # ============================================================================
 # shellcheck source=gateway/envoy/ci/smoke-p3.sh
 source "$CI/smoke-p3.sh"
+
+# ============================================================================
+# Phase 4 (GATEWAY_CONTRACT §14): telemetry, request ids, passthrough,
+# observability. Same stack, same helpers.
+# ============================================================================
+# shellcheck source=gateway/envoy/ci/smoke-p4.sh
+source "$CI/smoke-p4.sh"
 
 echo
 echo "ALL GATEWAY SMOKE CHECKS PASSED"

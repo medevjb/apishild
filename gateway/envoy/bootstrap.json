@@ -52,6 +52,14 @@
                   "xff_num_trusted_hops": 0,
                   "generate_request_id": true,
                   "preserve_external_request_id": false,
+                  "always_set_request_id_in_response": true,
+                  "request_id_extension": {
+                    "typed_config": {
+                      "@type": "type.googleapis.com/envoy.extensions.request_id.uuid.v3.UuidRequestIdConfig",
+                      "pack_trace_reason": false,
+                      "use_request_id_for_trace_sampling": false
+                    }
+                  },
                   "normalize_path": true,
                   "merge_slashes": true,
                   "path_with_escaped_slashes_action": "REJECT_REQUEST",
@@ -106,33 +114,26 @@
                   },
                   "access_log": [
                     {
-                      "name": "envoy.access_loggers.stdout",
+                      "name": "envoy.access_loggers.http_grpc",
                       "typed_config": {
-                        "@type": "type.googleapis.com/envoy.extensions.access_loggers.stream.v3.StdoutAccessLog",
-                        "log_format": {
-                          "json_format": {
-                            "ts": "%START_TIME%",
-                            "request_id": "%REQ(X-REQUEST-ID)%",
-                            "authority": "%REQ(:AUTHORITY)%",
-                            "method": "%REQ(:METHOD)%",
-                            "path": "%REQ_WITHOUT_QUERY(X-ENVOY-ORIGINAL-PATH?:PATH)%",
-                            "status": "%RESPONSE_CODE%",
-                            "flags": "%RESPONSE_FLAGS%",
-                            "duration_ms": "%DURATION%",
-                            "bytes_in": "%BYTES_RECEIVED%",
-                            "bytes_out": "%BYTES_SENT%",
-                            "route": "%ROUTE_NAME%",
-                            "cluster": "%UPSTREAM_CLUSTER%"
-                          },
-                          "formatters": [
-                            {
-                              "name": "envoy.formatter.req_without_query",
-                              "typed_config": {
-                                "@type": "type.googleapis.com/envoy.extensions.formatter.req_without_query.v3.ReqWithoutQuery"
-                              }
+                        "@type": "type.googleapis.com/envoy.extensions.access_loggers.grpc.v3.HttpGrpcAccessLogConfig",
+                        "common_config": {
+                          "log_name": "apishield_http",
+                          "transport_api_version": "V3",
+                          "grpc_service": {
+                            "envoy_grpc": {
+                              "cluster_name": "apishield_telemetry"
                             }
-                          ]
-                        }
+                          },
+                          "buffer_flush_interval": "1s",
+                          "buffer_size_bytes": 16384
+                        },
+                        "additional_request_headers_to_log": [
+                          "content-type"
+                        ],
+                        "additional_response_headers_to_log": [
+                          "content-type"
+                        ]
                       }
                     }
                   ],
@@ -212,6 +213,102 @@
             ]
           }
         ]
+      },
+      {
+        "name": "apishield_observability",
+        "address": {
+          "socket_address": {
+            "address": "172.30.9.2",
+            "port_value": 9902
+          }
+        },
+        "per_connection_buffer_limit_bytes": 32768,
+        "filter_chains": [
+          {
+            "filters": [
+              {
+                "name": "envoy.filters.network.http_connection_manager",
+                "typed_config": {
+                  "@type": "type.googleapis.com/envoy.extensions.filters.network.http_connection_manager.v3.HttpConnectionManager",
+                  "stat_prefix": "apishield_observability",
+                  "codec_type": "HTTP1",
+                  "normalize_path": true,
+                  "merge_slashes": true,
+                  "path_with_escaped_slashes_action": "REJECT_REQUEST",
+                  "server_name": "apishield",
+                  "server_header_transformation": "OVERWRITE",
+                  "route_config": {
+                    "name": "apishield_observability_routes",
+                    "virtual_hosts": [
+                      {
+                        "name": "observability",
+                        "domains": [
+                          "*"
+                        ],
+                        "routes": [
+                          {
+                            "name": "obs_envoy_stats",
+                            "match": {
+                              "path": "/stats/prometheus",
+                              "headers": [
+                                {
+                                  "name": ":method",
+                                  "string_match": {
+                                    "exact": "GET"
+                                  }
+                                }
+                              ]
+                            },
+                            "route": {
+                              "cluster": "apishield_admin",
+                              "timeout": "5s"
+                            }
+                          },
+                          {
+                            "name": "obs_telemetry_metrics",
+                            "match": {
+                              "path": "/telemetry/metrics",
+                              "headers": [
+                                {
+                                  "name": ":method",
+                                  "string_match": {
+                                    "exact": "GET"
+                                  }
+                                }
+                              ]
+                            },
+                            "route": {
+                              "cluster": "apishield_telemetry_metrics",
+                              "timeout": "5s"
+                            }
+                          },
+                          {
+                            "name": "obs_deny",
+                            "match": {
+                              "prefix": "/"
+                            },
+                            "direct_response": {
+                              "status": 404
+                            }
+                          }
+                        ]
+                      }
+                    ]
+                  },
+                  "http_filters": [
+                    {
+                      "name": "envoy.filters.http.router",
+                      "typed_config": {
+                        "@type": "type.googleapis.com/envoy.extensions.filters.http.router.v3.Router",
+                        "suppress_envoy_headers": true
+                      }
+                    }
+                  ]
+                }
+              }
+            ]
+          }
+        ]
       }
     ],
     "clusters": [
@@ -237,6 +334,83 @@
                     "address": {
                       "pipe": {
                         "path": "/var/run/apishield-policy/policy.sock"
+                      }
+                    }
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      },
+      {
+        "name": "apishield_telemetry",
+        "type": "STATIC",
+        "connect_timeout": "0.250s",
+        "typed_extension_protocol_options": {
+          "envoy.extensions.upstreams.http.v3.HttpProtocolOptions": {
+            "@type": "type.googleapis.com/envoy.extensions.upstreams.http.v3.HttpProtocolOptions",
+            "explicit_http_config": {
+              "http2_protocol_options": {}
+            }
+          }
+        },
+        "load_assignment": {
+          "cluster_name": "apishield_telemetry",
+          "endpoints": [
+            {
+              "lb_endpoints": [
+                {
+                  "endpoint": {
+                    "address": {
+                      "pipe": {
+                        "path": "/var/run/apishield-telemetry/als.sock"
+                      }
+                    }
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      },
+      {
+        "name": "apishield_admin",
+        "type": "STATIC",
+        "connect_timeout": "0.250s",
+        "load_assignment": {
+          "cluster_name": "apishield_admin",
+          "endpoints": [
+            {
+              "lb_endpoints": [
+                {
+                  "endpoint": {
+                    "address": {
+                      "pipe": {
+                        "path": "/var/run/apishield/envoy-admin.sock"
+                      }
+                    }
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      },
+      {
+        "name": "apishield_telemetry_metrics",
+        "type": "STATIC",
+        "connect_timeout": "0.250s",
+        "load_assignment": {
+          "cluster_name": "apishield_telemetry_metrics",
+          "endpoints": [
+            {
+              "lb_endpoints": [
+                {
+                  "endpoint": {
+                    "address": {
+                      "pipe": {
+                        "path": "/var/run/apishield-telemetry/metrics.sock"
                       }
                     }
                   }

@@ -1,0 +1,23 @@
+# APIShield Prometheus (GATEWAY_CONTRACT §14.11; profile `observability`).
+# Both jobs scrape Envoy's observability listener on the internal
+# `observability` network; it serves only these two read-only paths
+# (§14.2.4). Core analytics never read Prometheus (TEL-21).
+#
+# fallback_scrape_protocol: Prometheus 3 refuses a scrape whose Content-Type
+# it cannot map to a protocol. The receiver sends `text/plain; version=0.0.4`;
+# the fallback only applies if Envoy's admin handler sends a bare or unknown
+# media type. Gateway smoke check 20 asserts both targets are `up`.
+global:
+  scrape_interval: 15s
+  scrape_timeout: 5s
+scrape_configs:
+  - job_name: envoy
+    metrics_path: /stats/prometheus
+    fallback_scrape_protocol: PrometheusText0.0.4
+    static_configs:
+      - targets: ["172.30.9.2:9902"]
+  - job_name: telemetry
+    metrics_path: /telemetry/metrics
+    fallback_scrape_protocol: PrometheusText0.0.4
+    static_configs:
+      - targets: ["172.30.9.2:9902"]
