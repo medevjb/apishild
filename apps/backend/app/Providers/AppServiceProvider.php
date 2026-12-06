@@ -95,6 +95,16 @@ class AppServiceProvider extends ServiceProvider
             return Limit::perMinute($perMinute)->by('configurations:'.($user instanceof User ? $user->id : $request->ip()));
         });
 
+        // OpenAPI import parses up to 1 MiB in the request (ADR-0017 §35): preview + apply
+        // share 10 requests per minute per user.
+        RateLimiter::for('openapi-imports', static function (Request $request): Limit {
+            /** @var int $perMinute */
+            $perMinute = config('apishield.openapi_import_rate_limit_per_minute', 10);
+            $user = $request->user();
+
+            return Limit::perMinute($perMinute)->by('openapi-imports:'.($user instanceof User ? $user->id : $request->ip()));
+        });
+
         RateLimiter::for('login', static function (Request $request): Limit {
             /** @var int $perMinute */
             $perMinute = config('apishield.auth.login_per_ip_per_minute', 30);

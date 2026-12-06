@@ -86,6 +86,22 @@ final class RouteRules
      */
     public static function assertNoCollision(string $environmentId, array $state, ?string $exceptId = null): void
     {
+        $conflicts = self::collisions($environmentId, $state, $exceptId);
+
+        if ($conflicts !== []) {
+            throw ApiException::routeConflict($conflicts);
+        }
+    }
+
+    /**
+     * The routes that the state would collide with (the `route_conflict` details items),
+     * sorted by route id. Used by assertNoCollision() and by the OpenAPI import preview.
+     *
+     * @param  array{methods: list<string>, path_match: string, path: string, priority: int}  $state
+     * @return list<array{route_id: string, name: string, priority: int, path_match: string, path: string, overlapping_methods: list<string>}>
+     */
+    public static function collisions(string $environmentId, array $state, ?string $exceptId = null): array
+    {
         $candidates = GatewayRoute::query()
             ->where('environment_id', $environmentId)
             ->where('priority', $state['priority'])
@@ -112,9 +128,7 @@ final class RouteRules
             }
         }
 
-        if ($conflicts !== []) {
-            throw ApiException::routeConflict($conflicts);
-        }
+        return $conflicts;
     }
 
     /**

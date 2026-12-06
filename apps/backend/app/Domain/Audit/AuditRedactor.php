@@ -16,9 +16,10 @@ final class AuditRedactor
         'organization' => ['id', 'name', 'slug', 'version', 'created_at', 'updated_at'],
         'membership' => ['id', 'organization_id', 'user_id', 'role', 'version', 'created_at', 'updated_at'],
         'project' => ['id', 'organization_id', 'name', 'slug', 'description', 'version', 'created_at', 'updated_at', 'deleted_at'],
-        'environment' => ['id', 'organization_id', 'project_id', 'name', 'slug', 'description', 'version', 'created_at', 'updated_at', 'deleted_at'],
+        // The import members appear only on openapi_import.applied rows (DOMAIN_MODEL §7.7).
+        'environment' => ['id', 'organization_id', 'project_id', 'name', 'slug', 'description', 'version', 'created_at', 'updated_at', 'deleted_at', 'document_sha256', 'openapi_version', 'title', 'path_prefix', 'service_id', 'route_ids'],
         'service' => ['id', 'organization_id', 'environment_id', 'name', 'description', 'protocol', 'connect_timeout_ms', 'request_timeout_ms', 'targets', 'health_check', 'version', 'created_at', 'updated_at', 'deleted_at'],
-        'route' => ['id', 'organization_id', 'environment_id', 'service_id', 'name', 'description', 'methods', 'path_match', 'path', 'priority', 'prefix_rewrite', 'auth', 'jwt_issuer_id', 'policy_ids', 'retries', 'version', 'created_at', 'updated_at', 'deleted_at'],
+        'route' => ['id', 'organization_id', 'environment_id', 'service_id', 'name', 'description', 'methods', 'path_match', 'path', 'priority', 'prefix_rewrite', 'auth', 'jwt_issuer_id', 'policy_ids', 'retries', 'version', 'created_at', 'updated_at', 'deleted_at', 'source', 'document_sha256'],
         'consumer' => ['id', 'organization_id', 'environment_id', 'name', 'description', 'version', 'created_at', 'updated_at', 'deleted_at'],
         // api_key rows carry only the documented members (DOMAIN_MODEL §6.11); never the
         // digest, pepper or raw key.

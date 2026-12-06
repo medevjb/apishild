@@ -6,6 +6,7 @@ use App\Models\Consumer;
 use App\Models\GatewayPolicy;
 use App\Models\JwtIssuer;
 use App\Models\Project;
+use Database\Seeders\DemoTenants;
 use Illuminate\Routing\Route as RoutingRoute;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Route;
@@ -95,10 +96,13 @@ function rbacTelemetryMatrix(array $gw): array
 
     $read = ['guest' => 401] + array_fill_keys(['owner', 'admin', 'editor', 'viewer'], 200);
     $audit = ['guest' => 401, 'owner' => 200, 'admin' => 200, 'editor' => 403, 'viewer' => 403];
+    $importStatus = static fn (int $ok): array => ['guest' => 401, 'owner' => $ok, 'admin' => $ok, 'editor' => $ok, 'viewer' => 403];
     $dev = $gw['dev'];
     $org = Tenants::org('acme');
     $log = $gw['request_log'];
     $row = $gw['audit_log'];
+    $import = static fn (string $actor): string => (string) json_encode(['openapi' => '3.1.0', 'info' => ['title' => 'Matrix', 'version' => '1'], 'paths' => ['/matrix-'.$actor => ['get' => ['operationId' => 'matrix-'.$actor]]]]);
+    $service = DemoTenants::gateway('acme')['services'][0]['id'];
 
     return [
         'GET|HEAD api/v1/environments/{environment}/request-logs' => [fn () => ['GET', "/api/v1/environments/{$dev}/request-logs", null], $read],
@@ -106,6 +110,10 @@ function rbacTelemetryMatrix(array $gw): array
         'GET|HEAD api/v1/environments/{environment}/metrics' => [fn () => ['GET', "/api/v1/environments/{$dev}/metrics", null], $read],
         'GET|HEAD api/v1/organizations/{organization}/audit-logs' => [fn () => ['GET', "/api/v1/organizations/{$org}/audit-logs", null], $audit],
         'GET|HEAD api/v1/audit-logs/{audit_log}' => [fn () => ['GET', "/api/v1/audit-logs/{$row}", null], $audit],
+        'POST api/v1/environments/{environment}/openapi-imports/preview' => [fn (string $actor) => ['POST', "/api/v1/environments/{$dev}/openapi-imports/preview", ['document' => $import($actor)]], $importStatus(200)],
+        'POST api/v1/environments/{environment}/openapi-imports/apply' => [fn (string $actor) => ['POST', "/api/v1/environments/{$dev}/openapi-imports/apply", [
+            'document' => $import($actor), 'document_sha256' => hash('sha256', $import($actor)), 'service_id' => $service, 'routes' => [['key' => 'exact:/matrix-'.$actor]],
+        ]], $importStatus(201)],
     ];
 }
 

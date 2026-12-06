@@ -12,6 +12,7 @@ use App\Http\Controllers\Api\GatewayNodeController;
 use App\Http\Controllers\Api\JwtIssuerController;
 use App\Http\Controllers\Api\MembershipController;
 use App\Http\Controllers\Api\MetricsController;
+use App\Http\Controllers\Api\OpenApiImportController;
 use App\Http\Controllers\Api\OrganizationController;
 use App\Http\Controllers\Api\PolicyController;
 use App\Http\Controllers\Api\ProjectController;
@@ -127,5 +128,9 @@ Route::prefix('v1')->name('api.v1.')->group(function (): void {
         Route::get('environments/{environment}/metrics', [MetricsController::class, 'show'])->name('metrics.show');
         Route::get('organizations/{organization}/audit-logs', [AuditLogController::class, 'index'])->name('audit-logs.index');
         Route::get('audit-logs/{audit_log}', [AuditLogController::class, 'show'])->name('audit-logs.show');
+        Route::middleware('throttle:openapi-imports')->group(function (): void {
+            Route::post('environments/{environment}/openapi-imports/preview', [OpenApiImportController::class, 'preview'])->name('openapi-imports.preview');
+            Route::post('environments/{environment}/openapi-imports/apply', [OpenApiImportController::class, 'apply'])->name('openapi-imports.apply');
+        });
     });
 });
