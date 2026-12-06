@@ -1,4 +1,4 @@
-# APIShield gateway contract (backend ↔ Envoy), Phases 2 and 3
+# APIShield gateway contract (backend ↔ Envoy), Phases 2, 3 and 4
 
 Status: **Phase 2 contract, locked before implementation.** The backend (renderer, reconciler,
 heartbeat) and the gateway (Envoy bootstrap, Compose wiring) both build against this document.
@@ -22,6 +22,12 @@ third file, `jwt.json`), Redis fixed-window rate limits, IP (`rbac`) and CORS po
 checks and retries. §13 amends §1.2 (write ordering), §3 (bootstrap filters and the policy
 cluster), §5 (renderer version 2), §7 (ECDS observation) and §8.3 (recovery). Where they differ,
 §13 wins for Phase 3.
+
+Scope (Phase 4, **§14**, [ADR-0017](adr/0017-phase4-telemetry-audit-import.md)): request logs and
+metrics through Envoy's gRPC Access Log Service and the Go telemetry receiver, the request-id rule,
+GraphQL and webhook passthrough, the optional observability listener, and a one-field policy-service
+change. §14 amends §3 (access log, request id), §11 (heartbeat), §13.1 (volumes), §13.2 (static
+clusters) and §13.7.4 (CheckResponse). There is no renderer change.
 
 ---
 
@@ -182,7 +188,7 @@ static_resources:
                   status: "%RESPONSE_CODE%"
                   request_id: "%REQ(X-REQUEST-ID)%"
               content_type: application/json                 # [CI] SubstitutionFormatString.content_type
-          # --- access log: stdout JSON (Phase 4 replaces with the telemetry pipeline) ---
+          # --- access log: stdout JSON (replaced in Phase 4 by gRPC ALS, §14.2.2) ---
           access_log:
           - name: envoy.access_loggers.stdout
             typed_config:
@@ -1339,6 +1345,8 @@ denied" **[V]**.
   No other header is ever set. The name is fixed and the value is a validated UUID (PS-04, T-PS-09).
 - `headers_to_remove`: `["x-api-key"]` on `auth=api_key` **[V field]**.
 - No `response_headers_to_add`, no `dynamic_metadata`.
+  > **Amendment (Phase 4, §14.13):** an allowed `auth=api_key` check also sets
+  > `CheckResponse.dynamic_metadata = {"consumer_id": "<uuid>"}` for telemetry attribution.
 
 **Deny** (`status.code = 7` PERMISSION_DENIED for 403/429, `16` UNAUTHENTICATED for 401, `14`
 UNAVAILABLE for 503; `denied_response`):
@@ -1890,3 +1898,696 @@ routes would reach the policy service without context and be denied with 503 (fa
 13. Health-check warming stays within the observe deadline. (GW-UP-08)
 14. Redis ACL: `%R~` read-only key permission; whether `HELLO`/`CLIENT SETINFO` are needed. (PS-08)
 15. The client address seen behind the Docker port mapping. (GW-IP-01)
+
+---
+
+## 14. Phase 4: telemetry, request IDs, passthrough, observability
+
+Status: **Phase 4 contract, locked before implementation** (lead decisions in
+[ADR-0017](adr/0017-phase4-telemetry-audit-import.md)). §1 to §13 still apply. Where this section
+amends them (§3 access log and request id, §11 heartbeat, §13.1 volumes, §13.2 clusters,
+§13.7.4 CheckResponse), it says so. Markers: **[V]** = checked on 2026-12-06 against the v1.40.2
+docs listed in §14.15; **[CI]** = not verified, so a gateway smoke check (§14.14) must confirm it
+before the Phase 4 gate. Each [CI] item names its fallback. Do not "fix" a [CI] item by guessing.
+
+Owners: the **gateway engineer** owns `gateway/envoy/bootstrap.json`, `gateway/telemetry/` (Go
+receiver, new module `apishield.local/telemetry`), the policy-service change (§14.13), the smoke
+stack, `infrastructure/docker/telemetry/` and `infrastructure/docker/observability/`, and hands the
+Compose blocks (§14.11) to the lead. The **backend engineer** owns the DOMAIN_MODEL §7 migrations,
+the heartbeat additions (§14.8), the read APIs, retention and import. The **lead** owns
+`compose.yaml`, `scripts/setup-secrets.sh` and `scripts/db/ensure-telemetry-role.sh` (§14.9).
+There is **no renderer change**: `renderer_version` stays 2 and nothing is republished.
+
+### 14.1 Processes, volumes, sockets, networks (additions to §1 and §13.1)
+
+| Item | Value |
+|---|---|
+| Telemetry container | `telemetry` (image `apishield/telemetry:local`, static Go binary `/usr/local/bin/apishield-telemetry`, scratch, `USER 65532:65532`, `read_only: true`, `cap_drop: [ALL]`, `no-new-privileges`) |
+| Telemetry socket volume | named volume `telemetry-socket`, mounted at `/var/run/apishield-telemetry` in `telemetry` (rw; copy-up gives `65532:65532 0755`, same technique as `policy-socket`) and in `envoy` (**ro**, `nocopy: true`). No other service mounts it. |
+| ALS socket | `/var/run/apishield-telemetry/als.sock`, mode `0666` (gRPC, HTTP/2). Access is restricted by the volume. |
+| Metrics socket | `/var/run/apishield-telemetry/metrics.sock`, mode `0666` (HTTP/1.1, `GET /telemetry/metrics` only, §14.10.4). Reached only through Envoy's observability listener (§14.2.4). |
+| Telemetry networks | `db` only. **No TCP listener of any kind.** |
+| Envoy networks | `edge`, `upstreams`, and **`observability`** with the fixed address `172.30.9.2` (§14.2.4). Envoy still never joins `db`, `cache` or `frontend`. |
+| Startup | `envoy` does **not** depend on `telemetry` (traffic must never wait for telemetry). `telemetry` depends on `postgres` healthy and `telemetry-db-init` completed. |
+
+### 14.2 Bootstrap changes (normative; amends §3 and §13.2)
+
+#### 14.2.1 Request id (HCM `apishield_http`; adds two fields, keeps the §3 ones)
+```json
+"generate_request_id": true,
+"preserve_external_request_id": false,
+"always_set_request_id_in_response": true,
+"request_id_extension": {
+  "typed_config": {
+    "@type": "type.googleapis.com/envoy.extensions.request_id.uuid.v3.UuidRequestIdConfig",
+    "pack_trace_reason": false,
+    "use_request_id_for_trace_sampling": false
+  }
+}
+```
+- Without `always_set_request_id_in_response` the id is returned "only if tracing is forced"
+  **[V]**. `pack_trace_reason` "alters the UUID to contain the trace sampling decision" and defaults
+  to true **[V]**; it is turned off so the id never changes after generation.
+- Whether the response header is also set on local replies (404 unknown host, 401/403/429/503
+  denials) is **[CI]** (smoke 18). Fallback: `local_reply_config` mappers add `x-request-id` from
+  `%REQ(X-REQUEST-ID)%` (the body already carries it).
+
+#### 14.2.2 Access log (replaces the §3 stdout logger; the `access_log` list is exactly this)
+```json
+"access_log": [
+  {"name": "envoy.access_loggers.http_grpc",
+   "typed_config": {
+     "@type": "type.googleapis.com/envoy.extensions.access_loggers.grpc.v3.HttpGrpcAccessLogConfig",
+     "common_config": {
+       "log_name": "apishield_http",
+       "transport_api_version": "V3",
+       "grpc_service": {"envoy_grpc": {"cluster_name": "apishield_telemetry"}},
+       "buffer_flush_interval": "1s",
+       "buffer_size_bytes": 16384
+     },
+     "additional_request_headers_to_log": ["content-type"],
+     "additional_response_headers_to_log": ["content-type"]
+   }}
+]
+```
+- `log_name` is "returned in `StreamAccessLogsMessage.Identifier`" **[V]**; the receiver rejects a
+  stream with any other name (§14.4).
+- `buffer_flush_interval` (default 1 s) and `buffer_size_bytes` (soft limit, default 16384; zero
+  disables batching) are written explicitly with their default values **[V]**.
+- `grpc_service.timeout` is **not** set: the access-log stream is long-lived, and a per-request
+  timeout would cut it. `grpc_stream_retry_policy` is not set: it only governs stream
+  establishment, and a failed batch is retried on the next flush anyway (§14.3).
+- No `filter` (every request is logged once, at stream end: "the HCM will flush exactly one access
+  log on stream close" **[V]**). No `filter_state_objects_to_log`, no `custom_tags`.
+- `additional_request_headers_to_log` lists only `content-type`; `user_agent` is a built-in field
+  **[V]**. `Authorization`, `Cookie`, `X-API-Key` and every other header value are never requested,
+  so they never leave Envoy.
+- Fields Envoy sends anyway and the receiver discards (§14.6): `downstream_remote_address`,
+  `downstream_direct_remote_address`, `referer`, `forwarded_for`, `authority`, the query part of
+  `path`, every metadata namespace except the two read in §14.6.
+- The JSON shape `{"envoy_grpc":{"cluster_name":…}}` and `@type` are checked by Envoy at start
+  (smoke 1).
+
+#### 14.2.3 Static clusters (amends §13.2: `static_resources.clusters` becomes exactly these four)
+`apishield_policy` (§13.2, unchanged) plus:
+```json
+{"name": "apishield_telemetry",
+ "type": "STATIC",
+ "connect_timeout": "0.250s",
+ "typed_extension_protocol_options": {
+   "envoy.extensions.upstreams.http.v3.HttpProtocolOptions": {
+     "@type": "type.googleapis.com/envoy.extensions.upstreams.http.v3.HttpProtocolOptions",
+     "explicit_http_config": {"http2_protocol_options": {}}
+   }},
+ "load_assignment": {"cluster_name": "apishield_telemetry", "endpoints": [{"lb_endpoints": [
+   {"endpoint": {"address": {"pipe": {"path": "/var/run/apishield-telemetry/als.sock"}}}}]}]}},
+{"name": "apishield_admin",
+ "type": "STATIC",
+ "connect_timeout": "0.250s",
+ "load_assignment": {"cluster_name": "apishield_admin", "endpoints": [{"lb_endpoints": [
+   {"endpoint": {"address": {"pipe": {"path": "/var/run/apishield/envoy-admin.sock"}}}}]}]}},
+{"name": "apishield_telemetry_metrics",
+ "type": "STATIC",
+ "connect_timeout": "0.250s",
+ "load_assignment": {"cluster_name": "apishield_telemetry_metrics", "endpoints": [{"lb_endpoints": [
+   {"endpoint": {"address": {"pipe": {"path": "/var/run/apishield-telemetry/metrics.sock"}}}}]}]}}
+```
+- The pipe + HTTP/2 pattern is proven by `apishield_policy` in Phase 3 (OUT-PS-01, PS-03).
+- Proxying from a listener to Envoy's **own** admin pipe is **[CI]** (smoke 19). Fallback: drop the
+  `/stats/prometheus` route and scrape only `/telemetry/metrics`; Envoy stats stay available to the
+  heartbeat job (§14.8).
+- These clusters are static, so no rendered route can name them: `apishield_` is not a
+  `svc_<hex>` name, and the renderer only emits `svc_` clusters (CFG-16).
+
+#### 14.2.4 Observability listener (new static listener; ADR-0017 §38)
+```json
+{"name": "apishield_observability",
+ "address": {"socket_address": {"address": "172.30.9.2", "port_value": 9902}},
+ "per_connection_buffer_limit_bytes": 32768,
+ "filter_chains": [{"filters": [{
+   "name": "envoy.filters.network.http_connection_manager",
+   "typed_config": {
+     "@type": "type.googleapis.com/envoy.extensions.filters.network.http_connection_manager.v3.HttpConnectionManager",
+     "stat_prefix": "apishield_observability",
+     "codec_type": "HTTP1",
+     "normalize_path": true,
+     "merge_slashes": true,
+     "path_with_escaped_slashes_action": "REJECT_REQUEST",
+     "server_name": "apishield",
+     "server_header_transformation": "OVERWRITE",
+     "route_config": {
+       "name": "apishield_observability_routes",
+       "virtual_hosts": [{
+         "name": "observability",
+         "domains": ["*"],
+         "routes": [
+           {"name": "obs_envoy_stats",
+            "match": {"path": "/stats/prometheus",
+                      "headers": [{"name": ":method", "string_match": {"exact": "GET"}}]},
+            "route": {"cluster": "apishield_admin", "timeout": "5s"}},
+           {"name": "obs_telemetry_metrics",
+            "match": {"path": "/telemetry/metrics",
+                      "headers": [{"name": ":method", "string_match": {"exact": "GET"}}]},
+            "route": {"cluster": "apishield_telemetry_metrics", "timeout": "5s"}},
+           {"name": "obs_deny",
+            "match": {"prefix": "/"},
+            "direct_response": {"status": 404}}
+         ]}]},
+     "http_filters": [{"name": "envoy.filters.http.router",
+                       "typed_config": {"@type": "type.googleapis.com/envoy.extensions.filters.http.router.v3.Router",
+                                        "suppress_envoy_headers": true}}]
+   }}]}]}
+```
+- The listener binds Envoy's fixed address on the internal `observability` network
+  (`172.30.9.0/24`, §14.11), so peers on `edge` or `upstreams` cannot reach it. It has no access
+  log (its requests never reach telemetry) and no tenant routes.
+- `path` matches the path "once the query string is removed", so `/stats/prometheus?filter=…`
+  still reaches the read-only stats handler. Admin mutations (`POST /quitquitquit`,
+  `/runtime_modify`, `/healthcheck/fail`, …) and dumps (`/config_dump`, `/clusters`) are 404
+  (smoke 19).
+- Envoy cannot start if `172.30.9.2` is not one of its addresses. Every Compose file that runs
+  this bootstrap (including `gateway/envoy/ci/compose.smoke.yaml`) must attach Envoy to the
+  `observability` network with that address. That a listener bound to a fixed container address
+  works under Docker/OrbStack is **[CI]** (smoke 1). Fallback: bind `0.0.0.0:9902` and add an
+  `envoy.filters.network.rbac` filter allowing only `direct_remote_ip` `172.30.9.0/24`.
+
+#### 14.2.5 Naming additions to §4
+
+| Envoy object | Name |
+|---|---|
+| Access log `log_name` | `apishield_http` |
+| Telemetry cluster (static) | `apishield_telemetry` |
+| Admin proxy cluster (static) | `apishield_admin` |
+| Telemetry metrics cluster (static) | `apishield_telemetry_metrics` |
+| Observability listener / route config | `apishield_observability` / `apishield_observability_routes` |
+
+### 14.3 ALS buffering, failure and loss accounting
+
+What Envoy does **[V]** (gRPC access logger and access-log stats docs, §14.15):
+- `log()` adds the entry to an in-memory buffer; the buffer is flushed every
+  `buffer_flush_interval` or when `buffer_size_bytes` is reached, "whichever comes first". The
+  request does not wait for the flush. The server's response "will never be sent", so Envoy never
+  waits for an acknowledgement.
+- Stats rooted at `access_logs.grpc_access_log.`: `logs_written` ("not dropped"; "does not imply
+  the logs have been flushed"), `logs_dropped` ("dropped due to network or application level back
+  up"), `grpc_entries_flushed` (written to the gRPC send buffer), `grpc_entries_flush_failed`
+  ("stream creation failure or stream above write buffer high-watermark"; such entries "may later
+  be counted in `grpc_entries_flushed` if the batch is retried successfully on the next flush
+  interval").
+
+What is not documented, and therefore **[CI]** (smoke 11, TEL-12): the size at which a backed-up
+buffer starts dropping, and whether entries buffered during an outage are delivered after the
+receiver returns. The smoke check records both. The contract does not depend on either: traffic
+must keep flowing, and loss must show up in `logs_dropped` and/or `grpc_entries_flush_failed`.
+
+Loss is counted in three places:
+
+| Where | Counter | Visible as |
+|---|---|---|
+| Envoy | `logs_dropped`, `grpc_entries_flush_failed` | heartbeat → `gateway_nodes.als_*` (§14.8) → `GatewayNodeStatus.access_log.last_loss_at`; Prometheus `/stats/prometheus` |
+| Receiver queue | `entries_dropped_queue_full` | `telemetry_ingestion_stats`; `TelemetryStatus.loss_detected`; `/telemetry/metrics` |
+| Receiver → Postgres | `entries_dropped_db_error`, `entries_commit_unknown` | same |
+
+Invariant per receiver process (asserted by TEL-06): `entries_received = entries_written +
+entries_unattributed + entries_invalid + entries_dropped_queue_full + entries_dropped_db_error +
+entries_commit_unknown + (entries still queued)`.
+
+### 14.4 gRPC service contract (telemetry receiver)
+- Service: `envoy.service.accesslog.v3.AccessLogService`, RPC `StreamAccessLogs(stream
+  StreamAccessLogsMessage) returns (StreamAccessLogsResponse)`, Go package
+  `github.com/envoyproxy/go-control-plane/envoy/service/accesslog/v3`. Entry type
+  `envoy.data.accesslog.v3.HTTPAccessLogEntry` (`.../envoy/data/accesslog/v3`).
+- Also registered on the same socket: `grpc.health.v1.Health` (§14.10.2).
+- Per stream: the **first** message must carry `identifier` ("sent only on the first message"
+  **[V]**) with `log_name == APISHIELD_TELEMETRY_EXPECTED_LOG_NAME` (default `apishield_http`) and a
+  `node.id` matching `^[A-Za-z0-9._-]{1,128}$`. Every message must carry `http_logs`; `tcp_logs`
+  is rejected. A violation ends the stream with `InvalidArgument` and `messages_rejected += 1`.
+- A message that fails protobuf decoding (for example a string field with invalid UTF-8) ends the
+  stream; `messages_rejected += 1`. Envoy opens a new stream on its next flush. Entries already
+  enqueued from earlier messages are kept.
+- The server never sends a response message. On SIGTERM it stops accepting new streams and closes
+  open ones with `OK` after draining (§14.5).
+- Server limits: `MaxRecvMsgSize` 4 MiB (Envoy batches are about 16 KiB), `MaxConcurrentStreams`
+  64 (Envoy opens about one stream per worker thread).
+- The receiver reads each entry once, maps it (§14.6) with a pure function, and then forgets the
+  original message. It never logs, persists or forwards the original.
+
+### 14.5 Receiver pipeline
+1. **Receive.** For each entry: map (§14.6). Invalid → `entries_invalid += 1`. Otherwise try a
+   **non-blocking** send into the bounded queue (capacity `APISHIELD_TELEMETRY_QUEUE_CAPACITY`,
+   default 10,000 mapped rows); if full, `entries_dropped_queue_full += 1`. The stream goroutine
+   never blocks on the database, so Envoy never sees back-pressure caused by Postgres.
+2. **Batch.** One writer goroutine takes up to `APISHIELD_TELEMETRY_BATCH_MAX_ENTRIES` (default
+   1,000) or whatever arrived within `APISHIELD_TELEMETRY_BATCH_MAX_WAIT_MS` (default 1,000) of the
+   first entry of the batch.
+3. **Attribute.** Route ids not in the cache are resolved in one query:
+   `SELECT id, environment_id, organization_id FROM routes WHERE id = ANY($1)`. Hits are cached
+   (LRU, `APISHIELD_TELEMETRY_ROUTE_CACHE_SIZE`, default 10,000; no expiry, because a route's
+   environment never changes and rows are never hard-deleted). Misses are cached negatively for
+   60 s. Entries whose route is unknown → `entries_unattributed += 1`, dropped.
+4. **Write**, one transaction:
+   `BEGIN` → `COPY request_logs (organization_id, environment_id, route_id, service_id, consumer_id,
+   jwt_sub, occurred_at, request_id, method, path, path_truncated, has_query, status, status_class,
+   duration_us, request_bytes, response_bytes, upstream_attempts, response_flags,
+   response_code_details, user_agent, request_content_type, response_content_type) FROM STDIN`
+   (binary, pgx `CopyFrom`) → `INSERT … ON CONFLICT … DO UPDATE` into `metric_aggregates` with rows
+   pre-aggregated from exactly the copied rows (DOMAIN_MODEL §7.2, §7.3) → upsert-add into
+   `telemetry_ingestion_stats` for the current minute (including counters carried over from
+   failed attempts) → `COMMIT`.
+5. **Failure.** If any step before `COMMIT` fails (or the route lookup fails): `ROLLBACK`, retry the
+   same batch after 250 ms, 1 s, 2 s (`APISHIELD_TELEMETRY_DB_RETRIES`, default 3). After the last
+   retry: `entries_dropped_db_error += n`, `batches_failed += 1`. If `COMMIT` itself returns an
+   error or the connection drops after `COMMIT` was sent: no retry, `entries_commit_unknown += n`
+   (a retry could duplicate rows). The queue keeps accepting (and dropping) while the writer
+   retries.
+6. **Heartbeat.** If no transaction committed in the last 30 s, the writer commits a stats-only
+   transaction for the current minute.
+7. **Shutdown.** SIGTERM: health `NOT_SERVING`, stop accepting streams, drain the queue for up to
+   5 s, commit, exit 0. Entries still queued after 5 s are counted as `entries_dropped_queue_full`
+   in the final transaction.
+
+Database client: pgx v5 `pgxpool`, `MaxConns 2`, connect timeout 2 s, `application_name =
+apishield-telemetry`, `statement_timeout` from the role (5 s), `sslmode=disable` (internal `db`
+network, as for the app). Bucket times use UTC.
+
+### 14.6 Entry → `request_logs` row (field by field)
+`e` = `HTTPAccessLogEntry`, `c` = `e.common_properties`, `q` = `e.request`, `r` = `e.response`,
+`md(ns)` = `c.metadata.filter_metadata[ns]`. "Truncate n" cuts at a rune boundary to at most n
+characters. "Clean" replaces U+0000 with U+FFFD (Postgres text cannot hold NUL). Any value that
+fails its rule makes the entry **invalid** unless the rule says NULL.
+
+| Column | Source | Rule |
+|---|---|---|
+| route_id | `c.route_name` | `^rt_[0-9a-f]{32}$` → UUID (8-4-4-4-12). Empty or other → **unattributed** (not invalid) |
+| environment_id, organization_id | `routes` lookup (§14.5 step 3) | unknown id → unattributed |
+| service_id | `c.upstream_cluster` | `^svc_[0-9a-f]{32}$` → UUID, else NULL |
+| consumer_id | `md("envoy.filters.http.ext_authz")["consumer_id"]` (string) | `^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`, else NULL |
+| jwt_sub | `md("envoy.filters.http.jwt_authn")["jwt_payload"]` (struct) `["sub"]` (string) | non-empty → clean, truncate 256; else NULL. No other claim is read |
+| occurred_at | `c.start_time` | required; within `[now − 24 h, now + 5 min]` |
+| request_id | `q.request_id` | canonical UUID text (36 chars, any version), stored lower-case |
+| method | `q.request_method` | `GET HEAD POST PUT DELETE CONNECT OPTIONS TRACE PATCH` → same; `METHOD_UNSPECIFIED` or other → `OTHER` |
+| path, has_query | `q.original_path` if non-empty, else `q.path` | `has_query` = the value contains `?`; cut at the first `?` and discard the rest **before any other processing**; result must start with `/` |
+| path_truncated | same | clean, truncate 1024; `true` iff truncated |
+| status, status_class | `r.response_code` | absent or 0 → `0` / `0`; `100..599` → value / `value / 100`; other → invalid |
+| duration_us | `c.duration` | µs, saturated at 2,147,483,647; absent → `c.time_to_last_downstream_tx_byte`; absent → 0 |
+| request_bytes | `q.request_body_bytes` | as is |
+| response_bytes | `r.response_body_bytes` | as is |
+| upstream_attempts | `c.upstream_request_attempt_count` | 0 → NULL ("omitted if never attempted" **[V]**); > 100 → 100 |
+| response_flags | `c.response_flags` | table below; codes of the true fields, sorted, comma-joined; none → `''` |
+| response_code_details | `r.response_code_details` | empty → NULL; matches `^[A-Za-z0-9_.{}\[\]:,-]{1,128}$` → as is; otherwise `unrecognized` |
+| user_agent | `q.user_agent` | empty → NULL; clean, truncate 256 |
+| request_content_type | `q.request_headers["content-type"]` | empty → NULL; clean, truncate 128 |
+| response_content_type | `r.response_headers["content-type"]` | empty → NULL; clean, truncate 128 |
+
+Response flag codes (Envoy's access-log short codes): `failed_local_healthcheck` LH,
+`no_healthy_upstream` UH, `upstream_request_timeout` UT, `local_reset` LR, `upstream_remote_reset`
+UR, `upstream_connection_failure` UF, `upstream_connection_termination` UC, `upstream_overflow` UO,
+`no_route_found` NR, `delay_injected` DI, `fault_injected` FI, `rate_limited` RL,
+`unauthorized_details` (any reason) UAEX, `rate_limit_service_error` RLSE,
+`downstream_connection_termination` DC, `upstream_retry_limit_exceeded` URX, `stream_idle_timeout`
+SI, `invalid_envoy_request_headers` IH, `downstream_protocol_error` DPE,
+`upstream_max_stream_duration_reached` UMSDR, `response_from_cache_filter` RFCF,
+`no_filter_config_found` NFCF, `duration_timeout` DT, `upstream_protocol_error` UPE,
+`no_cluster_found` NC, `overload_manager` OM, `dns_resolution_failure` DF,
+`downstream_remote_reset` DR.
+
+Notes:
+- **Which path is logged.** `normalize_path`/`merge_slashes` rewrite `:path` before routing, and a
+  route's `prefix_rewrite` rewrites it again before the upstream. `original_path` is the value of
+  `x-envoy-original-path` **[V]**, which the router sets on a rewrite; client copies of `x-envoy-*`
+  are removed by the early header mutation (§3), so a non-empty value is Envoy's. The logged path is
+  therefore the normalized, client-facing path. That `x-envoy-original-path` is set on
+  `prefix_rewrite` with `suppress_envoy_headers: true` is **[CI]** (smoke 10). Fallback: log `q.path`
+  and document that rewritten routes show the upstream path.
+- **Query strings.** The docs do not say whether `path` includes the query; Envoy's `:path` does, so
+  the receiver always cuts. A GraphQL `GET /graphql?query=…` is logged as `/graphql` with
+  `has_query = true`.
+- **Identity.** `consumer_id` and `jwt_sub` come only from dynamic metadata, which clients cannot
+  write. The `x-apishield-consumer-id` and `x-apishield-jwt-sub` request headers are never read by
+  the receiver.
+- **Discarded:** everything not in the table, in particular `downstream_remote_address`,
+  `downstream_direct_remote_address`, `forwarded_for`, `referer`, `authority`, `scheme`,
+  `tls_properties`, `filter_state_objects`, `custom_tags`, upstream addresses, every other metadata
+  namespace and every other JWT claim.
+
+### 14.7 Request-id rule (TEL-11; amends §3)
+One value per request, generated by Envoy (`generate_request_id: true`,
+`preserve_external_request_id: false`, Phase 2): a client `x-request-id` is replaced (GW-HDR-07).
+With §14.2.1 the same bytes appear in (a) the response header `x-request-id`, (b) the upstream
+request header `x-request-id` (Phase 2 behaviour, shown by the REST upstream's `/v1/echo`), (c)
+`q.request_id` in the ALS entry and therefore `request_logs.request_id`, (d) the policy-service log
+(§13.6.4 amendment), and (e) `error.request_id` in local-reply bodies. TEL-11 asserts (a) = (b) = (c).
+
+### 14.8 Heartbeat additions (backend; amends §11 and §7.1)
+The heartbeat's stats query adds
+`|access_logs\.grpc_access_log\.(logs_dropped|grpc_entries_flush_failed)` to its regex. On each
+successful observation it stores the two values in `gateway_nodes.als_logs_dropped` /
+`als_flush_failed`, and sets `als_last_loss_at = now()` when either value is greater than the stored
+one. A smaller value (Envoy restarted) replaces the baseline without setting `als_last_loss_at`.
+Absent counters (the logger has not been used since Envoy started) leave the columns unchanged.
+`GET /environments/{id}/gateway-nodes` exposes only `access_log.last_loss_at` (DOMAIN_MODEL §7.5).
+
+### 14.9 Postgres role `apishield_telemetry` (lead: `scripts/setup-secrets.sh`, `scripts/db/ensure-telemetry-role.sh`)
+- `setup-secrets.sh` adds `DB_TELEMETRY_PASSWORD` (`openssl rand -hex 24`) to `.env` if missing,
+  for new and existing `.env` files (same upgrade pattern as `REDIS_POLICY_PASSWORD`). It also adds
+  `GRAFANA_ADMIN_PASSWORD` for the observability profile.
+- The Compose one-shot `telemetry-db-init` (§14.11) runs `scripts/db/ensure-telemetry-role.sh` on
+  every `up`, after `migrate` completed, as the Postgres superuser over the `db` network. The
+  script reads the password with `\getenv` (never on a command line) and runs:
+```sql
+-- psql -v ON_ERROR_STOP=1 -d postgres   (\getenv telpw DB_TELEMETRY_PASSWORD; \getenv db APISHIELD_DB)
+SELECT format('CREATE ROLE apishield_telemetry LOGIN PASSWORD %L', :'telpw')
+WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'apishield_telemetry') \gexec
+ALTER ROLE apishield_telemetry WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT
+  NOREPLICATION NOBYPASSRLS CONNECTION LIMIT 8 PASSWORD :'telpw';
+ALTER ROLE apishield_telemetry SET statement_timeout = '5s';
+ALTER ROLE apishield_telemetry SET search_path = public;
+GRANT CONNECT ON DATABASE :"db" TO apishield_telemetry;
+-- psql -v ON_ERROR_STOP=1 --single-transaction -d "$APISHIELD_DB"
+GRANT USAGE ON SCHEMA public TO apishield_telemetry;
+REVOKE ALL ON ALL TABLES IN SCHEMA public FROM apishield_telemetry;   -- also revokes column grants
+REVOKE ALL ON ALL SEQUENCES IN SCHEMA public FROM apishield_telemetry;
+GRANT INSERT ON request_logs TO apishield_telemetry;
+GRANT SELECT, INSERT, UPDATE ON metric_aggregates, telemetry_ingestion_stats TO apishield_telemetry;
+GRANT SELECT (id, environment_id, organization_id) ON routes TO apishield_telemetry;
+```
+- The script is idempotent: re-running it re-applies exactly this set and resyncs the password
+  from `.env`. Migrations never create roles or grant to this role (`apishield_migrator` has no
+  `CREATEROLE`), and `infrastructure/docker/postgres/10-roles.sh` is unchanged.
+- `SELECT` on the two upsert tables is required because `ON CONFLICT DO UPDATE` reads the existing
+  row (Postgres `INSERT` privileges). `COPY … FROM` needs only `INSERT`. The phase-1 default
+  privileges give `apishield_app` `SELECT, INSERT, UPDATE, DELETE` on the new tables, which Laravel
+  needs for reads and retention.
+- TEL-14 asserts the resulting scope from inside the stack.
+
+### 14.10 Telemetry runtime contract
+
+#### 14.10.1 Configuration (environment variables; refuse to start on any invalid value)
+| Variable | Required | Default | Meaning |
+|---|---|---|---|
+| `APISHIELD_TELEMETRY_ALS_SOCKET` | no | `/var/run/apishield-telemetry/als.sock` | gRPC socket. An existing file is removed only if it is a socket; then `listen("unix")`, `chmod 0666` |
+| `APISHIELD_TELEMETRY_METRICS_SOCKET` | no | `/var/run/apishield-telemetry/metrics.sock` | HTTP metrics socket, same rules |
+| `APISHIELD_TELEMETRY_DB_HOST` | no | `postgres` | |
+| `APISHIELD_TELEMETRY_DB_PORT` | no | `5432` | `1..65535` |
+| `APISHIELD_TELEMETRY_DB_NAME` | **yes** | none | `${APISHIELD_DB}` |
+| `APISHIELD_TELEMETRY_DB_USER` | no | `apishield_telemetry` | |
+| `APISHIELD_TELEMETRY_DB_PASSWORD` | **yes** | none | `${DB_TELEMETRY_PASSWORD}` |
+| `APISHIELD_TELEMETRY_EXPECTED_LOG_NAME` | no | `apishield_http` | §14.4 |
+| `APISHIELD_TELEMETRY_QUEUE_CAPACITY` | no | `10000` | `100..100000` |
+| `APISHIELD_TELEMETRY_BATCH_MAX_ENTRIES` | no | `1000` | `1..5000` |
+| `APISHIELD_TELEMETRY_BATCH_MAX_WAIT_MS` | no | `1000` | `100..10000` |
+| `APISHIELD_TELEMETRY_DB_RETRIES` | no | `3` | `0..5` |
+| `APISHIELD_TELEMETRY_ROUTE_CACHE_SIZE` | no | `10000` | `100..100000` |
+| `APISHIELD_TELEMETRY_LOG_LEVEL` | no | `info` | `debug`, `info`, `warn`, `error` |
+
+Allowed Go dependencies: `google.golang.org/grpc` (with `grpc/health`),
+`github.com/envoyproxy/go-control-plane/envoy` (protos), `github.com/jackc/pgx/v5`. Pins in
+VERSIONS.md (Phase 4). Prometheus text is written with the standard library. Anything else needs
+the lead's approval (T-SUP-02). `govulncheck` runs in CI.
+
+#### 14.10.2 Health
+`grpc.health.v1.Health` on the ALS socket: service `""` is `SERVING` once both sockets listen and
+the configuration is valid, `NOT_SERVING` during shutdown. Health does **not** depend on Postgres
+(a database outage shows as `TelemetryStatus.unavailable` and drop counters, not a restart loop).
+`apishield-telemetry healthcheck` dials the socket, calls `Health/Check{service:""}` with a 1 s
+deadline and exits 0 iff `SERVING`. Compose: `test: ["CMD", "/usr/local/bin/apishield-telemetry", "healthcheck"]`.
+
+#### 14.10.3 Logging (LEAK-01, TEL-02)
+JSON lines on stdout: `ts`, `level`, `msg`, plus event fields. Events: `start` (the configuration
+without the password), `stream_opened` / `stream_closed` (`node_id`, `entries`), `stream_rejected`
+(`reason`), `batch_failed` (`attempt`, `sqlstate`, `constraint` — never the Postgres message or
+detail, which can contain row values), `summary` every 60 s (all counters). **Never logged**: any
+field of an entry (paths, user agents, identities, request ids), metadata, the password, DSNs.
+
+#### 14.10.4 Metrics endpoint (`metrics.sock`, HTTP/1.1)
+`GET /telemetry/metrics` → 200 `text/plain; version=0.0.4`; any other method or path → 404. Metrics,
+none with labels except `reason`:
+`apishield_telemetry_entries_received_total`, `…_entries_written_total`,
+`…_entries_unattributed_total`, `…_entries_invalid_total`,
+`…_entries_dropped_total{reason="queue_full"|"db_error"|"commit_unknown"}`,
+`…_messages_rejected_total`, `…_batches_written_total`, `…_batches_failed_total`,
+`…_queue_depth`, `…_queue_capacity`, `…_streams_active`, `…_last_write_timestamp_seconds`.
+No tenant, route, path or identity label exists (TEL-08).
+
+#### 14.10.5 Image (`infrastructure/docker/telemetry/Dockerfile`, build context `gateway/telemetry`)
+Same structure as the policy image: `golang:1.27.4-trixie` build stage (`CGO_ENABLED=0`,
+`-trimpath -ldflags="-s -w -buildid="`), `scratch` runtime, binary at
+`/usr/local/bin/apishield-telemetry`, directory `/var/run/apishield-telemetry` created
+`65532:65532 0755` for copy-up, `USER 65532:65532`, `STOPSIGNAL SIGTERM`, no shell, no `EXPOSE`.
+A `pgtest` target (CI only) builds the real-Postgres integration test binary (TEL-19).
+
+### 14.11 Compose blocks (gateway hands to the lead)
+```yaml
+  telemetry:
+    image: apishield/telemetry:local
+    pull_policy: build
+    build:
+      context: ./gateway/telemetry
+      dockerfile: ../../infrastructure/docker/telemetry/Dockerfile
+      target: runtime
+    restart: unless-stopped
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    read_only: true
+    mem_limit: 256m
+    environment:
+      APISHIELD_TELEMETRY_DB_NAME: ${APISHIELD_DB:-apishield}
+      APISHIELD_TELEMETRY_DB_PASSWORD: ${DB_TELEMETRY_PASSWORD:?run make setup}
+      APISHIELD_TELEMETRY_LOG_LEVEL: ${APISHIELD_TELEMETRY_LOG_LEVEL:-info}
+    networks: [db]                # Postgres only; Envoy reaches it through the socket
+    volumes:
+      - type: volume
+        source: telemetry-socket
+        target: /var/run/apishield-telemetry   # first mount copies up 65532:65532 0755
+    stop_grace_period: 10s
+    depends_on:
+      postgres:
+        condition: service_healthy
+      telemetry-db-init:
+        condition: service_completed_successfully
+    healthcheck:
+      <<: *healthcheck-defaults
+      test: ["CMD", "/usr/local/bin/apishield-telemetry", "healthcheck"]
+
+  telemetry-db-init:
+    image: postgres:18.7-trixie
+    restart: "no"
+    command: ["bash", "/scripts/ensure-telemetry-role.sh"]
+    environment:
+      PGHOST: postgres
+      PGUSER: ${POSTGRES_USER:-postgres}
+      PGPASSWORD: ${POSTGRES_PASSWORD:?run make setup}
+      APISHIELD_DB: ${APISHIELD_DB:-apishield}
+      DB_TELEMETRY_PASSWORD: ${DB_TELEMETRY_PASSWORD:?run make setup}
+    volumes:
+      - ./scripts/db:/scripts:ro
+    networks: [db]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    read_only: true
+    tmpfs: [/tmp]
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+
+  envoy:                          # additions only
+    volumes:
+      - type: volume
+        source: telemetry-socket
+        target: /var/run/apishield-telemetry
+        read_only: true
+        volume:
+          nocopy: true
+    networks:
+      edge: {}
+      upstreams: {}
+      observability:
+        ipv4_address: 172.30.9.2
+    # still no depends_on telemetry
+
+  prometheus:
+    profiles: [observability]
+    image: prom/prometheus:v3.16.0-distroless
+    restart: unless-stopped
+    command: ["--config.file=/etc/prometheus/prometheus.yml", "--storage.tsdb.path=/prometheus",
+              "--storage.tsdb.retention.time=7d", "--web.listen-address=0.0.0.0:9090"]
+    volumes:
+      - ./infrastructure/docker/observability/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus-data:/prometheus
+    networks: [observability]     # no published port
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    read_only: true
+
+  grafana:
+    profiles: [observability]
+    image: grafana/grafana:13.2.7
+    restart: unless-stopped
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?run make setup}
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES: "false"
+      GF_USERS_ALLOW_SIGN_UP: "false"
+    volumes:
+      - ./infrastructure/docker/observability/grafana/provisioning:/etc/grafana/provisioning:ro
+      - grafana-data:/var/lib/grafana
+    networks: [observability, observability-ui]
+    ports:
+      - "${APISHIELD_BIND_ADDRESS:-127.0.0.1}:${GRAFANA_PORT:-3001}:3000"
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    read_only: true
+    tmpfs: [/tmp]
+    depends_on:
+      prometheus:
+        condition: service_started
+
+networks:                         # additions
+  observability:
+    internal: true
+    ipam:
+      config:
+        - subnet: 172.30.9.0/24
+  observability-ui: {}            # non-internal: needed only to publish Grafana on loopback
+
+volumes:                          # additions
+  telemetry-socket: {}            # rw: telemetry. ro: envoy. Nobody else.
+  prometheus-data: {}
+  grafana-data: {}
+```
+`infrastructure/docker/observability/prometheus.yml` (gateway):
+```yaml
+global: {scrape_interval: 15s, scrape_timeout: 5s}
+scrape_configs:
+  - job_name: envoy
+    metrics_path: /stats/prometheus
+    static_configs: [{targets: ["172.30.9.2:9902"]}]
+  - job_name: telemetry
+    metrics_path: /telemetry/metrics
+    static_configs: [{targets: ["172.30.9.2:9902"]}]
+```
+Grafana provisioning: one Prometheus datasource (`http://prometheus:9090`), one dashboard
+(requests by Envoy cluster, telemetry received/written/dropped). Core analytics (dashboard pages,
+API) never read Prometheus; with the profile off nothing changes for them (TEL-21).
+Whether Grafana's image runs with `read_only: true` and `cap_drop: [ALL]` is **[CI]** (smoke 20);
+fallback: drop `read_only` for Grafana only, recorded in COMPOSE_INTEGRATION.
+
+### 14.12 GraphQL and webhook passthrough (FR-13, FR-14)
+- GraphQL and webhook upstreams are `http1` services; their routes are ordinary routes (ADR-0017
+  §31). Seed (both tenants' dev environments, Phase 2 rows): GraphQL route `/graphql` exact,
+  methods `[GET, POST]` (Phase 4 change from `[POST]`); webhook route `/webhooks` prefix, methods
+  `[POST]`. Neither has retries (the Phase 3 CHECK forbids retries on POST).
+- **Bodies.** No filter reads or buffers request bodies (`ext_authz` `with_request_body` unset,
+  §13.2; no `buffer` filter). The body reaches the upstream byte-for-byte for both `Content-Length`
+  and `Transfer-Encoding: chunked` requests (GW-FWD-05).
+- **Body size.** The gateway sets **no request-body cap** in V1 (ADR-0017 §32). The demo upstreams
+  reject bodies over 1 MiB (1,048,576 bytes) with 413; that response passes through the gateway and
+  is logged with `request_bytes` (GW-FWD-06). `per_connection_buffer_limit_bytes: 32768` stays a
+  flow-control buffer, not a cap. GW-DOS-03 is N/A while no route buffers.
+- **Wording (DOC-01).** Docs, seed descriptions and UI call this "GraphQL passthrough" or "HTTP
+  routing for GraphQL". Never "GraphQL security", "GraphQL protection", or anything that suggests
+  depth, complexity or schema checks (V2).
+
+### 14.13 Policy service change (amends §13.7.4)
+On **allow** with `auth=api_key`, the `CheckResponse` adds
+`dynamic_metadata = {"consumer_id": "<consumer uuid>"}` (a `google.protobuf.Struct` with one string
+field; the same validated UUID as the `x-apishield-consumer-id` header). Envoy emits it in the
+namespace `envoy.filters.http.ext_authz` **[V]**. `OkHttpResponse.dynamic_metadata` (deprecated) is
+not used. Nothing is added on deny or on other auth modes. That the metadata appears in
+`AccessLogCommon.metadata` is **[CI]** (smoke 9). Fallback: add `x-apishield-consumer-id` to
+`additional_request_headers_to_log` and read it from `q.request_headers` (safe because the early
+header mutation removes client copies, §3); update §14.6 by amendment. PS-01 gains one row
+asserting the metadata on allow and its absence on every deny.
+
+### 14.14 Gateway smoke checks (gateway engineer adds `gateway/envoy/ci/smoke-p4.sh`; each prints a `RESULT` line)
+Checks 1–3 and 19–21 can run in the stand-alone smoke stack (which must gain the `observability`
+network, a Postgres and the telemetry service). Checks 4–18 need Postgres, published configuration
+and the backend, so `smoke-p4.sh` also runs in the CI stack job (`compose.ci.yaml`, lead).
+1. Envoy starts with the §14.2 bootstrap; `/ready` is 200; no access-log JSON appears on Envoy's
+   stdout; the observability listener is bound on `172.30.9.2:9902`.
+2. `telemetry` has no TCP listener (a new `apishield-probe tcp-listeners --expect 0` run in the
+   container's network namespace reads `/proc/net/tcp` and `/proc/net/tcp6`) and is attached only
+   to `db`.
+3. Compose inspection: only `telemetry` (rw) and `envoy` (ro) mount `telemetry-socket`; a write
+   from the Envoy container into it fails.
+4. One request to a published route → within 10 s exactly one `request_logs` row; its `request_id`
+   equals the response header and the upstream-echoed `x-request-id` (TEL-11, TEL-01).
+5. `GET /v1/echo?api_key=CANARY7f3a…&q=1` → row `path = '/v1/echo'`, `has_query = true`; the canary
+   is absent from `request_logs`, telemetry logs and Envoy logs (TEL-02, gateway part).
+6. `Authorization: Bearer <canary JWT>`, `Cookie: s=CANARY…`, `X-API-Key: CANARY…` and a canary
+   body → no canary in any table or log (TEL-02, TEL-03).
+7. Paths with `%0d%0a`, `%1b[31m`, `"},{"x":` and a 4 KiB path → Envoy answers 400 or exactly one
+   row per request; the stored path is the literal text, truncated at 1024 with
+   `path_truncated = true` (TEL-04, gateway part). Record which encodings Envoy rejects.
+8. Unknown Host → no `request_logs` row; `entries_unattributed` increased (TEL-07).
+9. api_key route → `consumer_id` = the key's consumer; open route with a client
+   `X-Apishield-Consumer-Id` → `consumer_id IS NULL`; jwt route → `jwt_sub` = the token's `sub`
+   (TEL-23; [CI] §14.13).
+10. `prefix_rewrite` route → logged path is the client path ([CI] §14.6).
+11. `docker compose stop telemetry`; 200 requests → all answered by the upstream;
+    `logs_dropped + grpc_entries_flush_failed > 0` in Envoy stats; start telemetry → a new request
+    is logged within 10 s. Record whether outage entries arrived later (TEL-12; [CI] §14.3).
+12. `docker compose pause postgres` for 15 s with traffic → all requests answered; after unpause,
+    `entries_dropped_db_error + entries_dropped_queue_full > 0` in stats, no duplicate
+    `request_id` in `request_logs` (TEL-13).
+13. With `APISHIELD_TELEMETRY_QUEUE_CAPACITY=100`, 20,000 requests at concurrency 200 → receiver
+    memory stays under `mem_limit`, `entries_dropped_queue_full > 0`, and the §14.3 invariant holds
+    once the queue is empty (TEL-06).
+14. 100 × 200 and 37 mixed 4xx/5xx (`/v1/status/{code}`) on one route → 137 rows; summed
+    `metric_aggregates.request_count` = 137 with exact per-class counts; `Σ bucket_counts =
+    request_count` per row (TEL-09, TEL-19).
+15. As `apishield_telemetry`: `SELECT` on `users`, `api_keys`, `audit_logs`, `request_logs`,
+    `routes.name` → SQLSTATE 42501; `SELECT id, environment_id, organization_id FROM routes` works;
+    `UPDATE`/`DELETE`/`TRUNCATE request_logs` → 42501; `CREATE TABLE` → 42501 (TEL-14).
+16. GraphQL `POST /graphql` `{"query":"{ __typename }"}` and `GET /graphql?query=%7B__typename%7D`
+    → 200 from `upstream-graphql`; the GET row has `has_query = true` and no query text (GW-FWD-04).
+17. `POST /webhooks/github` with a 64 KiB random binary body, once with `Content-Length` and once
+    chunked → the upstream's `sha256` equals the client's; a 1 MiB + 1 byte body → 413 from the
+    upstream, row `status = 413` (GW-FWD-05, GW-FWD-06).
+18. A local reply (unknown Host 404) carries `x-request-id`, equal to `error.request_id` in its
+    body ([CI] §14.2.1).
+19. From a container on `observability`: `GET /stats/prometheus` → 200 Prometheus text;
+    `GET /telemetry/metrics` → 200; `POST /stats/prometheus`, `GET /config_dump`,
+    `POST /quitquitquit` → 404 and Envoy stays up. From an upstream container,
+    `172.30.9.2:9902` and `envoy:9902` do not connect (TEL-21).
+20. `docker compose config` without profiles lists no `prometheus`/`grafana`; with
+    `--profile observability`, Grafana binds only `127.0.0.1` and serves its login page (TEL-21).
+21. A request line with a raw `0xFF` byte in the path → Envoy 400, or an entry whose message is
+    rejected (`messages_rejected + 1`); a following normal request is still logged (TEL-05,
+    gateway part). Record which.
+
+### 14.15 Sources (Envoy v1.40.2 docs, fetched 2026-12-06) and [CI] checklist
+- gRPC access logger (`HttpGrpcAccessLogConfig`, `CommonGrpcAccessLogConfig`: `log_name`,
+  `buffer_flush_interval` default 1 s, `buffer_size_bytes` default 16384 soft limit, zero disables
+  batching, `grpc_stream_retry_policy` only for stream establishment, `custom_tags`,
+  `additional_request_headers_to_log`): https://www.envoyproxy.io/docs/envoy/v1.40.2/api-v3/extensions/access_loggers/grpc/v3/als.proto
+- ALS service (`StreamAccessLogsMessage`, identifier only on the first message,
+  `StreamAccessLogsResponse` "will never be sent"): https://www.envoyproxy.io/docs/envoy/v1.40.2/api-v3/service/accesslog/v3/als.proto
+- Entries (`HTTPAccessLogEntry`, `AccessLogCommon` incl. `metadata`, `route_name`, `duration`,
+  `upstream_request_attempt_count`, `ResponseFlags`; `HTTPRequestProperties.path`, `original_path`
+  = `x-envoy-original-path`, `request_id`, `request_headers`): https://www.envoyproxy.io/docs/envoy/v1.40.2/api-v3/data/accesslog/v3/accesslog.proto
+- Access-log statistics (`access_logs.grpc_access_log.logs_written|logs_dropped|grpc_entries_flushed|grpc_entries_flush_failed`):
+  https://www.envoyproxy.io/docs/envoy/v1.40.2/configuration/observability/access_log/stats
+- Substitution operators (`%PATH(NQ)%`, `%REQ_WITHOUT_QUERY%` deprecated, `%METADATA(ROUTE|VIRTUAL_HOST…)%`,
+  no virtual-host-name operator): https://www.envoyproxy.io/docs/envoy/v1.40.2/configuration/advanced/substitution_formatter
+- HCM (`always_set_request_id_in_response`, `request_id_extension`, `access_log_options`, one log at
+  stream close by default): https://www.envoyproxy.io/docs/envoy/v1.40.2/api-v3/extensions/filters/network/http_connection_manager/v3/http_connection_manager.proto
+- UUID request id (`pack_trace_reason`, `use_request_id_for_trace_sampling`):
+  https://www.envoyproxy.io/docs/envoy/v1.40.2/api-v3/extensions/request_id/uuid/v3/uuid.proto
+- `CheckResponse.dynamic_metadata` (namespace `envoy.filters.http.ext_authz`; `OkHttpResponse.dynamic_metadata`
+  deprecated): https://www.envoyproxy.io/docs/envoy/v1.40.2/api-v3/service/auth/v3/external_auth.proto
+- CustomTag (`value` uses access-log specifiers; considered and rejected for attribution):
+  https://www.envoyproxy.io/docs/envoy/v1.40.2/api-v3/type/tracing/v3/custom_tag.proto
+
+**Phase 4 [CI] checklist** (each needs a smoke check before the Phase 4 gate):
+1. Traffic is unaffected with the receiver stopped; which counters move; whether outage entries are
+   delivered later. (smoke 11, TEL-12)
+2. `always_set_request_id_in_response` on local replies. (smoke 18)
+3. `x-envoy-original-path` with `prefix_rewrite` and `suppress_envoy_headers`. (smoke 10)
+4. ext_authz dynamic metadata appears in the ALS entry under `envoy.filters.http.ext_authz`. (smoke 9)
+5. A listener bound to a fixed container address on OrbStack and the CI runner. (smoke 1)
+6. Proxying to Envoy's own admin pipe from a listener. (smoke 19)
+7. Raw non-UTF-8 bytes in the path: rejected by Envoy, or a rejected ALS message. (smoke 21)
+8. Grafana with `read_only` and no capabilities. (smoke 20)

@@ -27,6 +27,23 @@ Checked on 2026-12-05 against the official package registries (Packagist, npm, D
 
 Built as a static binary on a `scratch` image, uid 65532 (`infrastructure/docker/policy/Dockerfile`).
 
+## Telemetry service (Go module `gateway/telemetry`, Phase 4)
+
+Checked on proxy.golang.org and Docker Hub on 2026-12-06 (ADR-0017). Not yet built; pins are confirmed when the module and images land.
+
+| Module / image | Pin |
+|---|---|
+| github.com/envoyproxy/go-control-plane/envoy | v1.40.0 (ALS v3 API, same as the policy service) |
+| google.golang.org/grpc | v1.85.0 |
+| google.golang.org/protobuf | v1.36.12 |
+| github.com/jackc/pgx/v5 | v5.13.0 (COPY and batched upserts) |
+| prom/prometheus (optional `observability` profile) | v3.16.0-distroless |
+| grafana/grafana (optional `observability` profile) | 13.2.7 |
+
+Built as a static binary on a `scratch` image, uid 65532 (`infrastructure/docker/telemetry/Dockerfile`).
+
+Backend addition for OpenAPI import: `symfony/yaml` ^8.2 (v8.2.0 already resolved in `composer.lock` as a dev dependency; it becomes a direct `require`).
+
 ## Backend (Composer)
 
 | Package | Pin at scaffold time |

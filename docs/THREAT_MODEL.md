@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Status | **Phase 0 design draft.** Nothing described here is implemented or tested yet. |
+| Status | **Phase 0 design draft.** Nothing described here is implemented or tested yet. Phase 4 update (2026-12-06): §1.1, the diagram, TB-9, §6.9 T-FETCH-03/04, §6.10 (T-TEL-01..13), new §6.10a (T-AUD-01..03) and R-15, R-19..R-22 now follow ADR-0017; Phase 4 rows are designed, not yet implemented. |
 | Date | 2026-12-05 |
 | Owner | Security reviewer (this file), reviewed by the lead at each phase gate |
 | Inputs | `docs/APIShield-CLAUDE-PRD.md` (§3, §5, §6, §10, §11, §12), `docs/VERSIONS.md`, owner-approved architecture decisions of 2026-12-05 |
@@ -29,7 +29,8 @@ The V1 system described in PRD §1–§10 as constrained by the 2026-12-05 decis
 - One shared Envoy v1.40.2 gateway at `localhost:8080` serving all tenants, configured from filesystem dynamic config in a shared named volume; Envoy admin on an internal-only channel.
 - Go ext_authz (gRPC) policy service for API keys and policy decisions; Envoy-native `jwt_authn`, `cors`, `rbac`.
 - Rate limiting backed by Redis (mechanism chosen in the Phase 3 spike, see §7.2).
-- Telemetry: Envoy JSON access logs, batched ingestion into Postgres.
+- Telemetry (Phase 4, ADR-0017): Envoy's gRPC Access Log Service streams entries over a unix socket to a Go receiver, which writes redacted, batched rows into Postgres as a least-privilege role. Optional Prometheus/Grafana profile.
+- OpenAPI import (Phase 4): document text pasted or uploaded in the dashboard, parsed in the Laravel request with hard limits; never fetched.
 - Outbound fetches: JWKS (Phase 3), and later nothing else in V1 (OpenAPI import is local file upload only).
 - Future AI diagnostics module (V3), modelled now so V1 data handling does not block it.
 - The local developer workflow and supply chain (Composer, npm, Go modules, container images).
@@ -130,7 +131,7 @@ flowchart LR
   end
 
   VOL[["Named volume:<br/>Envoy dynamic config"]]
-  LOGV[["Access log output"]]
+  TELR["Telemetry receiver (Go)<br/>unix socket only, net: db"]
   AI["AI module (V3)<br/>read-only tools"]
 
   BR -- "TB-1 cookies, CSRF" --> DASH
@@ -149,8 +150,8 @@ flowchart LR
   PS -- "TB-6 key digests, counters" --> RD
   ENV -- "TB-7 proxied traffic" --> UP
   WRK -- "TB-8 SSRF-safe fetch" --> JWKS
-  ENV -- "TB-9 JSON access logs" --> LOGV
-  LOGV -- "TB-9 batched ingestion" --> WRK
+  ENV -- "TB-9 gRPC access logs (unix socket)" --> TELR
+  TELR -- "TB-9 batched COPY, role apishield_telemetry" --> PG
   AI -. "TB-10 redacted read-only (V3)" .-> PG
 ```
 
@@ -169,7 +170,7 @@ The policy service needs Redis, and Laravel needs Redis. Envoy and the upstreams
 | TB-6 | Envoy ↔ policy service (and policy service ↔ Redis) | Check requests with selected headers; allow/deny decisions | Internal, must be authenticated (PRD §3) |
 | TB-7 | Envoy ↔ upstreams | Proxied requests and responses | Upstreams untrusted |
 | TB-8 | Laravel ↔ external JWKS (and any future outbound fetch) | URLs from tenant admins; responses from the internet | SSRF and untrusted content |
-| TB-9 | Envoy → telemetry ingestion → Postgres/UI | Attacker-influenced log fields | Log content untrusted |
+| TB-9 | Envoy → telemetry receiver (unix socket) → Postgres → API/UI | Attacker-influenced log fields (path, user agent, JWT `sub`) | Log content untrusted; the receiver is the redaction boundary |
 | TB-10 | Data → AI module (V3) | Redacted logs, metrics, config | Untrusted content entering an LLM prompt |
 | TB-11 | Supply chain → build | Packages and images | Third-party code |
 
@@ -330,20 +331,36 @@ Columns: **ID**, **STRIDE** (S spoofing, T tampering, R repudiation, I informati
 |---|---|---|---|---|---|---|
 | T-FETCH-01 | I/E | **SSRF through the Laravel fetcher**: Laravel sits on the backend network next to Postgres, Redis, and possibly the admin channel, so an SSRF bug there reaches more than Envoy could. | SSRF-safe client: `https` only (except allowlisted demo IdP); port allowlist; resolve once, validate every address against the SSRF policy, then connect to the pinned address (e.g. cURL `CURLOPT_RESOLVE`) with Host/SNI set to the hostname; no redirects (or each hop revalidated, max 3); size cap (proposal 64 KiB for JWKS); connect 2 s / total 5 s timeouts; JSON content check; ignores `HTTP_PROXY` environment variables; sends no cookies or credentials. Preferably run fetches in a dedicated container on an egress-only network without access to internal services. | FR-06 / P3 | SSRF-08, SSRF-09, SSRF-10, SSRF-11, SSRF-14 | Fetcher bugs; container isolation limits impact if adopted. |
 | T-FETCH-02 | E | DNS rebinding for JWKS fetches. | See §7.1. | FR-06 / P3 | SSRF-09, SSRF-13 | Depends on option chosen. |
-| T-FETCH-03 | I/E | OpenAPI import triggers network fetches (remote `$ref`, URL import). | V1 imports uploaded files only; only local `#/` references allowed; external and relative-file `$ref` rejected without any network or filesystem access. | FR-15 / P4 | OAS-03 | Low. |
-| T-FETCH-04 | D/T | **Malicious OpenAPI documents**: oversized files, YAML alias bombs ("billion laughs"), deep nesting, cyclic references, huge numbers of paths, script/HTML in descriptions. | Size cap before parsing (proposal 1 MiB); YAML parser configured to refuse or limit aliases and anchors, plus a depth limit; cycle detection; max paths/operations; parsing in a queued job with memory and time limits; preview renders text only; import creates a draft that goes through normal validation and publish. | FR-15 / P4 | OAS-01, OAS-02, OAS-04 … OAS-09 | Parser vulnerabilities (dependency risk). |
+| T-FETCH-03 | I/E | OpenAPI import triggers network fetches (remote `$ref`, URL import). | V1 imports document text only (no URL import); every `$ref` not starting with `#/` is rejected by a whole-tree scan before any resolution; no HTTP client or filesystem call exists in the import path. | FR-15 / P4 | OAS-03 | Low. |
+| T-FETCH-04 | D/T | **Malicious OpenAPI documents**: oversized files, YAML alias bombs ("billion laughs"), custom tags, deep nesting, cyclic references, huge numbers of paths, script/HTML in descriptions. | 1 MiB cap checked before parsing; `symfony/yaml` with `PARSE_EXCEPTION_ON_ALIAS` (aliases rejected outright) and no custom tags; depth 64, 100,000 nodes, 500 paths, 1,000 operations; schemas never resolved, path-item refs resolved with a visited set; parsing in the request (bounded by those limits, OAS-02 < 2 s) and throttled to 10/min per user; nothing stored (stateless with a digest); preview text rendered as text only; apply creates draft routes through normal validation and collision checks, never publishes. | FR-15 / P4 | OAS-01 … OAS-13 | Parser vulnerabilities (dependency risk, `symfony/yaml`). |
 
 ### 6.10 Telemetry pipeline (TB-9)
 
-| ID | STRIDE | Threat | Mitigation (planned) | FR / phase | Verified by | Residual risk |
+Phase 4 mechanics: ADR-0017, GATEWAY_CONTRACT §14, DOMAIN_MODEL §7.
+
+| ID | STRIDE | Threat | Mitigation | FR / phase | Verified by | Residual risk |
 |---|---|---|---|---|---|---|
-| T-TEL-01 | I | Secrets in logs: `Authorization`, API key header, cookies, keys or tokens in query strings, bodies. | Access-log format is an allowlist of fields; no request or response headers logged except safe ones; query string removed or redacted by default; bodies never logged or stored; canary sweep. | FR-11 / P4 | TEL-01, TEL-02, TEL-03, LEAK-01 | Secrets embedded in URL paths by clients cannot be recognised generically (documented). |
-| T-TEL-02 | T | Log injection: CRLF, ANSI escapes, JSON fragments in paths or user agents creating fake entries or breaking parsers or the UI. | Envoy JSON formatter escapes values; ingestion parses one JSON object per line strictly, caps field lengths, rejects and counts malformed lines; UI renders text only; any CSV export neutralises leading `=`, `+`, `-`, `@`. | FR-11 / P4 | TEL-04, TEL-05 | Low. |
-| T-TEL-03 | I | Tenant misattribution or cross-tenant log visibility. | Tenant, environment and route IDs come from renderer-set route metadata in the log line, never from Host or path; unmatched requests belong to no tenant; logs API tenant-scoped. | FR-11, FR-12 / P4 | TEN-10, TEL-07, TEL-10 | Low. |
-| T-TEL-04 | D | Ingestion or storage exhaustion from request floods. | Bounded batch size and queue; drop with a counter exposed in the UI (no silent loss); retention. | FR-11 / P4 | TEL-06, PERF-TEL-01 | Dropped telemetry under extreme load (reported, not hidden). |
-| T-TEL-05 | T | Forged log entries written by another process. | Log output writable only by Envoy; ingester reads only. | FR-11 / P4 | OPS-04 | A host-level attacker can forge logs (AS-01). |
-| T-TEL-06 | I/D | Metrics labels containing raw paths (secrets, unbounded cardinality). | Labels are IDs and status classes only. | FR-12 / P4 | TEL-08 | Low. |
-| T-TEL-07 | R | Fabricated or hardcoded analytics. | Analytics derived from ingested logs only; demo traffic generated through the gateway; counts checked against requests actually sent. | FR-12 / P4 | TEL-09 | Low. |
+| T-TEL-01 | I | Secrets in logs: `Authorization`, API key header, cookies, keys or tokens in query strings, bodies. | Envoy is asked for no header values except `content-type` (and the built-in user agent); bodies never leave Envoy; the receiver cuts the query at the first `?` before any other processing and stores only `has_query`; the row is an allow-listed column set (DOMAIN_MODEL §7.1); canary sweep over tables, logs and both metrics endpoints. | FR-11 / P4 | TEL-01, TEL-02, TEL-03, TEL-18, LEAK-01 | Secrets embedded by clients in URL **paths** cannot be recognised generically (R-15). |
+| T-TEL-02 | T | Log injection: CRLF, ANSI escapes, JSON fragments in paths or user agents creating fake entries or breaking parsers or the UI. | Entries travel as protobuf, not text lines, so no field can start a new entry; values are stored as data in typed columns (NUL replaced); the UI renders text only; any CSV export neutralises leading `=`, `+`, `-`, `@`. | FR-11 / P4 | TEL-04, TEL-05, FE-03 | Low. |
+| T-TEL-03 | I | Tenant misattribution or cross-tenant log visibility. | Environment and organization come from the route id in Envoy's `route_name`, resolved against `routes` (an immutable mapping), never from Host, path or headers; unmatched requests are not stored; every API query filters by environment. | FR-11, FR-12 / P4 | TEN-10, TEL-07, TEL-10, TEL-22 | Low. |
+| T-TEL-04 | D | Ingestion or storage exhaustion from request floods (DoS via log volume). | Envoy buffers asynchronously and drops with counters instead of blocking traffic; the receiver uses a bounded queue (10,000), bounded batches (1,000 / 1 s), a 256 MiB container limit and a non-blocking enqueue; drops counted and surfaced (`loss_detected`, `access_log.last_loss_at`); 7-day log retention in bounded deletes. | FR-11 / P4 | TEL-06, TEL-12, TEL-13, TEL-15, PERF-TEL-01 | Dropped telemetry under extreme load (R-19, reported, not hidden). |
+| T-TEL-05 | S/T | Forged log entries written by another process. | The receiver has no TCP listener; its socket lives in `telemetry-socket`, mounted rw only by `telemetry` and ro only by `envoy`; streams must carry the expected `log_name`. | FR-11 / P4 | TEL-20, OPS-04 | A host-level attacker can forge entries (AS-01). |
+| T-TEL-06 | I/D | Metrics labels containing raw paths (secrets, unbounded cardinality). | Aggregates keyed by route id, minute and status class; the receiver's Prometheus output has no tenant, route or path labels. | FR-12 / P4 | TEL-08 | Low. |
+| T-TEL-07 | R | Fabricated or hardcoded analytics. | Rows written only by the receiver from Envoy entries; no seeder writes telemetry tables; demo traffic goes through the gateway; counts checked against requests sent. | FR-12 / P4 | TEL-09, TEL-19, DEMO-03 | Low. |
+| T-TEL-08 | E | **Receiver as a pivot**: a bug in the receiver (it parses attacker-influenced fields) gives code execution next to Postgres. | Go, no cgo, scratch image, uid 65532, read-only rootfs, no capabilities, `db` network only, no TCP listener, Postgres role limited to three insert/upsert tables plus three id columns of `routes`, connection limit 8. | FR-11 / P4 | TEL-14, TEL-20, SUP-03 (govulncheck for `gateway/telemetry`) | A compromised receiver can insert fake logs for any tenant and read route→environment ids (R-21). |
+| T-TEL-09 | I/E | **Telemetry DB role scope too wide** (reads tenant data, deletes logs, alters schema). | Role created and granted by an idempotent superuser one-shot with an explicit `REVOKE ALL` then exact `GRANT`s; no `DELETE`, no sequences, no DDL; password generated per install and passed via `\getenv`, not argv. | FR-11 / P4 | TEL-14 | Low. |
+| T-TEL-10 | I | **Personal data in logs**: JWT `sub` (often an email), user agents, client IPs; the full JWT payload and client address transit the receiver. | Only `sub` (≤ 256 chars) and the user agent (≤ 256) are stored; client IP, `referer`, `x-forwarded-for` and other claims are discarded in the mapping function and never logged; 7-day retention. | FR-11 / P4 | TEL-18, TEL-02 | Stored `sub` and user agent are personal data for 7 days (R-20). |
+| T-TEL-11 | I | Ingestion counts reveal other tenants' traffic volume. | Tenants see only a derived status (`ok`/`degraded`/`unavailable`, `loss_detected`) and the gateway node's `last_loss_at`; counts stay in the DB and on the operator-only Prometheus endpoints. | FR-11 / P4 | TEL-22, TEL-16 | Low (timing of loss is gateway-wide). |
+| T-TEL-12 | I/T | **Observability listener** exposes Envoy admin (config dump with all tenants' routes, `/quitquitquit`) or is reachable from upstreams. | Listener bound to Envoy's address on the internal `observability` network only; routes only `GET /stats/prometheus` and `GET /telemetry/metrics`, everything else 404; Prometheus not published; Grafana on loopback with a generated admin password; profile off by default. | FR-12 / P4 | TEL-21 | Anyone with Grafana admin sees gateway-wide stats with cluster ids (R-22). |
+| T-TEL-13 | D | A malformed or hostile ALS message stalls ingestion. | Decode errors end only that stream (Envoy reopens); per-entry validation; bounded message size (4 MiB) and stream count (64). | FR-11 / P4 | TEL-05 | Low. |
+
+### 6.10a Audit read API (TB-2)
+
+| ID | STRIDE | Threat | Mitigation | FR / phase | Verified by | Residual risk |
+|---|---|---|---|---|---|---|
+| T-AUD-01 | I | Lower-privileged members read other members' IP addresses, user agents and membership changes from the audit log. | Read access only for owner and admin (API.md §15.7); editors and viewers get 403. | FR-16 / P4 | AUD-07 | Low. |
+| T-AUD-02 | I | Cross-tenant or user-level rows through `GET /audit-logs/{id}` or filters. | Membership of the row's organization required (404 otherwise); rows with `organization_id IS NULL` never returned; filter IDs from other tenants match nothing. | FR-16 / P4 | AUD-07, AUD-08 | Low. |
+| T-AUD-03 | T | Stored `before`/`after` values (tenant-entered strings) rendered as HTML in the audit UI. | Rendered as data (JSON tree or text), never as HTML. | FR-16 / P4 | FE-03, AUD-06 | Low. |
 
 ### 6.11 AI module, V3 (TB-10)
 
@@ -458,7 +475,11 @@ Likelihood and impact are for the local portfolio deployment (H/M/L). "Review" i
 | R-12 | Envoy, Laravel, Next.js or Go vulnerabilities before patches exist. | T-GW-05, T-SUP-01 | M | H | Pinned versions, audits, upgrade cadence noted in VERSIONS.md. | Lead | P5 |
 | R-13 | JWKS rotation latency and stale keys. | T-JWT-08 | M | L | Documented refresh interval and max staleness. | Gateway | P3 |
 | R-14 | Stolen JWTs can be replayed until expiry. | T-JWT-09 | M | M | Out of scope; recommend short lifetimes. | n/a | n/a |
-| R-15 | Secrets embedded by clients in URL paths are logged. | T-TEL-01 | L | M | Documented; query strings redacted by default. | Backend | P4 |
+| R-15 | Secrets embedded by clients in URL paths are logged. | T-TEL-01 | L | M | Documented; query strings are never stored (`has_query` only). | Gateway | P4 |
+| R-19 | Telemetry drops entries under overload or while Postgres or the receiver is down, so analytics are a lower bound. | T-TEL-04 | M | L | Accepted; traffic is never blocked; loss is counted and shown (`loss_detected`, `access_log.last_loss_at`). | Gateway | P4 |
+| R-20 | JWT `sub` and user agents are personal data kept for the log retention period (default 7 days). | T-TEL-10 | M | L | Documented; retention configurable down to 1 day; no IPs stored. | Backend | P4 |
+| R-21 | A compromised telemetry receiver can insert fabricated log rows for any tenant and read route→environment ids. | T-TEL-08 | L | M | Accepted for local; minimal role, no network surface. | Gateway | P4 |
+| R-22 | The observability profile shows gateway-wide Envoy stats (cluster and route ids of all tenants) to whoever holds the Grafana admin password. | T-TEL-12 | L | L | Operator tool, off by default, loopback only. | Gateway | P4 |
 | R-16 | ~~Policy service reachable by any container on its network.~~ Resolved by ADR-0016: unix socket only, volume mounted into `envoy` and `policy` only. | T-PS-03 | L | L | CI asserts the mounts. | Gateway | P3 |
 | R-17 | Prompt injection influences AI recommendations. | T-AI-01 | M | L (read-only) | Human approval and revalidation required. | AI engineer | P6 |
 | R-18 | Screenshots or GIFs capture a one-time API key. | T-CFG-11, A-13 | M | L | Demo-labelled keys, revoked before capture is published (LEAK-04). | QA | P5 |

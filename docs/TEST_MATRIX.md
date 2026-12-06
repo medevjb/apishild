@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Status | **Phase 0 plan. No test in this document exists or has run yet.** Every row is "Planned". 2026-12-06: Phase 3 rows aligned with ADR-0016 / GATEWAY_CONTRACT §13 (new rows UPG-01, CFG-19, PS-06…08, KEY-10…12, GW-KEY-10, GW-EXT-01, GW-JWT-12…14, JWKS-U-01, GW-ECDS-01, GW-CORS-05/06, GW-IP-05, RL-U-02, GW-RL-09, GW-UP-08/09; GW-KEY-05 and the N-hop half of GW-IP-03 deferred). |
+| Status | **Phase 0 plan. No test in this document exists or has run yet.** Every row is "Planned". 2026-12-06: Phase 3 rows aligned with ADR-0016 / GATEWAY_CONTRACT §13 (new rows UPG-01, CFG-19, PS-06…08, KEY-10…12, GW-KEY-10, GW-EXT-01, GW-JWT-12…14, JWKS-U-01, GW-ECDS-01, GW-CORS-05/06, GW-IP-05, RL-U-02, GW-RL-09, GW-UP-08/09; GW-KEY-05 and the N-hop half of GW-IP-03 deferred). 2026-12-06: Phase 4 rows aligned with ADR-0017 / GATEWAY_CONTRACT §14 (owners and locations assigned; new rows TEL-12…23, OAS-10…13, GW-FWD-06, AUD-07/08, DEMO-03, FE-08; GW-DOS-03 N/A). |
 | Date | 2026-12-05 |
 | Owner | Security reviewer and QA (this file); each row names the role that implements the test |
 | Companion | `docs/THREAT_MODEL.md` (threat IDs map to the test IDs here), PRD §5, §10, §11, §12 |
@@ -147,16 +147,16 @@ Phase 1 gate (PRD §11): local Compose healthy; real login/logout; two tenants i
 | FR-08 | IP/CORS policies | GW-IP-01…04, GW-CORS-01…04, GW-HDR-04 | P3 |
 | FR-09 | Upstream reliability | GW-UP-01…07, HLTH-05, OUT-NET-01 | P3 |
 | FR-10 | Configuration lifecycle | CFG-01…18, OUT-ENVOY-01, OUT-ENVOY-02, OUT-WORKER-01 | P2 |
-| FR-11 | Logs | TEL-01…05, TEL-10, TEL-11, GW-HDR-07 | P4 |
-| FR-12 | Analytics | TEL-08, TEL-09, E2E-06 | P4 |
-| FR-13 | GraphQL passthrough | GW-FWD-04, DOC-01 | P4 |
-| FR-14 | Webhooks | GW-FWD-05 (V1 passthrough); WH-01…04 (V2 HMAC) | P4, P6 |
-| FR-15 | OpenAPI import | OAS-01…09 | P4 |
-| FR-16 | Audit | AUD-01…06 | P1 (write path), P4 (UI) |
+| FR-11 | Logs | TEL-01…07, TEL-10…16, TEL-18…21, TEL-23, GW-HDR-07, TEN-10 | P4 |
+| FR-12 | Analytics | TEL-08, TEL-09, TEL-17, TEL-19, TEL-22, E2E-06, FE-08 | P4 |
+| FR-13 | GraphQL passthrough | GW-FWD-04, GW-FWD-06, DOC-01 | P4 |
+| FR-14 | Webhooks | GW-FWD-05, GW-FWD-06 (V1 passthrough); WH-01…04 (V2 HMAC) | P4, P6 |
+| FR-15 | OpenAPI import | OAS-01…13 | P4 (owner decision 2026-12-06) |
+| FR-16 | Audit | AUD-01…08 | P1 (write path), P4 (read API, UI) |
 | FR-17 | Gateway health | HLTH-01…05, OUT-RECON-01 | P2–P3 |
 | FR-18 | Advanced protocols | PROTO-01…03 | P6 |
 | FR-19 | AI operations | AI-01…06 | P6 |
-| FR-20 | Local demo | DEMO-01, DEMO-02, TEN-12, E2E-01 | P1, P4 |
+| FR-20 | Local demo | DEMO-01…03, TEN-12, E2E-01 | P1, P4 |
 
 ---
 
@@ -172,7 +172,7 @@ Phase 1 rows are in §2 and are not repeated. Commands follow §1.4; the filter 
 | TEN-03 | Nested mismatch: `/environments/{envA}/routes/{routeOfEnvB}` (other tenant and same tenant, other environment) → 404 | F | P2 | backend | 404 for every nested route in the inventory |
 | TEN-09 | Hostname claims: two tenants claim the same hostname concurrently → exactly one succeeds (unique index on lower-cased host); case variants collide; wildcards, `localhost`, IP literals and dashboard/API hostnames rejected; conflict message does not name the owner | F | P2 | backend | one 201, one 409/422; reserved names 422 |
 | TEN-11 | Queued job for a resource whose tenant changed or which was deleted re-checks ownership and no-ops | F | P2 | backend | no cross-tenant write; job logged as skipped |
-| OPS-04 | Envoy mounts the config volume read-only; only the reconciler can write it; log output read-only for the ingester; no service mounts `docker.sock` | X/S | P2, P4 | security | compose inspection script passes; write attempt from Envoy container fails |
+| OPS-04 | Envoy mounts the config volume read-only; only the reconciler can write it; only `telemetry` (rw) and `envoy` (ro) mount `telemetry-socket` (Phase 4; no log file exists); no service mounts `docker.sock` | X/S | P2, P4 | security | compose inspection script passes; write attempt from Envoy container fails |
 | SVC-01 | Service CRUD validation: protocol enum, host syntax, port 1–65535, weights within bounds, timeouts within bounds | U + F | P2 | backend | invalid input → 422 with field errors |
 
 ### 4.2 SSRF (P2 upstreams, P3 JWKS)
@@ -239,8 +239,6 @@ Phase 1 rows are in §2 and are not repeated. Commands follow §1.4; the filter 
 | GW-FWD-01 | Publish a route, then curl the gateway: response comes from the sample upstream (Phase 2 gate) | G | P2 | gateway | 200 with upstream marker |
 | GW-FWD-02 | Host, path, method matching and priority behave as specified | G | P2 | gateway | each case routes to the expected upstream |
 | GW-FWD-03 | Route collision (same host + path + method) rejected deterministically | F | P2 | backend | 409 with the same error on repeat |
-| GW-FWD-04 | GraphQL POST and GET passthrough | G | P4 | gateway | upstream receives identical body |
-| GW-FWD-05 | Webhook passthrough preserves the raw body byte-for-byte | G | P4 | gateway | SHA-256 of body equal at upstream |
 | GW-HDR-01 | Client-sent `x-apishield-*` headers never reach the upstream; on authenticated routes they are replaced by gateway values | G | P2–P3 | security | echo upstream shows only gateway values |
 | GW-HDR-02 | Client-sent identity headers are invisible to ext_authz and rate limiting | G | P3 | security | policy-service test hook shows them absent; counters unchanged |
 | GW-HDR-03 | Client-sent `x-envoy-*` headers (`x-envoy-retry-on`, `x-envoy-max-retries`, `x-envoy-upstream-rq-timeout-ms`) have no effect | G | P2 | security | no retries, timeout unchanged |
@@ -269,7 +267,7 @@ Phase 1 rows are in §2 and are not repeated. Commands follow §1.4; the filter 
 | GW-SMUG-06 | HTTP/2 (h2c, if enabled) content-length mismatch on downgrade to HTTP/1.1 | G | P2 | security | stream reset/400; N/A recorded if h2 disabled |
 | GW-DOS-01 | Request headers above limit | G | P2 | gateway | 431 |
 | GW-DOS-02 | Slow headers (slowloris) | G | P2 | gateway | connection closed after `request_headers_timeout` |
-| GW-DOS-03 | Body above limit on a buffering route | G | P3 | gateway | 413 |
+| GW-DOS-03 | Body above limit on a buffering route | G | P3 | gateway | 413. **N/A while no route buffers** (ADR-0017 §32: no gateway body cap in V1); GW-FWD-06 covers the upstream cap |
 | GW-LEAK-01 | Local replies (404, 503, no healthy upstream, auth deny) use the generic envelope; no cluster names; server header overwritten | G | P2 | security | regex finds no internal names |
 
 ### 4.6 API keys and the policy service (P3)
@@ -372,36 +370,69 @@ Phase 1 rows are in §2 and are not repeated. Commands follow §1.4; the filter 
 
 ### 4.10 Telemetry, logs, analytics (P4)
 
-| ID | Test case | Level | Phase | Owner | Expected |
-|---|---|---|---|---|---|
-| TEL-01 | Log entry has request ID, route, status, duration, bytes; no `Authorization`, key header or cookies; query string redacted | G | P4 | backend | schema check passes |
-| TEL-02 | Canary key in header, query and JWT: absent from raw logs, `request_logs`, ingestion logs, metrics | G | P4 | security | zero matches |
-| TEL-03 | Canary in request body never stored | G | P4 | security | zero matches |
-| TEL-04 | Path with CRLF, ANSI escapes, JSON fragments → one entry, escaped; UI renders literally | G + E | P4 | security | pass |
-| TEL-05 | Malformed log line rejected and counted; ingestion continues | F | P4 | backend | counter +1; later lines ingested |
-| TEL-06 | Burst over batch cap → bounded memory; dropped count recorded and visible; retention deletes old rows | F + C | P4 | QA | pass |
-| TEL-07 | Requests matching no route are attributed to no tenant | G | P4 | backend | no tenant sees them |
-| TEL-08 | Metric labels are IDs/status classes; 10,000 random paths do not increase series count | G | P4 | backend | series count constant |
-| TEL-09 | Analytics equal requests actually sent (for example 100 × 200 and 37 × 4xx/5xx); percentiles shown only above the documented minimum sample | G + E | P4 | QA | exact counts |
-| TEL-10 | Log list pagination and filters bounded and tenant-scoped | F | P4 | backend | pass |
-| TEL-11 | Request ID equal in response header, log entry and upstream-received header | G | P4 | gateway | equal |
-| TEN-10 | Tenant A's gateway traffic appears only in tenant A's logs and metrics | G | P4 | security | tenant B sees zero |
-| E2E-06 | Analytics empty state with no traffic; populated after real traffic | E | P4 | frontend | pass |
-| DOC-01 | Docs and UI never describe GraphQL passthrough as GraphQL security | X | P4 | security | review checklist |
+Phase 4 contract: GATEWAY_CONTRACT §14, DOMAIN_MODEL §7, API.md §15, ADR-0017. "Where" names the
+file or suite the owner adds; `smoke-p4 N` is check N of GATEWAY_CONTRACT §14.14 (`gateway/envoy/ci/smoke-p4.sh`,
+run in the stack job).
+
+| ID | Test case | Level | Phase | Owner | Where | Expected |
+|---|---|---|---|---|---|---|
+| TEL-01 | Log row has request ID, route, status, duration, bytes; no `Authorization`, key header or cookie values; query string removed (`has_query` only) | U + G | P4 | gateway | `gateway/telemetry` mapping tests; smoke-p4 4, 5 | schema and values as §14.6 |
+| TEL-02 | Canary key in header, query and JWT: absent from `request_logs`, telemetry and Envoy logs, `/telemetry/metrics`, `/stats/prometheus`, metrics API | G | P4 | security | `tests/security/telemetry-canary.sh` + smoke-p4 5, 6 | zero matches |
+| TEL-03 | Canary in request body never stored | G | P4 | security | same | zero matches |
+| TEL-04 | Path with CRLF, ANSI escapes, JSON fragments → at most one row, stored literally; inspector renders it as text | G + E | P4 | security (G), frontend (E) | smoke-p4 7; Playwright `request-inspector.spec.ts` | one row; no injected DOM/console output |
+| TEL-05 | Invalid entry or unparseable stream message rejected and counted (`entries_invalid`, `messages_rejected`); later entries ingested | U + G | P4 | gateway | `gateway/telemetry` stream tests (fake client sends a bad message); smoke-p4 21 | counter +1; next entry written |
+| TEL-06 | Burst over queue capacity → bounded memory; `entries_dropped_queue_full` > 0; §14.3 invariant holds; `meta.telemetry.loss_detected` true for the window | C | P4 | QA | smoke-p4 13 + API assertion | pass |
+| TEL-07 | Requests matching no route are stored for no tenant (`entries_unattributed` +1, no row) | U + G | P4 | gateway | mapping tests; smoke-p4 8 | no row; counter +1 |
+| TEL-08 | Labels are IDs/status classes only: 10,000 random paths under one prefix route add no `metric_aggregates` rows beyond (route, minute, class) and no Prometheus series | G | P4 | gateway | smoke-p4 (extension of 14) | row and series counts constant |
+| TEL-09 | Metrics API equals requests actually sent (100 × 200 and 37 × 4xx/5xx); percentiles `null` + `insufficient_samples` below 100 observations, present at ≥ 100 | G + E | P4 | QA | smoke-p4 14 + Pest live group; Playwright `analytics.spec.ts` | exact counts |
+| TEL-10 | Request-log list pagination and filters bounded and tenant-scoped (limit 1..100, window ≤ 31 d, foreign IDs match nothing, other tenant's environment 404) | F | P4 | backend | `tests/Feature/RequestLogsTest.php` | pass |
+| TEL-11 | Request ID equal in response header, log row and upstream-received header | G | P4 | gateway | smoke-p4 4 | equal |
+| TEL-12 | Receiver stopped: traffic unaffected, Envoy `logs_dropped`/`grpc_entries_flush_failed` move, ingestion resumes after restart; gateway node `access_log.last_loss_at` set by the heartbeat | C | P4 | gateway (G), backend (heartbeat F) | smoke-p4 11; `tests/Feature/GatewayHeartbeatTest.php` with fake stats | all requests answered; counters and `last_loss_at` updated |
+| TEL-13 | Postgres paused: traffic unaffected; drops counted; no duplicate `request_id` after recovery; telemetry health stays `SERVING` | C | P4 | gateway | smoke-p4 12 | pass |
+| TEL-14 | `apishield_telemetry` scope: no `SELECT` on any table but the two upsert tables and `routes(id, environment_id, organization_id)`; no `UPDATE`/`DELETE`/`TRUNCATE` on `request_logs`; no DDL | S | P4 | security | smoke-p4 15 (CI stack job) | SQLSTATE 42501 for every denied statement |
+| TEL-15 | `telemetry:prune` deletes only rows older than each retention setting, in batches of 5,000, stops at 200 batches, is idempotent; boot fails if metric retention < log retention | F | P4 | backend | `tests/Feature/TelemetryPruneTest.php` | pass |
+| TEL-16 | Heartbeat stores `als_logs_dropped`/`als_flush_failed`, sets `als_last_loss_at` only on increase, treats a decrease as a restart; API exposes only `last_loss_at` | F | P4 | backend | `GatewayHeartbeatTest.php` | pass |
+| TEL-17 | Percentile math: bucket-index vector, interpolation vector, overflow bucket, `min_samples` 100, dense points, error-rate definitions (DOMAIN_MODEL §7.3, API.md §15.5) | U | P4 | backend | `tests/Unit/PercentileTest.php` | vectors match |
+| TEL-18 | Receiver mapping, field by field (§14.6): query cut before processing, truncation at rune boundary, NUL replacement, response-flag codes, `rt_`/`svc_` grammar, metadata identity, discarded fields never copied; same bucket vector as TEL-17 | U | P4 | gateway | `gateway/telemetry/mapping_test.go` | pass |
+| TEL-19 | One transaction per batch: `request_logs` count equals summed `metric_aggregates.request_count` per (route, minute, class); `Σ bucket_counts = request_count`; a failure before COMMIT leaves nothing; a failed COMMIT is not retried | G | P4 | gateway | `gateway/telemetry` real-Postgres test (`pgtest` image target) + smoke-p4 14 | pass |
+| TEL-20 | Telemetry isolation: no TCP listener, network `db` only, `telemetry-socket` mounted rw only by `telemetry` and ro only by `envoy`, read-only rootfs, uid 65532 | X/S | P4 | security | smoke-p4 2, 3; compose inspection script | pass |
+| TEL-21 | Observability: profile off by default; listener serves only `GET /stats/prometheus` and `GET /telemetry/metrics`; admin mutations and dumps 404; unreachable from `upstreams`/`edge`; Grafana on loopback only; core analytics unaffected with the profile off | S | P4 | gateway | smoke-p4 19, 20 | pass |
+| TEL-22 | Metrics API: presets, `from`/`to`, alignment, granularity defaults, `too_many_points`, `invalid_time_range`, `group_by` shapes and bounds, `route_id` filter, tenant scoping, `meta.telemetry` | F | P4 | backend | `tests/Feature/MetricsTest.php` (rows inserted by the test as fixtures) | pass |
+| TEL-23 | Identity attribution: `consumer_id` from ext_authz metadata on api_key routes; `jwt_sub` from jwt_authn; a client `X-Apishield-Consumer-Id` never sets `consumer_id` | G | P4 | gateway | smoke-p4 9 | pass |
+| TEN-10 | Tenant A's gateway traffic appears only in tenant A's logs and metrics | G + F | P4 | security | Pest live group (two tenants publish, send traffic, read each other's endpoints) | tenant B sees zero / 404 |
+| E2E-06 | Analytics empty state with no traffic; populated after real traffic; "Not enough data" below 100 samples | E | P4 | frontend | Playwright `analytics.spec.ts` | pass |
+| DOC-01 | Docs and UI never describe GraphQL passthrough as GraphQL security | X | P4 | security | `scripts/check-wording.sh` (lead) greps docs and `apps/dashboard/src` for the forbidden phrases; review checklist | zero matches |
 
 ### 4.11 OpenAPI import (P4)
 
-| ID | Test case | Level | Phase | Owner | Expected |
-|---|---|---|---|---|---|
-| OAS-01 | Document over size cap rejected before parsing | F | P4 | backend | 413/422 |
-| OAS-02 | YAML alias bomb rejected within time and memory bounds | F | P4 | security | 422 in < 2 s, memory under limit |
-| OAS-03 | Remote, file and relative external `$ref` rejected with no network or filesystem access | F | P4 | security | 422; fake HTTP client and resolver record zero calls |
-| OAS-04 | Nesting depth over limit rejected | F | P4 | security | 422 |
-| OAS-05 | Cyclic `$ref` handled without hanging | F | P4 | backend | completes within timeout |
-| OAS-06 | Too many paths/operations rejected | F | P4 | backend | 422 |
-| OAS-07 | HTML/script in descriptions renders inert in the preview | E | P4 | frontend | no script execution |
-| OAS-08 | Import produces a draft preview only; generated routes go through collision and SSRF validation | F | P4 | backend | nothing published |
-| OAS-09 | Malformed document → 422 with field errors and no stack trace | F | P4 | backend | pass |
+| ID | Test case | Level | Phase | Owner | Where | Expected |
+|---|---|---|---|---|---|---|
+| OAS-01 | Document over 1,048,576 bytes rejected before parsing (parser spy records no call) | F | P4 | backend | `tests/Feature/OpenApiImportTest.php` | 413 `document_too_large` |
+| OAS-02 | YAML alias bomb rejected within time and memory bounds | F | P4 | security | `OpenApiImportSecurityTest.php` (fixtures `tests/security/fixtures/openapi/`) | 422 `yaml_alias_not_allowed` in < 2 s, peak memory < 64 MiB |
+| OAS-03 | Remote, file and relative external `$ref` rejected with no network or filesystem access | F | P4 | security | same; `Http::fake()` + a filesystem spy record zero calls | 422 `external_ref_not_allowed` with pointers |
+| OAS-04 | Nesting depth over 64 rejected (JSON and YAML) | F | P4 | security | same | 422 `document_too_deep` |
+| OAS-05 | Cyclic local `$ref` (path items and schemas) handled without hanging | F | P4 | backend | `OpenApiImportTest.php` | completes < 2 s; path item marked `unresolvable_ref` or resolved once |
+| OAS-06 | > 500 paths, > 1,000 operations, > 100,000 nodes rejected | F | P4 | backend | same | 422 `too_many_operations` with `details.limit` |
+| OAS-07 | HTML/script in titles, summaries, operation ids and paths renders inert in the preview | E | P4 | frontend | Playwright `openapi-import.spec.ts` (fixture with `<img src=x onerror=…>`, `javascript:`) | no dialog, no script execution, text visible literally |
+| OAS-08 | Preview creates nothing; apply creates draft routes only, through collision and route validation; nothing published | F | P4 | backend | `OpenApiImportTest.php` | route rows only after apply; no configuration version or deployment |
+| OAS-09 | Malformed document → 422 `invalid_openapi` with `details.reason` and no stack trace | F | P4 | backend | same | pass |
+| OAS-10 | Apply is atomic (a late collision creates nothing) and audited (N `route.created` + 1 `openapi_import.applied`); digest mismatch → 422 `document_digest_mismatch`; non-`ready` key → 422 on `routes.N.key` | F | P4 | backend | same | pass |
+| OAS-11 | YAML custom tags (`!php/object`, `!foo`) rejected | F | P4 | security | `OpenApiImportSecurityTest.php` | 422 `yaml_tag_not_allowed` |
+| OAS-12 | Import RBAC and throttling: viewer 403, other tenant 404, 11th request in a minute 429 | F | P4 | backend | `OpenApiImportTest.php` | pass |
+| OAS-13 | Mapping rules (API.md §15.6): exact vs prefix, merge by key, first-segment template, trace, `path_prefix`, unique names, ordering | U | P4 | backend | `tests/Unit/OpenApiRouteMapperTest.php` | pass |
+
+### 4.11a Passthrough, audit read and demo (P4)
+
+| ID | Test case | Level | Phase | Owner | Where | Expected |
+|---|---|---|---|---|---|---|
+| GW-FWD-04 | GraphQL POST and GET passthrough (the GET query string is not stored) | G | P4 | gateway | smoke-p4 16 | upstream answers 200; identical body |
+| GW-FWD-05 | Webhook passthrough preserves the raw body byte-for-byte, with `Content-Length` and chunked | G | P4 | gateway | smoke-p4 17 | SHA-256 of body equal at upstream |
+| GW-FWD-06 | Body over the upstream's 1 MiB cap → 413 from the upstream through the gateway, logged with `status = 413` | G | P4 | gateway | smoke-p4 17 | 413; row present |
+| AUD-06 | Audit list API and UI tenant-scoped, filterable, permissioned per RBAC matrix | F + E | P4 | backend (F), frontend (E) | `tests/Feature/AuditLogReadTest.php`; Playwright `audit.spec.ts` | pass |
+| AUD-07 | Audit read RBAC: owner/admin 200; editor/viewer 403; non-member 404; rows with `organization_id IS NULL` never returned; `GET /audit-logs/{id}` of another tenant 404 | F | P4 | backend | `AuditLogReadTest.php` | pass |
+| AUD-08 | Audit filters (actor, action list, resource, environment, window) and cursor stability with equal `occurred_at`; list items carry no `before`/`after` | F | P4 | backend | same | pass |
+| DEMO-03 | `make demo` sends real traffic through Envoy; every `request_logs` row of the demo window has a request id the script printed; the script's own count check exits 0; no seeder writes `request_logs`/`metric_aggregates` (grep of `database/seeders`) | S + X | P4 | lead | `scripts/demo-traffic.sh`, CI stack job | pass |
+| FE-08 | Inspector, analytics, audit and import pages render API data and empty, loading, error, 403 and `loss_detected` states; percentiles show "Not enough data" for `null` | U | P4 | frontend | Vitest | pass |
 
 ### 4.12 Frontend security (P2–P4)
 
@@ -409,7 +440,6 @@ Phase 1 rows are in §2 and are not repeated. Commands follow §1.4; the filter 
 |---|---|---|---|---|---|
 | FE-03 | Seeded names and log paths containing `<img src=x onerror=...>` and `javascript:` URLs render inert | E | P2–P4 | frontend | no dialog, no script execution |
 | AUTH-11 | After dashboard login, a request through the gateway to the echo upstream (tenant hostname) carries no session or XSRF cookie | E | P2 | security | echo shows no dashboard cookies |
-| AUD-06 | Audit list API and UI tenant-scoped, filterable, permissioned per RBAC matrix | F + E | P4 | backend | pass |
 
 ### 4.13 Outage and chaos suite
 
@@ -439,7 +469,7 @@ Each test records: dependency, injection method (`docker compose stop`, `kill -9
 | PERF-01 | Baseline: gateway vs direct-to-upstream, same payload and concurrency | P5 | QA | `make benchmark` → `docs/BENCHMARKS.md` records machine, OS, Docker runtime, versions, payload size, concurrency, RPS, error rate, p50/p95/p99 for both paths. 1,000 RPS is an experiment, not a pass criterion. No numbers written before the run. |
 | PERF-02 | Same with API key + rate-limit policies enabled (policy overhead) | P5 | QA | recorded alongside PERF-01 |
 | PERF-REV-01 | Revocation propagation: 30 iterations of revoke via API, then poll the gateway every 25 ms until 401 | P3 | QA | p50/p95/max recorded. **Proposed target: p95 ≤ 2 s, max ≤ 5 s on the local stack (owner to confirm).** Fails if over target. |
-| PERF-TEL-01 | Ingestion keeps up with the PERF-01 rate, or reports drops | P4–P5 | QA | ingestion lag and dropped count recorded |
+| PERF-TEL-01 | Ingestion keeps up with the PERF-01 rate, or reports drops | P4–P5 | QA | ingestion lag (`ingested_at − occurred_at` p50/p95/max) and every §14.3 drop counter recorded |
 
 ### 4.15 Playwright golden path (PRD §12)
 
@@ -478,7 +508,7 @@ Each test records: dependency, injection method (`docker compose stop`, `kill -9
 | AI-04 | Proposals require explicit approval and full revalidation before publish | backend |
 | AI-05 | Prompts assembled with redaction; fake provider records prompts; canary absent | security |
 | AI-06 | Tool calls recorded in `agent_runs`; step/token limits enforced | backend |
-| DEMO-02 | Sample REST, GraphQL and webhook upstreams respond through the gateway; failing examples return documented errors (P4, V1) | QA |
+| DEMO-02 | Sample REST, GraphQL and webhook upstreams respond through the gateway; failing examples return documented errors (P4, V1; driven by `make demo`, DEMO-03) | QA |
 
 ---
 

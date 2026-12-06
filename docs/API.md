@@ -1,6 +1,6 @@
 # APIShield management API conventions
 
-Status: Phase 3 contract. Exact Phase 1, 2 and 3 operations are in [`openapi.yaml`](openapi.yaml) (0.3.0)
+Status: Phase 4 contract. Exact Phase 1, 2, 3 and 4 operations are in [`openapi.yaml`](openapi.yaml) (0.4.0)
 (OpenAPI 3.1), which wins over this document if they disagree. The backend↔Envoy contract is
 [`GATEWAY_CONTRACT.md`](GATEWAY_CONTRACT.md). Endpoints for later phases are
 listed here as **planned** only; their exact contract is defined at the start of their phase.
@@ -92,7 +92,9 @@ Every non-2xx response:
   `key_not_active`, `key_already_rotated`, `retries_require_safe_methods`,
   `rate_limit_requires_auth`, `cors_requires_options`, `policy_type_conflict`,
   `cidr_not_canonical`, `cors_credentials_wildcard`, `jwks_fetch_failed`, `jwks_invalid`,
-  `jwks_source_inline`.
+  `jwks_source_inline`. Added in Phase 4 (§15): `invalid_time_range`, `too_many_points`,
+  `document_too_large`, `yaml_alias_not_allowed`, `yaml_tag_not_allowed`, `document_too_deep`,
+  `too_many_operations`, `external_ref_not_allowed`, `invalid_openapi`, `document_digest_mismatch`.
 - `message` (string, required): human-readable, safe to display, never contains secrets, SQL,
   stack traces or other tenants' data.
 - `request_id` (string, required): same value as the `X-Request-Id` response header.
@@ -222,10 +224,10 @@ Paths are relative to `/api/v1`. "Phase" is the phase in which the exact contrac
 | Consumers & keys | `GET`/`POST /environments/{id}/consumers`, `GET`/`PATCH`/`DELETE /consumers/{id}`, `GET`/`POST /consumers/{id}/keys`, `GET /keys/{id}`, `POST /keys/{id}/rotate`, `POST /keys/{id}/revoke` | Backend (API, Redis sync); Gateway (policy service) | 3 |
 | Policies | `GET`/`POST /environments/{id}/policies`, `GET`/`PATCH`/`DELETE /policies/{id}`; attachment through route `policy_ids` (no separate attach endpoint) | Backend (API, renderer); Gateway (filters, policy service) | 3 |
 | JWT issuers | `GET`/`POST /environments/{id}/jwt-issuers`, `GET`/`PATCH`/`DELETE /jwt-issuers/{id}`, `POST /jwt-issuers/{id}/refresh-keys` | Backend (API, SSRF-safe fetcher, renderer); Gateway (`jwt_authn` via ECDS) | 3 |
-| Logs (planned) | `/environments/{id}/logs`, `/logs/{id}` | Backend | 4 |
-| Metrics (planned) | `/environments/{id}/metrics` | Backend | 4 |
-| Audit (planned read API; writes start in Phase 1) | `/organizations/{id}/audit-logs`, `/environments/{id}/audit` | Backend | 4 |
-| OpenAPI import (planned) | `/environments/{id}/imports` | Backend | 4 |
+| Request logs | `GET /environments/{id}/request-logs`, `GET /request-logs/{id}` | Backend (API); Gateway (telemetry receiver writes the rows) | 4 |
+| Metrics | `GET /environments/{id}/metrics` | Backend (API, percentiles); Gateway (receiver writes aggregates) | 4 |
+| Audit logs (writes since Phase 1) | `GET /organizations/{id}/audit-logs`, `GET /audit-logs/{id}` (the planned `/environments/{id}/audit` is the `environment_id` filter) | Backend | 4 |
+| OpenAPI import | `POST /environments/{id}/openapi-imports/preview`, `POST /environments/{id}/openapi-imports/apply` (stateless; no import resource) | Backend | 4 |
 | Incidents, agent runs (later) | `/incidents`, `/agent-runs` | AI agent engineer | 6 |
 
 Membership creation (invitations) is not in Phase 1: members come from seeders (no signup).
@@ -291,3 +293,133 @@ Conventions:
 - **Gateway (data-plane) responses** are not management API errors. 401/403/429/503 from the
   gateway carry the gateway's generic body (GATEWAY_CONTRACT §3 `local_reply_config`, §13.7.4,
   §13.10). A 429 carries `Retry-After` in integer seconds.
+
+## 15. Phase 4 error codes and conventions
+
+Decisions: [ADR-0017](adr/0017-phase4-telemetry-audit-import.md). Exact operations: `openapi.yaml`
+0.4.0 (tags Request logs, Metrics, Audit logs, OpenAPI import; `GatewayNodeStatus.access_log`).
+
+### 15.1 Error codes
+
+| Code | Status | When | `details` / `fields` |
+|---|---|---|---|
+| `invalid_time_range` | 422 | `from` ≥ `to`, only one of `from`/`to` on metrics, or the span exceeds the endpoint's maximum (request logs 31 days, metrics 30 days, audit logs 366 days) | `fields.from` or `fields.to`; `details.max_days` |
+| `too_many_points` | 422 | Metrics window ÷ granularity > 1,440 | `fields.granularity`; `details.points`, `details.max` (1440) |
+| `document_too_large` | 413 | OpenAPI `document` > 1,048,576 UTF-8 bytes (checked before parsing) | `details.max_bytes` |
+| `payload_too_large` | 413 | Request body > 3 MiB (existing code; the JSON-escaped document can be larger than the raw text) | none |
+| `yaml_alias_not_allowed` | 422 | The YAML uses an alias (`*name`); anchors without aliases are harmless and ignored | `fields.document`; `details.line` |
+| `yaml_tag_not_allowed` | 422 | The YAML uses a custom tag (`!tag`) | `fields.document`; `details.line` |
+| `document_too_deep` | 422 | Nesting depth > 64 | `fields.document`; `details.max_depth` |
+| `too_many_operations` | 422 | > 500 paths, > 1,000 operations or > 100,000 nodes | `fields.document`; `details.limit` ∈ `paths`, `operations`, `nodes`; `details.max` |
+| `external_ref_not_allowed` | 422 | Any `$ref` whose value does not start with `#/` (URLs, file paths, relative refs). Checked over the whole tree before any reference is resolved; nothing is fetched or opened | `fields.document`; `details.pointers[]` (JSON pointers of the offending `$ref` members, first 10) |
+| `invalid_openapi` | 422 | Not parseable, not an object, not OpenAPI 3.0.x/3.1.x, no `paths` object, or invalid UTF-8 after parsing | `fields.document`; `details.reason` ∈ `parse_error`, `not_an_object`, `unsupported_version`, `missing_paths`, `invalid_utf8`; `details.line`/`details.column` when the parser gives them. The message is generic: no parser stack trace or internal path |
+| `document_digest_mismatch` | 422 | Apply: `document_sha256` ≠ SHA-256 of the sent document bytes | `fields.document_sha256` |
+| `route_conflict` | 409 | Apply: a selected proposal collides with a route created after the preview | as Phase 2; nothing is created |
+| `limit_exceeded` | 422 | Apply would exceed 200 routes in the environment | `details.limit = routes`, `details.max` |
+| `rate_limited` | 429 | More than 10 OpenAPI import requests (preview + apply) per minute per user | `Retry-After` |
+
+Unknown filter IDs (`route_id`, `service_id`, `consumer_id`, `environment_id`, `actor_user_id`,
+`resource_id`) are not errors: they match nothing, whether the ID does not exist or belongs to
+another environment or tenant (no enumeration). A malformed ID is 422 `validation_failed`.
+
+### 15.2 Time windows
+- `from` is inclusive, `to` exclusive, both RFC 3339 (any offset accepted, responses in UTC).
+- Request logs: default `to = now`, `from = to − 24 h`. Metrics: `range` preset (default `1h`)
+  unless both `from` and `to` are given. Audit logs: no default window (newest first).
+- The cursor is bound to the filters **including the resolved window**, so paging through
+  request logs does not drift while new traffic arrives (a new first page shows newer rows).
+- Data lag: a request appears in logs and metrics about 1–3 s after it completes (Envoy flush
+  ≤ 1 s, receiver flush ≤ 1 s). Tests poll for up to 10 s; they never sleep a fixed time.
+- Retention: request logs 7 days and metrics 30 days by default (DOMAIN_MODEL §7.6). Windows
+  beyond retention are valid and return what remains (zeros).
+
+### 15.3 Pagination and sort (Phase 4 collections)
+Same cursor convention as §7. Request logs and audit logs sort by `occurred_at` (default
+descending) with `id` as the tie-breaker. Request-log `id`s are UUIDv7 generated at insert time, so
+`(occurred_at, id)` is a total order. The metrics endpoint is not paginated; its size is bounded by
+the 1,440-point limit, at most 6 series, and at most one group per route.
+
+### 15.4 Telemetry status (`meta.telemetry`, schema `TelemetryStatus`)
+Derived from `telemetry_ingestion_stats` (gateway-wide): `unavailable` when the newest
+`last_write_at` is older than 90 s (the receiver heartbeats every 30 s) or there is none;
+otherwise `degraded` when any of `entries_dropped_queue_full`, `entries_dropped_db_error`,
+`entries_commit_unknown` is non-zero in a stats minute overlapping the requested window
+(`loss_detected: true`); otherwise `ok`. Counts are never returned to tenants (they reveal
+gateway-wide volume). Envoy-side loss is shown separately as
+`GatewayNodeStatus.access_log.last_loss_at`. When `loss_detected` is true the UI must say that
+logs and metrics for the window may be incomplete.
+
+### 15.5 Metrics semantics
+- Source: `metric_aggregates` (minute buckets, DOMAIN_MODEL §7.2). Points are aligned to UTC
+  multiples of the granularity; `from` is floored and `to` ceiled to the granularity. Every step
+  has a point (zeros when empty), so charts share one time axis.
+- `requests` counts every logged request, including gateway denials (401, 403, 429, 503).
+  `errors` = 5xx + no response; `client_errors` = 4xx; `error_rate = errors / requests`,
+  `client_error_rate = client_errors / requests`, both `null` when `requests` is 0. Exact counts per
+  class are always returned in `totals.by_status_class`.
+- `mean_ms` is exact (`duration_sum_us / request_count`). Percentiles are estimates from the
+  bucket boundaries in `boundary_set`: summed bucket counts, rank `ceil(q × N)`, linear
+  interpolation inside the bucket (DOMAIN_MODEL §7.3). Each percentile carries its bucket's
+  `lower_ms`/`upper_ms`, so the UI can show the accuracy. With fewer than `min_samples` (100)
+  observations in the series and window (or point), all three are `null` with
+  `reason: "insufficient_samples"`, shown as "Not enough data", never as 0.
+- Labels are IDs and status classes only. Paths never become series (TEL-08).
+- Only real gateway traffic produces numbers. There is no seeded or synthetic data (FR-12, FR-20).
+
+### 15.6 OpenAPI import
+- Request body is JSON (`document` as a string; no multipart). The document must be OpenAPI
+  3.0.x or 3.1.x, JSON or YAML; with `format: auto` a document whose first non-whitespace
+  character is `{` is parsed as JSON (depth-limited `json_decode`), anything else as YAML
+  (`symfony/yaml` with `PARSE_EXCEPTION_ON_ALIAS`, no custom tags, nesting limit 64).
+- Check order (each is a hard stop with the code in §15.1): size → parse (alias, tag, syntax) →
+  depth → node, path, operation counts → external `$ref` scan → OpenAPI structure. Only after all
+  pass are path items resolved; a path item's local `$ref` is followed with a visited set (cycles
+  stop; an unresolvable pointer marks that path `unresolvable_ref`). Schemas are never resolved,
+  so cyclic schema references cost nothing.
+- **Mapping** (ADR-0017 §36): each path item × method in {get, put, post, delete, options, head,
+  patch} is an operation (`trace` → `method_not_supported`). Path without `{`: `exact` route on
+  `path_prefix + path`. Path with templates: `prefix` route on `path_prefix +` the literal segments
+  before the first segment containing `{` (`/v1/items/{id}/tags` → prefix `/v1/items`); a template
+  in the first segment → `template_in_first_segment`. A trailing `/` is removed from prefix paths.
+  The result must match `RoutePath` (otherwise `path_not_supported`, or `path_too_long` above 512).
+  Operations with the same (`path_match`, `path`) merge into one proposal; methods are the sorted
+  union.
+- **Proposal fields.** `key` = `<path_match>:<path>`. `name` = the first operation's `operationId`,
+  else `<METHODS> <path>`, truncated to 120 characters and made unique against existing routes and
+  other proposals by appending ` 2`, ` 3`, …. The created route's `description` is the first
+  operation's `summary` truncated to 1,000 characters (stored and shown as plain text).
+- **Status.** `ready`, `conflict` (collision with an existing non-deleted route under the Phase 2
+  rule; `conflicts` filled), `invalid` (route validation fails; `problems` with
+  `validation_failed`), `unsupported` (`problems` with the mapping code).
+- **Apply** re-parses with identical rules, so the same document gives the same keys. It is
+  atomic: either every selected route is created or none is. Routes go to the **draft**; validate
+  and publish are separate, existing steps (OAS-08).
+- **Rendering (OAS-07).** Every string that came from the document (`title`, `api_version`,
+  `operations[].path`, `operation_id`, `summary`, proposal `name`) is untrusted plain text. The
+  API returns it verbatim (truncated); the dashboard renders it as text nodes only, never through
+  `dangerouslySetInnerHTML`, a Markdown renderer or as a link.
+- Nothing about the document is stored except, after apply, its SHA-256, title, OpenAPI version
+  and the created route ids in the audit row.
+
+### 15.7 Roles (Phase 4)
+
+| Action | owner | admin | editor | viewer |
+|---|---|---|---|---|
+| Read request logs and metrics of an environment | yes | yes | yes | yes |
+| Read the organization's audit log (`/organizations/{id}/audit-logs`, `/audit-logs/{id}`) | yes | yes | no (403) | no (403) |
+| OpenAPI import preview and apply | yes | yes | yes | no (403) |
+
+Rationale: logs and metrics describe the environment's own traffic, which every member may see
+(PRD FR-02). The audit log contains other members' IP addresses and user agents and membership
+changes, the same trust level as managing members (§11). Import creates routes, which editors
+already may do (Phase 2).
+
+### 15.8 Data-plane notes
+- GraphQL and webhooks are plain HTTP routes in V1: "GraphQL passthrough" and "inbound webhook
+  routing". Docs and UI never describe them as GraphQL security or webhook verification (DOC-01;
+  V2 adds those).
+- The gateway does not cap request bodies; the demo upstreams answer 413 above 1 MiB
+  (GATEWAY_CONTRACT §14.12).
+- Every gateway response carries `x-request-id`; the same value is in the request log and is sent
+  to the upstream (GATEWAY_CONTRACT §14.7). The request inspector looks it up with
+  `GET /environments/{id}/request-logs?request_id=…`.

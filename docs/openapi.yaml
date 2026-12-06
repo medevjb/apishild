@@ -1,12 +1,13 @@
 openapi: 3.1.0
 info:
   title: APIShield Management API
-  version: 0.3.0
-  summary: Control-plane API for the APIShield dashboard (Phase 1, 2 and 3 contract).
+  version: 0.4.0
+  summary: Control-plane API for the APIShield dashboard (Phase 1, 2, 3 and 4 contract).
   description: |
     Exact contract for Phase 1 (identity, tenancy, projects, environments), Phase 2
     (services, routes, configuration versions, deployments, gateway nodes) and Phase 3
-    (consumers, API keys, policies, JWT issuers, route auth, health checks, retries). Conventions
+    (consumers, API keys, policies, JWT issuers, route auth, health checks, retries) and Phase 4
+    (request logs, metrics, audit log read API, OpenAPI import, gateway access-log loss signal). Conventions
     (error envelope, pagination, concurrency, tenant scoping, idempotency) are described in
     docs/API.md; the backend-Envoy contract is docs/GATEWAY_CONTRACT.md. Endpoints for later
     phases are intentionally absent.
@@ -56,6 +57,14 @@ tags:
     description: Rate-limit, IP and CORS policies attached to routes (Phase 3).
   - name: JWT issuers
     description: Environment-scoped JWT issuers and their JWKS (Phase 3).
+  - name: Request logs
+    description: Redacted per-request metadata from real gateway traffic (Phase 4).
+  - name: Metrics
+    description: Counts, error rates and histogram-based latency percentiles from real gateway traffic (Phase 4).
+  - name: Audit logs
+    description: Read access to the append-only audit log (Phase 4; writes since Phase 1).
+  - name: OpenAPI import
+    description: Preview and apply routes from a local OpenAPI document into the draft (Phase 4).
 
 paths:
   /sanctum/csrf-cookie:
@@ -2354,6 +2363,457 @@ paths:
         '422':
           $ref: '#/components/responses/UnprocessableEntity'
 
+  # ---------------------------------------------------------------- Phase 4: request logs
+  /api/v1/environments/{environment}/request-logs:
+    parameters:
+      - $ref: '#/components/parameters/EnvironmentId'
+    get:
+      tags: [Request logs]
+      operationId: listRequestLogs
+      summary: List gateway request logs of an environment
+      description: |
+        Any member. Rows come only from real gateway traffic, ingested from Envoy's access log by
+        the telemetry receiver (docs/GATEWAY_CONTRACT.md §14). Sort `-occurred_at` (default) or
+        `occurred_at`, then `id`. The time window defaults to the last 24 hours; `to - from` may be
+        at most 31 days and `from` must be before `to` (otherwise 422 `invalid_time_range`). Bodies,
+        query strings and header values other than user agent and content types are never stored.
+        `meta.telemetry` reports ingestion health; when `loss_detected` is true the list may be
+        incomplete. Filters naming IDs of another environment or tenant simply match nothing.
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/From'
+        - $ref: '#/components/parameters/To'
+        - name: route_id
+          in: query
+          required: false
+          schema:
+            $ref: '#/components/schemas/Uuid'
+        - name: service_id
+          in: query
+          required: false
+          schema:
+            $ref: '#/components/schemas/Uuid'
+        - name: consumer_id
+          in: query
+          required: false
+          schema:
+            $ref: '#/components/schemas/Uuid'
+        - name: request_id
+          in: query
+          required: false
+          description: Exact gateway request id (the `x-request-id` response header).
+          schema:
+            $ref: '#/components/schemas/Uuid'
+        - name: status
+          in: query
+          required: false
+          description: Exact HTTP status; `0` means no response was sent.
+          schema:
+            type: integer
+            minimum: 0
+            maximum: 599
+        - name: status_class
+          in: query
+          required: false
+          schema:
+            $ref: '#/components/schemas/StatusClass'
+        - name: method
+          in: query
+          required: false
+          schema:
+            $ref: '#/components/schemas/LoggedMethod'
+        - name: min_duration_ms
+          in: query
+          required: false
+          description: Only requests that took at least this long.
+          schema:
+            type: integer
+            minimum: 0
+            maximum: 300000
+        - name: sort
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [-occurred_at, occurred_at]
+            default: -occurred_at
+      responses:
+        '200':
+          description: A page of request logs.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data, meta]
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/RequestLog'
+                  meta:
+                    $ref: '#/components/schemas/RequestLogListMeta'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+
+  /api/v1/request-logs/{request_log}:
+    parameters:
+      - $ref: '#/components/parameters/RequestLogId'
+    get:
+      tags: [Request logs]
+      operationId: getRequestLog
+      summary: Get one request log
+      description: Any member of the owning organization. Same representation as the list.
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+      responses:
+        '200':
+          description: The request log.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: '#/components/schemas/RequestLog'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  # ---------------------------------------------------------------- Phase 4: metrics
+  /api/v1/environments/{environment}/metrics:
+    parameters:
+      - $ref: '#/components/parameters/EnvironmentId'
+    get:
+      tags: [Metrics]
+      operationId: getEnvironmentMetrics
+      summary: Request counts, error rates and latency percentiles from real traffic
+      description: |
+        Any member. Computed from `metric_aggregates` (minute buckets written by the telemetry
+        receiver from the same rows as the request logs). Give either `range` (default `1h`, the
+        window ending now) or both `from` and `to` (at most 30 days apart). The window is aligned
+        to the granularity: `from` is floored and `to` is ceiled. `granularity` defaults by window
+        length (≤ 1 h → `1m`, ≤ 24 h → `5m`, ≤ 7 d → `1h`, else `1d`); more than 1,440 points →
+        422 `too_many_points`. Percentiles are computed by summing histogram buckets and
+        interpolating inside the bucket that holds the rank; they are `null` with reason
+        `insufficient_samples` below `min_samples` (100) observations. `group_by=route` returns
+        per-route totals in `groups` (no time points); otherwise `series` holds time points (one
+        series, or one per status class).
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - name: range
+          in: query
+          required: false
+          description: Preset window ending now. Ignored when `from` and `to` are given.
+          schema:
+            type: string
+            enum: [15m, 1h, 6h, 24h, 7d, 30d]
+            default: 1h
+        - $ref: '#/components/parameters/From'
+        - $ref: '#/components/parameters/To'
+        - name: granularity
+          in: query
+          required: false
+          schema:
+            $ref: '#/components/schemas/MetricGranularity'
+        - name: group_by
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [none, route, status_class]
+            default: none
+        - name: route_id
+          in: query
+          required: false
+          description: Restrict everything to one route of this environment (unknown → empty result).
+          schema:
+            $ref: '#/components/schemas/Uuid'
+      responses:
+        '200':
+          description: Metrics for the window.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data, meta]
+                properties:
+                  data:
+                    $ref: '#/components/schemas/EnvironmentMetrics'
+                  meta:
+                    type: object
+                    required: [telemetry]
+                    properties:
+                      telemetry:
+                        $ref: '#/components/schemas/TelemetryStatus'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+
+  # ---------------------------------------------------------------- Phase 4: audit logs
+  /api/v1/organizations/{organization}/audit-logs:
+    parameters:
+      - $ref: '#/components/parameters/OrganizationId'
+    get:
+      tags: [Audit logs]
+      operationId: listAuditLogs
+      summary: List the organization's audit log
+      description: |
+        Owner or admin (editor and viewer → 403; non-members → 404). Returns only rows of this
+        organization; user-level rows without an organization (`auth.*`) are never listed. Sort
+        `-occurred_at` (default) or `occurred_at`, then `id`. `to - from` at most 366 days. Items
+        omit `before`/`after`; fetch one row for them.
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/From'
+        - $ref: '#/components/parameters/To'
+        - name: actor_user_id
+          in: query
+          required: false
+          schema:
+            $ref: '#/components/schemas/Uuid'
+        - name: actor_type
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [user, system]
+        - name: action
+          in: query
+          required: false
+          description: Comma-separated exact action names (at most 10), e.g. `route.created,route.deleted`.
+          schema:
+            type: string
+            maxLength: 1010
+            pattern: '^[a-z_]+\.[a-z_]+(,[a-z_]+\.[a-z_]+){0,9}$'
+        - name: resource_type
+          in: query
+          required: false
+          schema:
+            type: string
+            maxLength: 60
+            pattern: '^[a-z_]{1,60}$'
+        - name: resource_id
+          in: query
+          required: false
+          schema:
+            $ref: '#/components/schemas/Uuid'
+        - name: environment_id
+          in: query
+          required: false
+          description: Rows recorded against this environment (unknown or foreign IDs match nothing).
+          schema:
+            $ref: '#/components/schemas/Uuid'
+        - name: sort
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [-occurred_at, occurred_at]
+            default: -occurred_at
+      responses:
+        '200':
+          description: A page of audit log rows.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data, meta]
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/AuditLogSummary'
+                  meta:
+                    $ref: '#/components/schemas/CursorMeta'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+
+  /api/v1/audit-logs/{audit_log}:
+    parameters:
+      - $ref: '#/components/parameters/AuditLogId'
+    get:
+      tags: [Audit logs]
+      operationId: getAuditLog
+      summary: Get one audit log row with its redacted before/after
+      description: |
+        Owner or admin of the row's organization. Rows without an organization, and rows of
+        organizations the user is not a member of, are 404. Editors and viewers of the
+        organization get 403.
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+      responses:
+        '200':
+          description: The audit log row.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: '#/components/schemas/AuditLog'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  # ---------------------------------------------------------------- Phase 4: OpenAPI import
+  /api/v1/environments/{environment}/openapi-imports/preview:
+    parameters:
+      - $ref: '#/components/parameters/EnvironmentId'
+    post:
+      tags: [OpenAPI import]
+      operationId: previewOpenApiImport
+      summary: Parse a local OpenAPI document and propose routes (no side effects)
+      description: |
+        Owner, admin or editor. Nothing is stored. The document is sent as text (JSON or YAML,
+        OpenAPI 3.0.x or 3.1.x). Limits are checked in this order, each before the next step:
+        document size ≤ 1,048,576 UTF-8 bytes (413 `document_too_large`), then parsing with YAML
+        aliases (`yaml_alias_not_allowed`) and custom tags (`yaml_tag_not_allowed`) rejected,
+        depth ≤ 64 (`document_too_deep`), ≤ 100,000 nodes, ≤ 500 paths and ≤ 1,000 operations
+        (`too_many_operations`), every `$ref` a local `#/` pointer (`external_ref_not_allowed`;
+        nothing is fetched or opened), then OpenAPI structure (`invalid_openapi`). Each proposal is
+        validated against the route grammar and checked for collisions with existing routes, but
+        nothing is created. Text from the document (titles, summaries, operation ids) is returned
+        as plain strings and must be rendered as text. Throttled to 10 import requests per minute
+        per user (429). See docs/API.md §15.5.
+      security:
+        - sessionCookie: []
+          xsrfHeader: []
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OpenApiImportPreviewRequest'
+      responses:
+        '200':
+          description: Proposed routes.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: '#/components/schemas/OpenApiImportPreview'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '419':
+          $ref: '#/components/responses/CsrfTokenMismatch'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+
+  /api/v1/environments/{environment}/openapi-imports/apply:
+    parameters:
+      - $ref: '#/components/parameters/EnvironmentId'
+    post:
+      tags: [OpenAPI import]
+      operationId: applyOpenApiImport
+      summary: Create selected proposed routes in the draft (nothing is published)
+      description: |
+        Owner, admin or editor. Re-send the same `document`, `format` and `path_prefix` as the
+        preview, its `document_sha256`, the target `service_id` (a non-deleted service of this
+        environment) and the selected proposal `key`s. The server parses the document again with
+        the same limits, rejects a digest that differs from the SHA-256 of the document bytes
+        (422 `document_digest_mismatch`), recomputes the proposals, and creates every selected
+        route in one transaction under the environment lock. A key that is unknown or whose
+        proposal is not `ready` → 422 `validation_failed` on `routes.N.key`. A collision found now
+        → 409 `route_conflict` and nothing is created; more than 200 routes → 422
+        `limit_exceeded`. Created routes have `auth: none`, `priority: 0`, no policies and no
+        retries, and reach the gateway only after a publish. Audited as one `route.created` per
+        route plus one `openapi_import.applied`.
+      security:
+        - sessionCookie: []
+          xsrfHeader: []
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OpenApiImportApplyRequest'
+      responses:
+        '201':
+          description: Routes created in the draft.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: '#/components/schemas/OpenApiImportResult'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/RouteConflict'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '419':
+          $ref: '#/components/responses/CsrfTokenMismatch'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+
 components:
   securitySchemes:
     sessionCookie:
@@ -2518,6 +2978,35 @@ components:
         maxLength: 128
         pattern: '^[A-Za-z0-9_-]{1,128}$'
 
+    RequestLogId:
+      name: request_log
+      in: path
+      required: true
+      schema:
+        $ref: '#/components/schemas/Uuid'
+    AuditLogId:
+      name: audit_log
+      in: path
+      required: true
+      schema:
+        $ref: '#/components/schemas/Uuid'
+    From:
+      name: from
+      in: query
+      required: false
+      description: Inclusive start of the time window (RFC 3339). See each operation for defaults and maximum span.
+      schema:
+        type: string
+        format: date-time
+    To:
+      name: to
+      in: query
+      required: false
+      description: Exclusive end of the time window (RFC 3339). Must be after `from`.
+      schema:
+        type: string
+        format: date-time
+
   responses:
     NoContent:
       description: Success, no body.
@@ -2638,7 +3127,12 @@ components:
         `cidr_not_canonical` (`details.entries[] = {field, value, canonical}`),
         `cors_credentials_wildcard`, `jwks_fetch_failed` (`details.reason`, a `JwksFetchReason`),
         `jwks_invalid` (`details.reason` ∈ `invalid_json`, `invalid_jwks`, `no_usable_keys`,
-        `too_many_keys`; `details.dropped`). See docs/API.md §14.
+        `too_many_keys`; `details.dropped`). See docs/API.md §14. Phase 4 adds
+        `invalid_time_range`, `too_many_points`, `yaml_alias_not_allowed`, `yaml_tag_not_allowed`,
+        `external_ref_not_allowed` (`details.pointers`), `document_too_deep` (`details.max_depth`),
+        `too_many_operations` (`details.limit` ∈ `paths`, `operations`, `nodes`; `details.max`),
+        `invalid_openapi` (`details.reason`, optional `details.line`/`details.column`) and
+        `document_digest_mismatch`. See docs/API.md §15.
       headers:
         X-Request-Id:
           $ref: '#/components/headers/X-Request-Id'
@@ -2728,6 +3222,25 @@ components:
             properties:
               data:
                 $ref: '#/components/schemas/Deployment'
+
+    PayloadTooLarge:
+      description: |
+        `code` = `document_too_large` (the OpenAPI document exceeds 1,048,576 UTF-8 bytes;
+        `details.max_bytes`), or `payload_too_large` (the whole request body exceeds 3 MiB).
+      headers:
+        X-Request-Id:
+          $ref: '#/components/headers/X-Request-Id'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          example:
+            error:
+              code: document_too_large
+              message: The document is larger than 1 MiB.
+              request_id: 0193a6b2-7c1e-7a3b-9f10-2b6f4b8e2d11
+              details:
+                max_bytes: 1048576
 
   schemas:
     Uuid:
@@ -3766,7 +4279,7 @@ components:
       enum: [healthy, stale, unreachable, config_pending, config_rejected]
     GatewayNodeStatus:
       type: object
-      required: [node_id, cluster, envoy_version, server_state, last_seen_at, last_attempt_at, stale, stale_after_seconds, status, applied_composition_digest, environment]
+      required: [node_id, cluster, envoy_version, server_state, last_seen_at, last_attempt_at, stale, stale_after_seconds, status, applied_composition_digest, access_log, environment]
       properties:
         node_id:
           type: string
@@ -3798,6 +4311,17 @@ components:
           oneOf:
             - $ref: '#/components/schemas/Sha256Hex'
             - type: 'null'
+        access_log:
+          type: object
+          required: [last_loss_at]
+          description: |
+            Phase 4. Gateway-wide access-log loss signal from Envoy's own counters
+            (`logs_dropped`, `grpc_entries_flush_failed`); counts are not exposed.
+          properties:
+            last_loss_at:
+              type: [string, 'null']
+              format: date-time
+              description: Last heartbeat that saw Envoy drop or fail to flush access-log entries; null if never since tracking began.
         environment:
           type: object
           required: [desired_configuration_version_id, desired_digest, serving_configuration_version_id, serving_digest, in_sync, latest_deployment_id, latest_deployment_state]
@@ -4621,3 +5145,609 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/ResourceChange'
+
+    # ------------------------------------------------------------ Phase 4 schemas
+    StatusClass:
+      type: string
+      enum: [1xx, 2xx, 3xx, 4xx, 5xx, none]
+      description: '`none` = the gateway sent no response (status 0), e.g. the client disconnected first.'
+    LoggedMethod:
+      type: string
+      enum: [GET, HEAD, POST, PUT, DELETE, CONNECT, OPTIONS, TRACE, PATCH, OTHER]
+    RouteRef:
+      type: object
+      required: [id, name, path_match, path, deleted]
+      description: The route as it is now (it may have been renamed or soft-deleted since the request).
+      properties:
+        id:
+          $ref: '#/components/schemas/Uuid'
+        name:
+          type: string
+        path_match:
+          $ref: '#/components/schemas/PathMatch'
+        path:
+          $ref: '#/components/schemas/RoutePath'
+        deleted:
+          type: boolean
+    ServiceRef:
+      type: [object, 'null']
+      required: [id, name, deleted]
+      properties:
+        id:
+          $ref: '#/components/schemas/Uuid'
+        name:
+          type: string
+        deleted:
+          type: boolean
+    TelemetryStatus:
+      type: object
+      required: [status, last_write_at, loss_detected]
+      description: |
+        Health of log ingestion, derived from the receiver's gateway-wide counters (never shown as
+        counts). `unavailable`: no receiver write in the last 90 s. `degraded`: the receiver
+        dropped entries during the requested window. `ok`: otherwise. See docs/API.md §15.4.
+      properties:
+        status:
+          type: string
+          enum: [ok, degraded, unavailable]
+        last_write_at:
+          type: [string, 'null']
+          format: date-time
+        loss_detected:
+          type: boolean
+          description: True if any entry was dropped by the receiver during the window; results may be incomplete.
+    RequestLogListMeta:
+      allOf:
+        - $ref: '#/components/schemas/CursorMeta'
+        - type: object
+          required: [from, to, telemetry]
+          properties:
+            from:
+              $ref: '#/components/schemas/Timestamp'
+            to:
+              $ref: '#/components/schemas/Timestamp'
+            telemetry:
+              $ref: '#/components/schemas/TelemetryStatus'
+    RequestLog:
+      type: object
+      required: [id, organization_id, environment_id, route, service, consumer_id, jwt_sub, occurred_at, request_id, method, path, path_truncated, has_query, status, status_class, duration_ms, request_bytes, response_bytes, upstream_attempts, response_flags, response_code_details, user_agent, request_content_type, response_content_type]
+      description: |
+        One request seen by the gateway. `path`, `user_agent`, `jwt_sub`, content types and
+        `response_code_details` are untrusted text: render them as text, never as HTML or links.
+      properties:
+        id:
+          $ref: '#/components/schemas/Uuid'
+        organization_id:
+          $ref: '#/components/schemas/Uuid'
+        environment_id:
+          $ref: '#/components/schemas/Uuid'
+        route:
+          $ref: '#/components/schemas/RouteRef'
+        service:
+          $ref: '#/components/schemas/ServiceRef'
+        consumer_id:
+          type: [string, 'null']
+          format: uuid
+          description: Verified consumer of an API-key route (from the policy service), else null.
+        jwt_sub:
+          type: [string, 'null']
+          maxLength: 256
+          description: '`sub` of a verified JWT (jwt routes), truncated to 256 characters, else null.'
+        occurred_at:
+          $ref: '#/components/schemas/Timestamp'
+        request_id:
+          $ref: '#/components/schemas/Uuid'
+        method:
+          $ref: '#/components/schemas/LoggedMethod'
+        path:
+          type: string
+          minLength: 1
+          maxLength: 1024
+          description: Normalized client path without the query string.
+        path_truncated:
+          type: boolean
+        has_query:
+          type: boolean
+          description: The request had a query string (never stored).
+        status:
+          type: integer
+          minimum: 0
+          maximum: 599
+        status_class:
+          $ref: '#/components/schemas/StatusClass'
+        duration_ms:
+          type: number
+          minimum: 0
+          description: Total time in the gateway from first request byte to last response byte (µs precision).
+        request_bytes:
+          type: integer
+          minimum: 0
+          description: Request body bytes.
+        response_bytes:
+          type: integer
+          minimum: 0
+          description: Response body bytes.
+        upstream_attempts:
+          type: [integer, 'null']
+          minimum: 1
+          description: Upstream attempts including retries; null if the request never reached an upstream.
+        response_flags:
+          type: array
+          description: Envoy response flag short codes (e.g. `NR`, `UF`, `UAEX`), sorted.
+          items:
+            type: string
+            pattern: '^[A-Z]{2,5}$'
+        response_code_details:
+          type: [string, 'null']
+          maxLength: 128
+          description: Envoy's reason for the status (e.g. `via_upstream`, `ext_authz_denied`), or `unrecognized`.
+        user_agent:
+          type: [string, 'null']
+          maxLength: 256
+        request_content_type:
+          type: [string, 'null']
+          maxLength: 128
+        response_content_type:
+          type: [string, 'null']
+          maxLength: 128
+    MetricGranularity:
+      type: string
+      enum: [1m, 5m, 1h, 1d]
+    BoundarySet:
+      type: object
+      required: [version, upper_bounds_ms]
+      description: Histogram bucket upper bounds (inclusive). Values above the last bound fall in an overflow bucket. docs/DOMAIN_MODEL.md §7.3.
+      properties:
+        version:
+          type: integer
+          enum: [1]
+        upper_bounds_ms:
+          type: array
+          minItems: 24
+          maxItems: 24
+          items:
+            type: number
+          examples:
+            - [0.25, 0.5, 1, 2, 3, 5, 7.5, 10, 15, 20, 30, 50, 75, 100, 150, 200, 300, 500, 750, 1000, 2000, 5000, 10000, 30000]
+    Percentile:
+      type: object
+      required: [value_ms, lower_ms, upper_ms, reason]
+      description: |
+        Interpolated estimate. The true value lies in [`lower_ms`, `upper_ms`]; `upper_ms` is null
+        for the overflow bucket (then `value_ms` = `lower_ms`). All null with
+        `reason: insufficient_samples` below `min_samples` observations.
+      properties:
+        value_ms:
+          type: [number, 'null']
+        lower_ms:
+          type: [number, 'null']
+        upper_ms:
+          type: [number, 'null']
+        reason:
+          type: [string, 'null']
+          enum: [insufficient_samples, null]
+    PercentileSet:
+      type: object
+      required: [p50, p95, p99]
+      properties:
+        p50:
+          $ref: '#/components/schemas/Percentile'
+        p95:
+          $ref: '#/components/schemas/Percentile'
+        p99:
+          $ref: '#/components/schemas/Percentile'
+    StatusClassCounts:
+      type: object
+      required: [1xx, 2xx, 3xx, 4xx, 5xx, none]
+      additionalProperties: false
+      properties:
+        1xx:
+          type: integer
+          minimum: 0
+        2xx:
+          type: integer
+          minimum: 0
+        3xx:
+          type: integer
+          minimum: 0
+        4xx:
+          type: integer
+          minimum: 0
+        5xx:
+          type: integer
+          minimum: 0
+        none:
+          type: integer
+          minimum: 0
+    MetricTotals:
+      type: object
+      required: [requests, by_status_class, errors, client_errors, error_rate, client_error_rate, mean_ms, latency]
+      properties:
+        requests:
+          type: integer
+          minimum: 0
+        by_status_class:
+          $ref: '#/components/schemas/StatusClassCounts'
+        errors:
+          type: integer
+          minimum: 0
+          description: 5xx responses plus requests without a response.
+        client_errors:
+          type: integer
+          minimum: 0
+          description: 4xx responses (including gateway denials such as 401, 403, 429).
+        error_rate:
+          type: [number, 'null']
+          minimum: 0
+          maximum: 1
+          description: '`errors / requests`; null when `requests` is 0.'
+        client_error_rate:
+          type: [number, 'null']
+          minimum: 0
+          maximum: 1
+        mean_ms:
+          type: [number, 'null']
+          description: Exact mean duration (sum / count); null when `requests` is 0.
+        latency:
+          $ref: '#/components/schemas/PercentileSet'
+    MetricPoint:
+      type: object
+      required: [t, requests, errors, client_errors, error_rate, latency]
+      properties:
+        t:
+          $ref: '#/components/schemas/Timestamp'
+        requests:
+          type: integer
+          minimum: 0
+        errors:
+          type: integer
+          minimum: 0
+        client_errors:
+          type: integer
+          minimum: 0
+        error_rate:
+          type: [number, 'null']
+          minimum: 0
+          maximum: 1
+        latency:
+          $ref: '#/components/schemas/PercentileSet'
+    MetricSeries:
+      type: object
+      required: [status_class, points]
+      properties:
+        status_class:
+          description: Set when `group_by=status_class`; null for the single ungrouped series.
+          oneOf:
+            - $ref: '#/components/schemas/StatusClass'
+            - type: 'null'
+        points:
+          type: array
+          maxItems: 1440
+          description: One point per granularity step from `from` to `to`, including empty steps (zeros).
+          items:
+            $ref: '#/components/schemas/MetricPoint'
+    MetricGroup:
+      type: object
+      required: [route, totals]
+      properties:
+        route:
+          $ref: '#/components/schemas/RouteRef'
+        totals:
+          $ref: '#/components/schemas/MetricTotals'
+    EnvironmentMetrics:
+      type: object
+      required: [from, to, granularity, granularity_seconds, group_by, route_id, min_samples, boundary_set, totals, series, groups]
+      properties:
+        from:
+          $ref: '#/components/schemas/Timestamp'
+        to:
+          $ref: '#/components/schemas/Timestamp'
+        granularity:
+          $ref: '#/components/schemas/MetricGranularity'
+        granularity_seconds:
+          type: integer
+          enum: [60, 300, 3600, 86400]
+        group_by:
+          type: string
+          enum: [none, route, status_class]
+        route_id:
+          type: [string, 'null']
+          format: uuid
+        min_samples:
+          type: integer
+          enum: [100]
+        boundary_set:
+          $ref: '#/components/schemas/BoundarySet'
+        totals:
+          $ref: '#/components/schemas/MetricTotals'
+        series:
+          type: array
+          maxItems: 6
+          description: Empty when `group_by=route`. Status-class series appear only for classes with traffic in the window.
+          items:
+            $ref: '#/components/schemas/MetricSeries'
+        groups:
+          type: array
+          maxItems: 1000
+          description: Per-route totals when `group_by=route` (routes with traffic in the window, sorted by requests desc, then route id); empty otherwise.
+          items:
+            $ref: '#/components/schemas/MetricGroup'
+
+    AuditActor:
+      type: object
+      required: [type, user]
+      properties:
+        type:
+          type: string
+          enum: [user, system]
+        user:
+          description: Set iff `type = user`. Includes former members.
+          oneOf:
+            - type: object
+              required: [id, name, email]
+              properties:
+                id:
+                  $ref: '#/components/schemas/Uuid'
+                name:
+                  type: string
+                email:
+                  type: string
+                  format: email
+            - type: 'null'
+    AuditLogSummary:
+      type: object
+      required: [id, organization_id, environment_id, actor, action, resource_type, resource_id, request_id, ip_address, user_agent, occurred_at]
+      properties:
+        id:
+          $ref: '#/components/schemas/Uuid'
+        organization_id:
+          $ref: '#/components/schemas/Uuid'
+        environment_id:
+          type: [string, 'null']
+          format: uuid
+        actor:
+          $ref: '#/components/schemas/AuditActor'
+        action:
+          type: string
+          pattern: '^[a-z_]+\.[a-z_]+$'
+          examples: [route.created]
+        resource_type:
+          type: string
+          maxLength: 60
+        resource_id:
+          type: [string, 'null']
+          format: uuid
+        request_id:
+          type: [string, 'null']
+          maxLength: 64
+        ip_address:
+          type: [string, 'null']
+          description: Client address of the management API request (IPv4 or IPv6 text).
+        user_agent:
+          type: [string, 'null']
+          maxLength: 512
+        occurred_at:
+          $ref: '#/components/schemas/Timestamp'
+    AuditLog:
+      allOf:
+        - $ref: '#/components/schemas/AuditLogSummary'
+        - type: object
+          required: [before, after]
+          properties:
+            before:
+              type: [object, 'null']
+              additionalProperties: true
+              description: Redacted snapshot before the change (allow-listed fields only; never secrets). Render as data.
+            after:
+              type: [object, 'null']
+              additionalProperties: true
+              description: Redacted snapshot after the change.
+
+    OpenApiDocumentFormat:
+      type: string
+      enum: [auto, json, yaml]
+      default: auto
+      description: '`auto` treats the document as JSON if its first non-whitespace character is `{`, else YAML.'
+    OpenApiImportPreviewRequest:
+      type: object
+      required: [document]
+      properties:
+        document:
+          type: string
+          minLength: 1
+          description: The OpenAPI document text. At most 1,048,576 UTF-8 bytes (checked before parsing).
+        format:
+          $ref: '#/components/schemas/OpenApiDocumentFormat'
+        path_prefix:
+          description: Optional prefix prepended to every proposed path (OpenAPI `servers` are ignored). Same grammar as a prefix route path.
+          oneOf:
+            - $ref: '#/components/schemas/RoutePath'
+            - type: 'null'
+    OpenApiImportApplyRequest:
+      type: object
+      required: [document, document_sha256, service_id, routes]
+      properties:
+        document:
+          type: string
+          minLength: 1
+        format:
+          $ref: '#/components/schemas/OpenApiDocumentFormat'
+        path_prefix:
+          oneOf:
+            - $ref: '#/components/schemas/RoutePath'
+            - type: 'null'
+        document_sha256:
+          $ref: '#/components/schemas/Sha256Hex'
+        service_id:
+          $ref: '#/components/schemas/Uuid'
+        routes:
+          type: array
+          minItems: 1
+          maxItems: 200
+          description: Selected proposals; `key`s must be unique.
+          items:
+            type: object
+            required: [key]
+            properties:
+              key:
+                type: string
+                maxLength: 600
+              name:
+                type: string
+                minLength: 1
+                maxLength: 120
+                description: Overrides the proposed name.
+    ProposedRouteStatus:
+      type: string
+      enum: [ready, conflict, invalid, unsupported]
+      description: |
+        `ready`: can be applied. `conflict`: collides with an existing route (`conflicts`).
+        `invalid`: fails route validation (`problems`). `unsupported`: the OpenAPI path or method
+        cannot be expressed as a route (`problems`).
+    ImportProblem:
+      type: object
+      required: [code, message]
+      properties:
+        code:
+          type: string
+          enum: [path_not_supported, template_in_first_segment, method_not_supported, unresolvable_ref, path_too_long, validation_failed]
+        message:
+          type: string
+        field:
+          type: [string, 'null']
+    ProposedOperation:
+      type: object
+      required: [method, path, operation_id, summary]
+      properties:
+        method:
+          type: string
+          description: Upper-case OpenAPI method (`TRACE` is reported but never routable).
+        path:
+          type: string
+          maxLength: 2048
+          description: The OpenAPI path template as written (untrusted text).
+        operation_id:
+          type: [string, 'null']
+          maxLength: 200
+        summary:
+          type: [string, 'null']
+          maxLength: 500
+          description: Plain text, truncated. May contain HTML or Markdown; render as text only.
+    ProposedRoute:
+      type: object
+      required: [key, name, methods, path_match, path, status, problems, conflicts, operations]
+      properties:
+        key:
+          type: string
+          maxLength: 600
+          description: Stable proposal id, `<path_match>:<path>`; use it in apply.
+          examples: ['prefix:/v1/items']
+        name:
+          type: string
+          maxLength: 120
+          description: Proposed route name, unique within the environment at preview time.
+        methods:
+          type: array
+          minItems: 1
+          maxItems: 7
+          uniqueItems: true
+          items:
+            type: string
+            enum: [GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS]
+        path_match:
+          $ref: '#/components/schemas/PathMatch'
+        path:
+          type: string
+          maxLength: 600
+          description: Proposed route path (meets the `RoutePath` grammar when `status` is `ready` or `conflict`).
+        status:
+          $ref: '#/components/schemas/ProposedRouteStatus'
+        problems:
+          type: array
+          items:
+            $ref: '#/components/schemas/ImportProblem'
+        conflicts:
+          type: array
+          description: Same items as `route_conflict` `details.conflicts`, sorted by `route_id`.
+          items:
+            type: object
+            required: [route_id, name, priority, path_match, path, overlapping_methods]
+            properties:
+              route_id:
+                $ref: '#/components/schemas/Uuid'
+              name:
+                type: string
+              priority:
+                type: integer
+              path_match:
+                $ref: '#/components/schemas/PathMatch'
+              path:
+                type: string
+              overlapping_methods:
+                type: array
+                items:
+                  type: string
+        operations:
+          type: array
+          maxItems: 50
+          description: OpenAPI operations merged into this proposal (first 50).
+          items:
+            $ref: '#/components/schemas/ProposedOperation'
+    OpenApiImportPreview:
+      type: object
+      required: [document_sha256, format, openapi_version, title, api_version, path_prefix, counts, routes]
+      properties:
+        document_sha256:
+          $ref: '#/components/schemas/Sha256Hex'
+        format:
+          type: string
+          enum: [json, yaml]
+        openapi_version:
+          type: string
+          maxLength: 20
+          examples: [3.1.0]
+        title:
+          type: [string, 'null']
+          maxLength: 200
+          description: '`info.title`, plain text, truncated.'
+        api_version:
+          type: [string, 'null']
+          maxLength: 100
+          description: '`info.version`, plain text, truncated.'
+        path_prefix:
+          type: [string, 'null']
+        counts:
+          type: object
+          required: [paths, operations, proposed_routes, ready, conflict, invalid, unsupported]
+          properties:
+            paths:
+              type: integer
+            operations:
+              type: integer
+            proposed_routes:
+              type: integer
+            ready:
+              type: integer
+            conflict:
+              type: integer
+            invalid:
+              type: integer
+            unsupported:
+              type: integer
+        routes:
+          type: array
+          maxItems: 1000
+          description: Sorted by `path`, then `path_match` (`exact` first).
+          items:
+            $ref: '#/components/schemas/ProposedRoute'
+    OpenApiImportResult:
+      type: object
+      required: [document_sha256, routes]
+      properties:
+        document_sha256:
+          $ref: '#/components/schemas/Sha256Hex'
+        routes:
+          type: array
+          description: Created routes in the order of the request's `routes`.
+          items:
+            $ref: '#/components/schemas/Route'

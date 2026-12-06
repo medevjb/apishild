@@ -18,15 +18,14 @@ Status: **Proposed** at the Phase 0 gate (2026-12-05). Changes from the PRD are 
 | FR-07 | Rate limits | 3 | Mechanism chosen by Phase 3 spike (ADR-0007) |
 | FR-08 | IP and CORS policies | 3 | |
 | FR-09 | Weighted routing, health checks, safe retries | 3 | |
-| FR-11 | Request logs with redaction | 4 | Pipeline chosen in Phase 4 (ADR-0011) |
+| FR-11 | Request logs with redaction | 4 | Pipeline: Envoy gRPC ALS → Go receiver → Postgres (ADR-0011, settled by ADR-0017) |
 | FR-12 | Analytics from real traffic | 4 | Histogram-based percentiles |
 | FR-13 | GraphQL HTTP passthrough | 4 | Passthrough only; not marketed as GraphQL security |
 | FR-14 | Inbound webhook routing | 4 | No signature verification until V2 |
+| FR-15 | OpenAPI import | 4 | **Change (owner decision 2026-12-06):** back in V1. Upload or paste only (no URL import), local `#/` refs only, creates draft routes; never publishes (ADR-0017, API.md §15.6) |
 
 ## Moved out of V1
-| FR | Feature | **Change** |
-|---|---|---|
-| FR-15 | OpenAPI import | **Proposed: move to after V1.** It needs its own safe parser, size limits and remote-`$ref` blocking, and it doesn't contribute to the core "Laravel manages real Envoy" demo |
+None. FR-15 (OpenAPI import) was proposed for after V1 at the Phase 0 gate; the owner put it back into Phase 4 on 2026-12-06.
 
 ## Unchanged: later versions and out of scope
 - V2: GraphQL depth/complexity limits, webhook HMAC verification, gRPC, WebSocket, SSE, distributed config / xDS (FR-18).
@@ -35,3 +34,6 @@ Status: **Proposed** at the Phase 0 gate (2026-12-05). Changes from the PRD are 
 
 ## Owner decisions recorded 2026-12-05
 OrbStack + Docker Compose runtime · original design system (no component URL supplied) · Go ext_authz policy service plus Envoy-native filters · FrankenPHP · UUIDv7 · keep the "APIShield" codename for now (final name before Phase 5) · git + GitHub remote with a push after each functional task.
+
+## Owner decisions recorded 2026-12-06
+FR-15 OpenAPI import is in Phase 4 · runtime stays Docker Compose, no cloud.

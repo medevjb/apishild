@@ -1,6 +1,8 @@
 # ADR-0011: Telemetry ingestion and latency metrics
 
-- Status: Proposed (decided in Phase 4)
+- Status: **Accepted**, settled by [ADR-0017](0017-phase4-telemetry-audit-import.md) (2026-12-06):
+  option "Envoy gRPC Access Log Service → small Go receiver"; plain table, no partitioning;
+  bucket boundary set 1 and a 100-observation percentile minimum.
 - Date: 2026-12-05
 
 ## Context
