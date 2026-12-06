@@ -62,6 +62,9 @@ final class FakeEnvoyAdmin implements EnvoyAdmin
      */
     public ?Closure $afterPoll = null;
 
+    /** Canonical `resources` of the last applied jwt.json (Envoy's ECDS config hash). */
+    private ?string $jwtResources = null;
+
     public function __construct(private readonly string $directory)
     {
         $this->restart();
@@ -74,6 +77,7 @@ final class FakeEnvoyAdmin implements EnvoyAdmin
     {
         $this->stats = [];
         $this->seen = [];
+        $this->jwtResources = null;
 
         foreach (array_keys(ConfigFiles::NAMES) as $resource) {
             $this->stats[$resource] = ['attempt' => 0, 'success' => 0, 'rejected' => 0, 'version' => null];
@@ -154,6 +158,13 @@ final class FakeEnvoyAdmin implements EnvoyAdmin
             }
 
             $this->seen[$resource] = $bytes;
+
+            // Like Envoy's ECDS (FilterConfigSubscription::onConfigUpdate): a jwt.json whose
+            // resources hash the same as the applied config is ignored, with no counter.
+            if ($resource === 'jwt' && $this->jwtResources !== null && self::resources($bytes) === $this->jwtResources) {
+                continue;
+            }
+
             $this->stats[$resource]['attempt']++;
 
             if ($this->rejects($resource, $bytes)) {
@@ -164,6 +175,10 @@ final class FakeEnvoyAdmin implements EnvoyAdmin
 
             $this->stats[$resource]['success']++;
             $this->stats[$resource]['version'] = self::versionInfo($bytes);
+
+            if ($resource === 'jwt') {
+                $this->jwtResources = self::resources($bytes);
+            }
         }
     }
 
@@ -180,6 +195,18 @@ final class FakeEnvoyAdmin implements EnvoyAdmin
         }
 
         return false;
+    }
+
+    /**
+     * The `resources` member, re-encoded canonically for comparison (null if unreadable).
+     */
+    private static function resources(string $bytes): ?string
+    {
+        $decoded = json_decode($bytes, true);
+
+        return is_array($decoded) && array_key_exists('resources', $decoded)
+            ? (string) json_encode($decoded['resources'], JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE)
+            : null;
     }
 
     private static function versionInfo(string $bytes): ?string

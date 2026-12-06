@@ -24,7 +24,7 @@ type Json = Record<string, unknown>;
 type Deployment = { id: string; state: string; reason: string | null; message: string | null };
 type GatewayResponse = { status: number; headers: Record<string, string | string[] | undefined>; body: string };
 
-test.describe.configure({ mode: "serial" });
+test.describe.configure({ mode: "serial", timeout: 120_000 }); // publishes wait up to 90 s for the reconciler
 test.skip(({ isMobile }) => isMobile, "gateway gate runs once, on desktop");
 
 const agent = new Agent({ keepAlive: true, maxSockets: 200 });

@@ -137,6 +137,27 @@ it('a rejected jwt.json (ECDS) fails the deployment and restores the last known 
     expect(AuditLog::query()->where('action', 'deployment.failed')->sole()->after)->toMatchArray(['reason' => 'envoy_rejected', 'rejected_resource' => 'jwt']);
 });
 
+it('a publish that leaves the JWT providers unchanged applies without waiting for an ECDS reload Envoy never does', function () {
+    // The seeded draft has no jwt routes: jwt.json keeps zero providers and only its
+    // version_info changes. Envoy ignores such an update (same config hash: no
+    // config_reload), so observing it would always end in observe_timeout. Found by the
+    // Phase 3 stack run, where this publish stalled for 30 s on a fresh gateway.
+    // Real boot order: gateway-init writes the empty files, then Envoy starts and loads them.
+    $this->artisan('gateway:sync-files', ['--wait' => 0])->assertSuccessful();
+    currentTest()->gateway()->envoy->restart();
+    $providersBefore = json_decode((string) disk('jwt'), true)['resources'];
+    $deployment = publishDraft('acme', 'dev');
+    reconcile();
+    $deployment->refresh();
+
+    expect($deployment->state)->toBe('applied')
+        ->and($deployment->reason)->toBeNull();
+
+    $jwt = json_decode((string) disk('jwt'), true);
+    expect($jwt['resources'])->toBe($providersBefore)
+        ->and($jwt['version_info'])->toBe($deployment->composition_digest);
+});
+
 it('orders jwt.json around RDS: new providers before, removed providers after, a union for a swap', function () {
     $renderer = new EnvoyFragmentRenderer;
     $spec = GoldenFixtureV2::spec();

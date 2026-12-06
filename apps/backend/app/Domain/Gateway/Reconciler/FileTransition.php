@@ -119,7 +119,13 @@ final class FileTransition
 
             $baseline = null;
 
-            if ($observe) {
+            // ECDS ignores a resource whose content hash is unchanged: no config_reload, no
+            // new version (Envoy v1.40.2 FilterConfigSubscription::onConfigUpdate returns
+            // early). A jwt.json that differs only in version_info can therefore never be
+            // observed, so write it (disk stays equal to the composition) without waiting.
+            $unobservable = $resource === 'jwt' && self::sameJwtResources($this->files->read($resource), $step['bytes']);
+
+            if ($observe && ! $unobservable) {
                 $baseline = $this->tryStats();
 
                 if ($baseline === null) {
@@ -196,6 +202,24 @@ final class FileTransition
         return TransitionResult::failure(true, 'observe_timeout', $noticed
             ? "Envoy did not confirm the {$label} update before the deadline."
             : "Envoy did not pick up the {$label} file before the deadline.");
+    }
+
+    /**
+     * True when two jwt.json documents carry the same `resources` (only version_info may
+     * differ). Unreadable or missing files are never "the same".
+     */
+    private static function sameJwtResources(?string $onDisk, string $next): bool
+    {
+        if ($onDisk === null) {
+            return false;
+        }
+
+        $a = json_decode($onDisk, true);
+        $b = json_decode($next, true);
+
+        return is_array($a) && is_array($b)
+            && array_key_exists('resources', $a) && array_key_exists('resources', $b)
+            && $a['resources'] === $b['resources'];
     }
 
     private function servedVersion(string $resource): ?string
