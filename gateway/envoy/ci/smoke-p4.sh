@@ -449,6 +449,7 @@ pass "TEL-06 (check 13): 20,000/20,000 answered; dropped_queue_full=$qf; invaria
 # ------------------------------------------------- check 12 (TEL-13)
 echo "== check 12 / TEL-13: Postgres paused 15 s under traffic (capacity still 100)"
 st0=$(q "SELECT coalesce(sum(entries_dropped_db_error + entries_dropped_queue_full), 0) FROM telemetry_ingestion_stats")
+tm; live0=$(dropped_all)
 dc pause postgres >/dev/null
 out=$(L4 load 300 2 "$PORT" "$H4" "/p4/outage/paused-{i}")
 t_end=$(( $(date +%s) + 15 ))
@@ -460,9 +461,14 @@ c=$(one "$H4" /v1/echo/after-pause); [[ "$c" == 200 ]] || fail "after unpause ->
 for i in $(seq 1 40); do [[ "$(rows_for "$(rid)")" == 1 ]] && break; sleep 0.25; done
 st1=$(q "SELECT coalesce(sum(entries_dropped_db_error + entries_dropped_queue_full), 0) FROM telemetry_ingestion_stats")
 dups=$(q "SELECT count(*) FROM (SELECT request_id FROM request_logs GROUP BY request_id HAVING count(*) > 1) d")
-[[ "$st1" -gt "$st0" ]] || fail "TEL-13: telemetry_ingestion_stats dropped_db_error + dropped_queue_full did not increase ($st0 -> $st1)"
+# No silent loss: every request sent during the pause is either written once or counted as dropped.
+# (With 300 entries one in-flight batch can hold them all and commit after unpause: zero drops is valid.)
+# Drops are read from the receiver's live counters (the stats table is written with the next batch).
+paused_rows=$(q "SELECT count(*) FROM request_logs WHERE path LIKE '/p4/outage/paused-%'")
+tm; live1=$(dropped_all)
+[[ $((paused_rows + live1 - live0)) == 300 ]] || fail "TEL-13: written $paused_rows + dropped $((live1 - live0)) != 300 sent (silent loss or double count); stats table $st0 -> $st1"
 [[ "$dups" == 0 ]] || fail "TEL-13: $dups duplicate request_id values in request_logs"
-pass "check 12: Postgres paused 15 s -> 300/300 answered; stats dropped_db_error + dropped_queue_full $st0 -> $st1; no duplicate request_id"
+pass "check 12: Postgres paused 15 s -> 300/300 answered; written $paused_rows + counted dropped $((live1 - live0)) = 300 (no silent loss; stats table $st0 -> $st1); no duplicate request_id"
 result "tel-13-pause: metrics dropped queue_full=$(tv 'entries_dropped_total{reason="queue_full"}') db_error=$(tv 'entries_dropped_total{reason="db_error"}') commit_unknown=$(tv 'entries_dropped_total{reason="commit_unknown"}')"
 dc up -d --wait --wait-timeout 60 telemetry >/dev/null || fail "telemetry (default capacity) not healthy"
 tm; [[ "$(tv queue_capacity)" == 10000 ]] || fail "queue capacity not restored"

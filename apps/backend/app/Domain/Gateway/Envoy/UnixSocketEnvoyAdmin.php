@@ -11,7 +11,7 @@ namespace App\Domain\Gateway\Envoy;
  */
 final class UnixSocketEnvoyAdmin implements EnvoyAdmin
 {
-    private const STATS_FILTER = '^((cluster_manager\.cds|http\.apishield_http\.rds\.apishield_routes)\.(update_attempt|update_success|update_rejected|update_failure|version_text)|extension_config_discovery\.http_filter\.envoy\.filters\.http\.jwt_authn\.(config_reload|config_fail)|access_logs\.grpc_access_log\.(logs_dropped|grpc_entries_flush_failed))$';
+    private const STATS_FILTER = '^((cluster_manager\.cds|http\.apishield_http\.rds\.apishield_routes)\.(update_attempt|update_success|update_rejected|update_failure|version_text)|extension_config_discovery\.http_filter\.envoy\.filters\.http\.jwt_authn\.(config_reload|config_fail)|access_logs\.grpc_access_log\.(logs_dropped|grpc_entries_flush_failed)|cluster\.apishield_telemetry\.upstream_cx_connect_fail)$';
 
     public function __construct(
         private readonly string $socketPath,

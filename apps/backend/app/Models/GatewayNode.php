@@ -25,6 +25,7 @@ use Illuminate\Database\Eloquent\Model;
  * @property string|null $last_error
  * @property int|null $als_logs_dropped
  * @property int|null $als_flush_failed
+ * @property int|null $als_connect_fail
  * @property CarbonImmutable|null $als_last_loss_at
  * @property CarbonImmutable $created_at
  * @property CarbonImmutable $updated_at
@@ -36,7 +37,7 @@ class GatewayNode extends Model
     /** @var list<string> */
     protected $fillable = [
         'id', 'node_id', 'cluster', 'envoy_version', 'server_state', 'cds_version', 'rds_version',
-        'last_seen_at', 'last_attempt_at', 'last_error', 'als_logs_dropped', 'als_flush_failed', 'als_last_loss_at',
+        'last_seen_at', 'last_attempt_at', 'last_error', 'als_logs_dropped', 'als_flush_failed', 'als_connect_fail', 'als_last_loss_at',
     ];
 
     /**
@@ -49,6 +50,7 @@ class GatewayNode extends Model
             'last_attempt_at' => 'immutable_datetime',
             'als_logs_dropped' => 'integer',
             'als_flush_failed' => 'integer',
+            'als_connect_fail' => 'integer',
             'als_last_loss_at' => 'immutable_datetime',
             'created_at' => 'immutable_datetime',
             'updated_at' => 'immutable_datetime',

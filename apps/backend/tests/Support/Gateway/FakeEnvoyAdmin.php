@@ -49,6 +49,8 @@ final class FakeEnvoyAdmin implements EnvoyAdmin
 
     public ?int $alsFlushFailed = null;
 
+    public ?int $alsConnectFail = null;
+
     /** @var array<string, list<string>> */
     private array $rejectMarkers = [
         'cds' => ['"connect_timeout":"'.BrokenFragmentRenderer::INVALID_DURATION.'"'],
@@ -89,6 +91,7 @@ final class FakeEnvoyAdmin implements EnvoyAdmin
         $this->jwtResources = null;
         $this->alsLogsDropped = null;
         $this->alsFlushFailed = null;
+        $this->alsConnectFail = null;
 
         foreach (array_keys(ConfigFiles::NAMES) as $resource) {
             $this->stats[$resource] = ['attempt' => 0, 'success' => 0, 'rejected' => 0, 'version' => null];
@@ -102,10 +105,11 @@ final class FakeEnvoyAdmin implements EnvoyAdmin
      * Simulates the access logger running: entries written (counters exist, value 0) or
      * dropped / failed to flush (counters grow).
      */
-    public function accessLog(int $dropped = 0, int $flushFailed = 0): self
+    public function accessLog(int $dropped = 0, int $flushFailed = 0, int $connectFail = 0): self
     {
         $this->alsLogsDropped = ($this->alsLogsDropped ?? 0) + $dropped;
         $this->alsFlushFailed = ($this->alsFlushFailed ?? 0) + $flushFailed;
+        $this->alsConnectFail = ($this->alsConnectFail ?? 0) + $connectFail;
 
         return $this;
     }
@@ -149,7 +153,7 @@ final class FakeEnvoyAdmin implements EnvoyAdmin
             $build('cds'),
             $build('rds'),
             new ResourceStats($jwt['attempt'], $jwt['success'], $jwt['rejected'], 0, null),
-            new AccessLogStats($this->alsLogsDropped, $this->alsFlushFailed),
+            new AccessLogStats($this->alsLogsDropped, $this->alsFlushFailed, $this->alsConnectFail),
         );
     }
 

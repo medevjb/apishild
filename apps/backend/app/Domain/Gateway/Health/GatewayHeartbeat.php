@@ -55,7 +55,7 @@ final class GatewayHeartbeat
     }
 
     /**
-     * Contract §14.8: store both counters; `als_last_loss_at = now` when either is higher than
+     * Contract §14.8 (+ §14.6b): store the three loss counters; `als_last_loss_at = now` when either is higher than
      * the stored value (a never-observed counter counts as 0); a lower value means Envoy
      * restarted and only replaces the baseline; an absent counter leaves its column unchanged.
      *
@@ -66,7 +66,7 @@ final class GatewayHeartbeat
         $changes = [];
         $loss = false;
 
-        foreach (['als_logs_dropped' => $stats->logsDropped, 'als_flush_failed' => $stats->flushFailed] as $column => $value) {
+        foreach (['als_logs_dropped' => $stats->logsDropped, 'als_flush_failed' => $stats->flushFailed, 'als_connect_fail' => $stats->connectFail] as $column => $value) {
             if ($value === null) {
                 continue;
             }
