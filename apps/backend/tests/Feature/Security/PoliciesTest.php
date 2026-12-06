@@ -45,7 +45,7 @@ it('creates rate_limit, ip and cors policies with canonical configs and audit ro
     expect(AuditLog::query()->where('action', 'policy.created')->count())->toBe(3);
 
     $list = as_('acme', 'viewer')->get(policiesUrl())->assertOk();
-    expect($list->json('data.*.name'))->toBe(['Browser', 'Office', 'Per consumer', 'Per-IP limit', 'Per-consumer limit']); // the last two are seeded (DemoTenants::security)
+    expect($list->json('data.*.name'))->toBe(['Browser', 'Demo limit per client IP', 'Demo limit per consumer', 'Office', 'Per consumer']); // the two Demo ones are seeded (DemoTenants::security)
     as_('acme', 'viewer')->get(policiesUrl(), ['type' => 'ip'])->assertOk()->assertJsonCount(1, 'data');
 });
 

@@ -5,8 +5,6 @@ Thumbs.db
 *.swp
 
 # Secrets and local environment (never commit)
-.env
-.env.*
 !.env.example
 *.pem
 *.key
@@ -39,3 +37,4 @@ blob-report/
 
 # Locally generated secrets (make setup)
 .secrets/
+config.bat

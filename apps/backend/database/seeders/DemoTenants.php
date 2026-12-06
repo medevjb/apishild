@@ -126,8 +126,8 @@ final class DemoTenants
                 ['id' => self::id('a', 9, 1), 'name' => 'Demo mobile app', 'description' => 'Demo consumer. Create its API key in the dashboard; the secret is shown once.'],
             ],
             'policies' => [
-                ['id' => self::id('a', 10, 1), 'type' => 'rate_limit', 'name' => 'Per-consumer limit', 'description' => 'Demo policy: 60 requests per minute per consumer.', 'config' => ['key_by' => 'consumer', 'requests' => 60, 'window_seconds' => 60]],
-                ['id' => self::id('a', 10, 2), 'type' => 'rate_limit', 'name' => 'Per-IP limit', 'description' => 'Demo policy: 10 requests per second per client IP.', 'config' => ['key_by' => 'ip', 'requests' => 10, 'window_seconds' => 1]],
+                ['id' => self::id('a', 10, 1), 'type' => 'rate_limit', 'name' => 'Demo limit per consumer', 'description' => 'Demo policy: 60 requests per minute per consumer.', 'config' => ['key_by' => 'consumer', 'requests' => 60, 'window_seconds' => 60]],
+                ['id' => self::id('a', 10, 2), 'type' => 'rate_limit', 'name' => 'Demo limit per client IP', 'description' => 'Demo policy: 10 requests per second per client IP.', 'config' => ['key_by' => 'ip', 'requests' => 10, 'window_seconds' => 1]],
             ],
         ];
     }
