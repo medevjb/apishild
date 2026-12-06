@@ -1,13 +1,17 @@
 <?php
 
+use App\Http\Controllers\Api\ApiKeyController;
 use App\Http\Controllers\Api\AuthController;
 use App\Http\Controllers\Api\ConfigurationController;
 use App\Http\Controllers\Api\ConfigurationDiffController;
+use App\Http\Controllers\Api\ConsumerController;
 use App\Http\Controllers\Api\DeploymentController;
 use App\Http\Controllers\Api\EnvironmentController;
 use App\Http\Controllers\Api\GatewayNodeController;
+use App\Http\Controllers\Api\JwtIssuerController;
 use App\Http\Controllers\Api\MembershipController;
 use App\Http\Controllers\Api\OrganizationController;
+use App\Http\Controllers\Api\PolicyController;
 use App\Http\Controllers\Api\ProjectController;
 use App\Http\Controllers\Api\RouteController;
 use App\Http\Controllers\Api\ServiceController;
@@ -25,6 +29,7 @@ $uuid = '[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]
 Route::patterns([
     'organization' => $uuid, 'membership' => $uuid, 'project' => $uuid, 'environment' => $uuid,
     'service' => $uuid, 'route' => $uuid, 'configuration' => $uuid, 'deployment' => $uuid,
+    'consumer' => $uuid, 'key' => $uuid, 'policy' => $uuid, 'issuer' => $uuid,
 ]);
 
 Route::prefix('v1')->name('api.v1.')->group(function (): void {
@@ -81,5 +86,35 @@ Route::prefix('v1')->name('api.v1.')->group(function (): void {
         Route::get('deployments/{deployment}', [DeploymentController::class, 'show'])->name('deployments.show');
 
         Route::get('environments/{environment}/gateway-nodes', [GatewayNodeController::class, 'index'])->name('gateway-nodes.index');
+
+        // Phase 3: consumers and API keys are runtime state (no publish); policies and JWT
+        // issuers are configuration (next publish). docs/GATEWAY_CONTRACT.md §13.
+        Route::get('environments/{environment}/consumers', [ConsumerController::class, 'index'])->name('consumers.index');
+        Route::post('environments/{environment}/consumers', [ConsumerController::class, 'store'])->name('consumers.store');
+        Route::get('consumers/{consumer}', [ConsumerController::class, 'show'])->name('consumers.show');
+        Route::patch('consumers/{consumer}', [ConsumerController::class, 'update'])->name('consumers.update');
+        Route::delete('consumers/{consumer}', [ConsumerController::class, 'destroy'])->name('consumers.destroy');
+
+        Route::get('consumers/{consumer}/keys', [ApiKeyController::class, 'index'])->name('keys.index');
+        Route::post('consumers/{consumer}/keys', [ApiKeyController::class, 'store'])->name('keys.store');
+        Route::get('keys/{key}', [ApiKeyController::class, 'show'])->name('keys.show');
+        Route::post('keys/{key}/rotate', [ApiKeyController::class, 'rotate'])->name('keys.rotate');
+        Route::post('keys/{key}/revoke', [ApiKeyController::class, 'revoke'])->name('keys.revoke');
+
+        Route::get('environments/{environment}/policies', [PolicyController::class, 'index'])->name('policies.index');
+        Route::post('environments/{environment}/policies', [PolicyController::class, 'store'])->name('policies.store');
+        Route::get('policies/{policy}', [PolicyController::class, 'show'])->name('policies.show');
+        Route::patch('policies/{policy}', [PolicyController::class, 'update'])->name('policies.update');
+        Route::delete('policies/{policy}', [PolicyController::class, 'destroy'])->name('policies.destroy');
+
+        Route::get('environments/{environment}/jwt-issuers', [JwtIssuerController::class, 'index'])->name('jwt-issuers.index');
+        Route::post('environments/{environment}/jwt-issuers', [JwtIssuerController::class, 'store'])->name('jwt-issuers.store');
+        Route::get('jwt-issuers/{issuer}', [JwtIssuerController::class, 'show'])->name('jwt-issuers.show');
+        Route::patch('jwt-issuers/{issuer}', [JwtIssuerController::class, 'update'])->name('jwt-issuers.update');
+        Route::delete('jwt-issuers/{issuer}', [JwtIssuerController::class, 'destroy'])->name('jwt-issuers.destroy');
+        // Outbound fetch: shares the per-user budget of validate/publish (DNS + network).
+        Route::post('jwt-issuers/{issuer}/refresh-keys', [JwtIssuerController::class, 'refreshKeys'])
+            ->middleware('throttle:configurations')
+            ->name('jwt-issuers.refresh-keys');
     });
 });

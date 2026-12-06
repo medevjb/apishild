@@ -1,9 +1,12 @@
 <?php
 
 use App\Domain\Gateway\Publishing\ValidateConfiguration;
+use App\Models\ApiKey;
 use App\Models\ConfigurationDeployment;
 use App\Models\ConfigurationVersion;
+use App\Models\Consumer;
 use App\Models\Environment;
+use App\Models\GatewayPolicy;
 use App\Models\GatewayRoute;
 use App\Models\Membership;
 use App\Models\Organization;
@@ -125,4 +128,23 @@ it('DEMO-02 the seeded draft passes validation (destinations allowlisted, no col
             ->handle(Environment::query()->findOrFail(Tenants::environment($tenant, 'dev')));
         expect($validation['valid'])->toBeTrue($tenant.': '.json_encode($validation['problems']));
     }
+});
+
+it('DEMO-02 acme dev gets a demo consumer without keys and unattached, unpublished policies, idempotently', function () {
+    $this->seed();
+    $this->seed();
+
+    $env = Tenants::environment('acme', 'dev');
+    expect(Consumer::query()->pluck('environment_id', 'name')->all())->toBe(['Demo mobile app' => $env])
+        ->and(ApiKey::query()->count())->toBe(0)
+        ->and(GatewayPolicy::query()->where('environment_id', $env)->orderBy('name')->get()->map(fn ($p) => [$p->name, $p->type, $p->config])->all())->toBe([
+            ['Per-IP limit', 'rate_limit', ['key_by' => 'ip', 'requests' => 10, 'window_seconds' => 1]],
+            ['Per-consumer limit', 'rate_limit', ['key_by' => 'consumer', 'requests' => 60, 'window_seconds' => 60]],
+        ])
+        ->and(GatewayPolicy::query()->count())->toBe(2)
+        ->and(DB::table('route_policies')->count())->toBe(0)
+        ->and(ConfigurationVersion::query()->count())->toBe(0);
+
+    as_('acme', 'viewer')->get("/api/v1/environments/{$env}/consumers")->assertOk()->assertJsonPath('data.0.active_key_count', 0);
+    as_('globex', 'owner')->get('/api/v1/consumers/'.DemoTenants::security('acme')['consumers'][0]['id'])->assertNotFound();
 });

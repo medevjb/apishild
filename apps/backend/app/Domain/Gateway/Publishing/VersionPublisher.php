@@ -42,11 +42,12 @@ final class VersionPublisher
     ) {}
 
     /**
+     * @param  User|null  $actor  null = system (the renderer upgrade, GATEWAY_CONTRACT §13.12)
      * @param  Closure(Environment): array<mixed>  $specFor  builds the candidate spec inside the transaction
      * @param  Closure(ConfigurationDeployment): void|null  $inTransaction  e.g. completing the idempotency key
      */
     public function publish(
-        User $actor,
+        ?User $actor,
         Environment $environment,
         Closure $specFor,
         string $source,
@@ -97,7 +98,7 @@ final class VersionPublisher
                 'digest' => $fragment->digest,
                 'renderer_version' => $this->renderer->version(),
                 'note' => $note,
-                'created_by_user_id' => $actor->id,
+                'created_by_user_id' => $actor?->id,
             ]);
 
             $now = CarbonImmutable::now('UTC');
@@ -108,7 +109,7 @@ final class VersionPublisher
                 'kind' => $source,
                 'state' => 'queued',
                 'previous_applied_version_id' => $previousApplied?->configuration_version_id,
-                'requested_by_user_id' => $actor->id,
+                'requested_by_user_id' => $actor?->id,
                 'queued_at' => $now,
             ]);
             $deployment->save();

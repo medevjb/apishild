@@ -294,14 +294,18 @@ it('OPS-10 gateway:sync-files writes the §6.1 empty documents on a fresh instal
     $this->artisan('gateway:sync-files', ['--wait' => 0])->expectsOutputToContain('rewritten: yes')->assertSuccessful();
 
     $empty = app(Reconciler::class)->lastKnownGood();
+    // Envoy's launcher waits for all three files (GATEWAY_CONTRACT §13.3): jwt.json is always written.
     expect(onDisk('cds'))->toBe($empty->cdsBytes())
         ->and(onDisk('rds'))->toBe($empty->rdsBytes())
+        ->and(onDisk('jwt'))->toBe($empty->jwtBytes())
+        ->and(hash('sha256', (string) onDisk('jwt')))->toBe('ccf76d1ba7bd973200c476f799ab564746078293662f0cde5ea46cdc4d159273')
         ->and(json_decode((string) onDisk('cds'), true)['resources'])->toBe([]);
 
     $shipped = base_path('../../gateway/envoy/empty');
-    if (is_file($shipped.'/cds.json')) {
-        expect(onDisk('cds'))->toBe(file_get_contents($shipped.'/cds.json'))
-            ->and(onDisk('rds'))->toBe(file_get_contents($shipped.'/rds.json'));
+    foreach (['cds', 'rds', 'jwt'] as $resource) {
+        if (is_file("{$shipped}/{$resource}.json")) {
+            expect(onDisk($resource))->toBe(file_get_contents("{$shipped}/{$resource}.json"));
+        }
     }
 
     // Stale temp files from an interrupted write are removed; nothing else changes.
@@ -313,6 +317,11 @@ it('OPS-10 gateway:sync-files writes the §6.1 empty documents on a fresh instal
     envoy()->unreachable = true;
     $this->artisan('gateway:sync-files', ['--wait' => 0])->expectsOutputToContain('rewritten: yes')->assertSuccessful();
     expect(onDisk('rds'))->toBe($empty->rdsBytes());
+
+    // A missing jwt.json alone is rewritten too.
+    unlink(currentTest()->gateway()->directory.'/jwt.json');
+    $this->artisan('gateway:sync-files', ['--wait' => 0])->expectsOutputToContain('rewritten: yes')->assertSuccessful();
+    expect(onDisk('jwt'))->toBe($empty->jwtBytes());
 });
 
 it('gateway:sync-files fails when the reconcile lock stays busy', function () {

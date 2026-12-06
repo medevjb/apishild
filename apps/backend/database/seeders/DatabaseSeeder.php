@@ -2,7 +2,10 @@
 
 namespace Database\Seeders;
 
+use App\Domain\Policies\PolicyConfig;
+use App\Models\Consumer;
 use App\Models\Environment;
+use App\Models\GatewayPolicy;
 use App\Models\GatewayRoute;
 use App\Models\Membership;
 use App\Models\Organization;
@@ -80,8 +83,40 @@ class DatabaseSeeder extends Seeder
                 }
 
                 $this->seedGatewayDraft($organization->id, $tenant['environments']['dev']['id'], DemoTenants::gateway($key));
+                $this->seedSecurity($organization->id, $tenant['environments']['dev']['id'], DemoTenants::security($key));
             }
         });
+    }
+
+    /**
+     * Consumers (never keys) and unattached policies; configs go through the same
+     * canonicalisation as the API.
+     *
+     * @param  array{consumers: list<array{id: string, name: string, description: string}>, policies: list<array{id: string, type: string, name: string, description: string, config: array<string, mixed>}>}  $security
+     */
+    private function seedSecurity(string $organizationId, string $environmentId, array $security): void
+    {
+        foreach ($security['consumers'] as $consumer) {
+            Consumer::withTrashed()->updateOrCreate(
+                ['id' => $consumer['id']],
+                ['organization_id' => $organizationId, 'environment_id' => $environmentId, 'name' => $consumer['name'], 'description' => $consumer['description'], 'deleted_at' => null],
+            );
+        }
+
+        foreach ($security['policies'] as $policy) {
+            GatewayPolicy::withTrashed()->updateOrCreate(
+                ['id' => $policy['id']],
+                [
+                    'organization_id' => $organizationId,
+                    'environment_id' => $environmentId,
+                    'type' => $policy['type'],
+                    'name' => $policy['name'],
+                    'description' => $policy['description'],
+                    'config' => PolicyConfig::canonical($policy['type'], $policy['config']),
+                    'deleted_at' => null,
+                ],
+            );
+        }
     }
 
     /**

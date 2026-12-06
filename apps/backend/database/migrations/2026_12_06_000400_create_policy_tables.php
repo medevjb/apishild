@@ -77,7 +77,7 @@ return new class extends Migration
                 environment_id uuid NOT NULL,
                 name varchar(120) NOT NULL CONSTRAINT jwt_issuers_name_not_blank CHECK (length(trim(name)) > 0),
                 description text NULL CONSTRAINT jwt_issuers_description_length CHECK (char_length(description) <= 1000),
-                issuer varchar(512) NOT NULL CONSTRAINT jwt_issuers_issuer_format CHECK (issuer ~ '^[\x21-\x7E]{1,512}$'),
+                issuer varchar(512) NOT NULL CONSTRAINT jwt_issuers_issuer_format CHECK (issuer ~ '^[\x21-\x7E]+$'),
                 audiences text[] NOT NULL,
                 algorithms text[] NOT NULL CONSTRAINT jwt_issuers_algorithms_valid CHECK (
                     cardinality(algorithms) >= 1 AND algorithms <@ ARRAY['RS256','RS384','RS512','ES256','ES384','PS256']::text[]),
@@ -99,7 +99,7 @@ return new class extends Migration
                 deleted_at timestamptz(6) NULL,
                 CONSTRAINT jwt_issuers_audiences_valid CHECK (
                   cardinality(audiences) BETWEEN 1 AND 5
-                  AND array_to_string(audiences, E'\n') ~ '^[\x21-\x7E]{1,256}(\n[\x21-\x7E]{1,256})*$'),
+                  AND array_to_string(audiences, E'\n') ~ '^[\x21-\x7E]{1,255}[\x21-\x7E]?(\n[\x21-\x7E]{1,255}[\x21-\x7E]?)*$'),
                 CONSTRAINT jwt_issuers_source_url CHECK ((jwks_source = 'url') = (jwks_url IS NOT NULL)),
                 CONSTRAINT jwt_issuers_fetch_fields CHECK (jwks_source = 'url' OR (jwks_fetched_at IS NULL AND jwks_last_attempt_at IS NULL AND jwks_last_error IS NULL)),
                 CONSTRAINT jwt_issuers_id_organization_unique UNIQUE (id, organization_id),

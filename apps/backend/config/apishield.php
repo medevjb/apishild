@@ -32,6 +32,16 @@ return [
     'demo_user_password' => env('DEMO_USER_PASSWORD'),
 
     /*
+    | Phase 3 API keys (GATEWAY_CONTRACT §13.5). The pepper is exactly 64 lower-case hex
+    | characters (32 bytes, the HMAC key); processes that issue or sync keys refuse to boot
+    | without a valid one (KEY-09). Never logged, stored or returned.
+    */
+    'api_keys' => [
+        'pepper' => env('APISHIELD_API_KEY_PEPPER'),
+        'redis_connection' => 'runtime',
+    ],
+
+    /*
     | Phase 2 gateway (docs/GATEWAY_CONTRACT.md). The upstream destination policy is
     | platform configuration only; no API can change it (SSRF-05).
     */

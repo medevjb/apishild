@@ -1,9 +1,15 @@
 <?php
 
+use App\Models\ApiKey;
+use App\Models\Consumer;
+use App\Models\GatewayPolicy;
+use App\Models\JwtIssuer;
 use App\Models\Project;
 use Illuminate\Routing\Route as RoutingRoute;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Route;
+use Tests\Support\Gateway\GoldenFixtureV2;
+use Tests\Support\Jwks\FakeJwks;
 use Tests\Support\Tenants;
 
 /*
@@ -55,7 +61,85 @@ function rbacMatrix(string $emptyProjectId, array $gw = []): array
             ['guest' => 401] + array_replace($mutate, ['owner' => 200, 'admin' => 200])],
         'DELETE api/v1/environments/{environment}' => [fn () => ['DELETE', "/api/v1/environments/{$env}", null],
             ['guest' => 401] + array_replace($mutate, ['owner' => 204, 'admin' => 204])],
-    ] + rbacGatewayMatrix($gw);
+    ] + rbacGatewayMatrix($gw) + rbacSecurityMatrix($gw);
+}
+
+/**
+ * Phase 3 fixtures in acme dev: a consumer with a key, a policy and a url JWT issuer (the
+ * fetch is answered by FakeJwks), none of them attached to a route.
+ *
+ * @return array<string, string>
+ */
+function rbacSecurityFixtures(): array
+{
+    $org = Tenants::org('acme');
+    $env = Tenants::environment('acme', 'dev');
+    $jwks = GoldenFixtureV2::jwks();
+
+    FakeJwks::install()->dns('idp.example.com', ['93.184.215.14'])->respondJson($jwks);
+
+    $consumer = Consumer::query()->create(['organization_id' => $org, 'environment_id' => $env, 'name' => 'Matrix consumer']);
+    $key = ApiKey::query()->create([
+        'organization_id' => $org, 'environment_id' => $env, 'consumer_id' => $consumer->id, 'name' => 'matrix',
+        'env_tag' => substr(str_replace('-', '', $env), -8), 'prefix' => 'MATRIX01', 'digest' => str_repeat('c', 64),
+        'created_by_user_id' => Tenants::user('acme', 'owner'),
+    ]);
+    $policy = GatewayPolicy::query()->create([
+        'organization_id' => $org, 'environment_id' => $env, 'type' => 'rate_limit', 'name' => 'Matrix limit',
+        'config' => ['key_by' => 'ip', 'requests' => 10, 'window_seconds' => 1],
+    ]);
+    $issuer = JwtIssuer::query()->create([
+        'organization_id' => $org, 'environment_id' => $env, 'name' => 'Matrix IdP', 'issuer' => 'https://idp.example.com/',
+        'audiences' => ['matrix'], 'algorithms' => ['RS256'], 'jwks_source' => 'url', 'jwks_url' => 'https://idp.example.com/jwks',
+        'jwks' => $jwks, 'jwks_digest' => hash('sha256', json_encode($jwks, JSON_UNESCAPED_SLASHES)), 'jwks_key_count' => 1,
+    ]);
+
+    return ['consumer' => $consumer->id, 'key' => $key->id, 'policy' => $policy->id, 'issuer' => $issuer->id];
+}
+
+/**
+ * Phase 3: any member reads; owner, admin and editor manage consumers, keys, policies and
+ * issuers (API.md §11).
+ *
+ * @param  array<string, string>  $gw  includes rbacSecurityFixtures()
+ */
+function rbacSecurityMatrix(array $gw): array
+{
+    if (! isset($gw['consumer'])) {
+        return [];
+    }
+
+    $read = ['guest' => 401] + array_fill_keys(['owner', 'admin', 'editor', 'viewer'], 200);
+    $write = static fn (int $ok): array => ['guest' => 401, 'owner' => $ok, 'admin' => $ok, 'editor' => $ok, 'viewer' => 403];
+    $dev = $gw['dev'];
+    $limit = ['requests' => 5, 'window_seconds' => 1, 'key_by' => 'ip'];
+
+    return [
+        'GET|HEAD api/v1/environments/{environment}/consumers' => [fn () => ['GET', "/api/v1/environments/{$dev}/consumers", null], $read],
+        'POST api/v1/environments/{environment}/consumers' => [fn () => ['POST', "/api/v1/environments/{$dev}/consumers", ['name' => 'New consumer']], $write(201)],
+        'GET|HEAD api/v1/consumers/{consumer}' => [fn () => ['GET', "/api/v1/consumers/{$gw['consumer']}", null], $read],
+        'PATCH api/v1/consumers/{consumer}' => [fn () => ['PATCH', "/api/v1/consumers/{$gw['consumer']}", ['name' => 'Renamed', 'version' => 1]], $write(200)],
+        'DELETE api/v1/consumers/{consumer}' => [fn () => ['DELETE', "/api/v1/consumers/{$gw['consumer']}", null], $write(204)],
+        'GET|HEAD api/v1/consumers/{consumer}/keys' => [fn () => ['GET', "/api/v1/consumers/{$gw['consumer']}/keys", null], $read],
+        'POST api/v1/consumers/{consumer}/keys' => [fn () => ['POST', "/api/v1/consumers/{$gw['consumer']}/keys", ['name' => 'new']], $write(201)],
+        'GET|HEAD api/v1/keys/{key}' => [fn () => ['GET', "/api/v1/keys/{$gw['key']}", null], $read],
+        'POST api/v1/keys/{key}/rotate' => [fn () => ['POST', "/api/v1/keys/{$gw['key']}/rotate", []], $write(201)],
+        'POST api/v1/keys/{key}/revoke' => [fn () => ['POST', "/api/v1/keys/{$gw['key']}/revoke", null], $write(200)],
+        'GET|HEAD api/v1/environments/{environment}/policies' => [fn () => ['GET', "/api/v1/environments/{$dev}/policies", null], $read],
+        'POST api/v1/environments/{environment}/policies' => [fn () => ['POST', "/api/v1/environments/{$dev}/policies", ['name' => 'New limit', 'type' => 'rate_limit', 'config' => $limit]], $write(201)],
+        'GET|HEAD api/v1/policies/{policy}' => [fn () => ['GET', "/api/v1/policies/{$gw['policy']}", null], $read],
+        'PATCH api/v1/policies/{policy}' => [fn () => ['PATCH', "/api/v1/policies/{$gw['policy']}", ['config' => $limit, 'version' => 1]], $write(200)],
+        'DELETE api/v1/policies/{policy}' => [fn () => ['DELETE', "/api/v1/policies/{$gw['policy']}", null], $write(204)],
+        'GET|HEAD api/v1/environments/{environment}/jwt-issuers' => [fn () => ['GET', "/api/v1/environments/{$dev}/jwt-issuers", null], $read],
+        'POST api/v1/environments/{environment}/jwt-issuers' => [fn () => ['POST', "/api/v1/environments/{$dev}/jwt-issuers", [
+            'name' => 'New IdP', 'issuer' => 'https://new.example.com/', 'audiences' => ['x'], 'algorithms' => ['RS256'],
+            'jwks_source' => 'inline', 'jwks' => GoldenFixtureV2::jwks(),
+        ]], $write(201)],
+        'GET|HEAD api/v1/jwt-issuers/{issuer}' => [fn () => ['GET', "/api/v1/jwt-issuers/{$gw['issuer']}", null], $read],
+        'PATCH api/v1/jwt-issuers/{issuer}' => [fn () => ['PATCH', "/api/v1/jwt-issuers/{$gw['issuer']}", ['clock_skew_seconds' => 30, 'version' => 1]], $write(200)],
+        'DELETE api/v1/jwt-issuers/{issuer}' => [fn () => ['DELETE', "/api/v1/jwt-issuers/{$gw['issuer']}", null], $write(204)],
+        'POST api/v1/jwt-issuers/{issuer}/refresh-keys' => [fn () => ['POST', "/api/v1/jwt-issuers/{$gw['issuer']}/refresh-keys", null], $write(200)],
+    ];
 }
 
 /**
@@ -101,7 +185,7 @@ function rbacGatewayMatrix(array $gw): array
 it('RBAC-01 every /api/v1 route returns the expected status for every role', function () {
     tenants();
     $empty = Project::query()->create(['organization_id' => Tenants::org('acme'), 'name' => 'Empty', 'slug' => 'empty']);
-    $matrix = rbacMatrix($empty->id, gatewayFixtures());
+    $matrix = rbacMatrix($empty->id, gatewayFixtures() + rbacSecurityFixtures());
 
     $routes = collect(Route::getRoutes()->getRoutes())
         ->filter(fn (RoutingRoute $route) => str_starts_with($route->uri(), 'api/v1/'))
