@@ -10,7 +10,7 @@ if [[ ! "$DB_TELEMETRY_PASSWORD" =~ ^[A-Za-z0-9]{16,}$ ]]; then
   exit 1
 fi
 
-psql -X -v ON_ERROR_STOP=1 -d postgres <<'SQL'
+psql -X -q -v ON_ERROR_STOP=1 -d postgres -f - <<'SQL'
 \getenv telpw DB_TELEMETRY_PASSWORD
 \getenv db APISHIELD_DB
 SELECT format('CREATE ROLE apishield_telemetry LOGIN PASSWORD %L', :'telpw')
@@ -22,7 +22,7 @@ ALTER ROLE apishield_telemetry SET search_path = public;
 GRANT CONNECT ON DATABASE :"db" TO apishield_telemetry;
 SQL
 
-psql -X -v ON_ERROR_STOP=1 --single-transaction -d "$APISHIELD_DB" <<'SQL'
+psql -X -q -v ON_ERROR_STOP=1 --single-transaction -d "$APISHIELD_DB" -f - <<'SQL'  # --single-transaction needs -f
 GRANT USAGE ON SCHEMA public TO apishield_telemetry;
 REVOKE ALL ON ALL TABLES IN SCHEMA public FROM apishield_telemetry;
 REVOKE ALL ON ALL SEQUENCES IN SCHEMA public FROM apishield_telemetry;

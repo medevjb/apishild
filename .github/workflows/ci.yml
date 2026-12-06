@@ -215,14 +215,17 @@ jobs:
         run: go test -race -count=1 ./...
       - name: static linux build
         run: CGO_ENABLED=0 GOOS=linux go build -trimpath -buildvcs=false ./...
+      - name: govulncheck
+        if: matrix.module == 'gateway/telemetry' || matrix.module == 'gateway/policy'
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...
 
   gateway-smoke:
     name: gateway / envoy smoke (no backend)
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 40             # Phase 4 adds ~31k requests, a Postgres pause, the pgtest image
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Envoy contract checks (GATEWAY_CONTRACT §12)
+      - name: Envoy contract checks (GATEWAY_CONTRACT §12, §13, §14)
         run: gateway/envoy/ci/smoke.sh
 
   # ------------------------------------------------------------- full stack
@@ -284,6 +287,16 @@ jobs:
           # horizon (uid 1000) reaches Envoy's admin socket.
           docker compose exec -T horizon php -r '$c=curl_init("http://envoy/server_info");curl_setopt_array($c,[CURLOPT_UNIX_SOCKET_PATH=>"/var/run/apishield/envoy-admin.sock",CURLOPT_RETURNTRANSFER=>true,CURLOPT_TIMEOUT=>2]);$b=curl_exec($c);exit(($b!==false && str_contains($b,"apishield-gateway-1"))?0:1);'
 
+      - name: Observability listener exposes only the two read-only paths (§14.14 check 19)
+        run: |
+          P=${COMPOSE_PROJECT_NAME:-apishield}
+          probe() { docker run --rm --network "${P}_observability" --entrypoint /usr/local/bin/apishield-probe \
+            apishield/envoy:local http --url "$1" --expect-status "$2"; }
+          probe http://172.30.9.2:9902/stats/prometheus 200
+          probe http://172.30.9.2:9902/telemetry/metrics 200
+          probe http://172.30.9.2:9902/config_dump 404
+          probe http://172.30.9.2:9902/clusters 404
+
       - name: Database role separation holds
         run: |
           set -a; source .env; set +a
@@ -324,6 +337,20 @@ jobs:
           npm ci --no-audit --no-fund
           npx playwright install --with-deps chromium
           npx playwright test
+
+      - name: No canary secret stored or logged anywhere (TEL-02, TEL-03)
+        run: |
+          set -a; source .env; set +a
+          canary=$(jq -r .canary tests/e2e/.state/phase4.json)
+          [[ "$canary" =~ ^cnry[0-9a-f]{24}$ ]]
+          # Full database dump (every table, as the superuser) and every service's logs.
+          docker compose exec -T postgres pg_dump -U "${POSTGRES_USER:-postgres}" --data-only "$APISHIELD_DB" > /tmp/dump.sql
+          test -s /tmp/dump.sql
+          docker compose logs --no-color > /tmp/all.log 2>&1
+          test -s /tmp/all.log
+          ! grep -c "$canary" /tmp/dump.sql
+          ! grep -c "$canary" /tmp/all.log
+          echo "canary absent from $(wc -c < /tmp/dump.sql) bytes of data and $(wc -l < /tmp/all.log) log lines"
 
       - name: Fail closed on policy-service and Redis outages (OUT-PS-*, GW-RL-08)
         run: |
