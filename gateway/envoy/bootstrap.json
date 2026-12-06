@@ -189,6 +189,9 @@
                           "patterns": [
                             {
                               "exact": "x-api-key"
+                            },
+                            {
+                              "exact": "x-request-id"
                             }
                           ]
                         },

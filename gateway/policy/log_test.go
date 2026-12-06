@@ -113,6 +113,34 @@ func TestLogLevels(t *testing.T) {
 	}
 }
 
+// request_id comes from the gateway x-request-id header when present, else
+// from attributes.request.http.id (Envoy's stream id); never from other headers.
+func TestRequestIDSource(t *testing.T) {
+	cases := []struct {
+		name    string
+		headers map[string]string
+		id      string
+		want    string
+	}{
+		{"x-request-id wins", map[string]string{"x-request-id": "d1fdc515-e99f-4fa1-8675-07f6ef99afbf"}, "15883456591612287822", "d1fdc515-e99f-4fa1-8675-07f6ef99afbf"},
+		{"stream id fallback", map[string]string{}, "15883456591612287822", "15883456591612287822"},
+		{"invalid header falls back", map[string]string{"x-request-id": "bad value\n"}, "42", "42"},
+		{"both invalid", map[string]string{"x-request-id": "a b"}, "", ""},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			var out bytes.Buffer
+			a := newTestAuthorizer(storeWithValidRecord(t), &out)
+			r := checkReq(ctxAPIKey(), withHeaders(c.headers))
+			r.Attributes.Request.Http.Id = c.id
+			_, _ = a.Check(context.Background(), r)
+			if d := lastDecision(t, &out); d.RequestID != c.want {
+				t.Fatalf("request_id %q, want %q", d.RequestID, c.want)
+			}
+		})
+	}
+}
+
 // GW-KEY-09 diagnostic: at debug, header NAMES (never values) are logged.
 func TestCheckRequestDiagnostic(t *testing.T) {
 	var out bytes.Buffer

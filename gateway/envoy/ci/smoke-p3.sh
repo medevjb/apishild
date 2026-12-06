@@ -261,11 +261,12 @@ echo "== GW-KEY-01 / GW-KEY-10: valid key -> 200, upstream sees the verified con
 N0=$(policy_logs | wc -l | tr -d " ")
 C_S1=$(cid 1); K_S1=$(newkey "$ENV_S" "$C_S1" null)
 want 200 "$HS" /s/key -H "X-API-Key: $K_S1" -H "X-APIShield-Consumer-Id: $(cid 999)" \
-  -H "Cookie: c=CANARYCOOKIE" -H "Authorization: Bearer CANARYAUTH" -H "X-Foo: CANARYFOO"
+  -H "Cookie: c=CANARYCOOKIE" -H "Authorization: Bearer CANARYAUTH" -H "X-Foo: CANARYFOO" -H "X-Request-Id: client-supplied-0001"
 [[ "$(js "d['headers'].get('x-apishield-consumer-id')")" == "$C_S1" ]] || fail "consumer id header: $(js "d['headers']")"
 [[ "$(js "d['api_key_present']")" == False ]] || fail "x-api-key reached the upstream"
 [[ "$(js "[n for n in d['reserved_header_names'] if n.startswith('x-apishield-')]")" == "['x-apishield-consumer-id']" ]] || fail "reserved headers upstream: $(js "d['reserved_header_names']")"
 RID=$(js "d['headers']['x-request-id']")
+[[ "$RID" != client-supplied-0001 ]] || fail "client x-request-id preserved"
 pass "GW-KEY-01/GW-KEY-10/§13.13 item 12: 200; x-apishield-consumer-id = verified consumer (client copy replaced); no x-api-key upstream"
 
 echo "== GW-KEY-09 / §13.13 item 4: what the Check carries"
@@ -290,16 +291,19 @@ names = cr["header_names"]
 for bad in ("cookie", "authorization", "x-foo", "x-apishield-consumer-id"):
     if bad in names:
         print("client header", bad, "reached the Check:", names); sys.exit(1)
+if sorted(names) != ["x-api-key", "x-request-id"]:
+    print("Check headers are not exactly x-api-key + the gateway x-request-id:", names); sys.exit(1)
+if cr["request_id"] != rid:
+    print("policy request_id", cr["request_id"], "!= gateway x-request-id", rid); sys.exit(1)
 if "x-api-key" not in names:
     print("x-api-key missing from the Check:", names); sys.exit(1)
 if dec["decision"] != "allow" or dec["status"] != 200 or dec["request_id"] != cr["request_id"]:
     print("decision", dec); sys.exit(1)
 print("header_names=" + ",".join(names) + " source_present=" + str(cr["source_present"]) +
       " metadata_ns=" + ",".join(cr["metadata_namespaces"]) +
-      " http.id=" + cr["request_id"] + " gateway_x_request_id=" + rid +
-      " id_equals_x_request_id=" + str(cr["request_id"] == rid))
+      " policy_request_id=" + cr["request_id"] + " gateway_x_request_id=" + rid)
 PY
-pass "GW-KEY-09: Check carries x-api-key; cookie, authorization, x-foo and the client x-apishield-consumer-id are not sent to the policy service"
+pass "GW-KEY-09: Check headers are exactly x-api-key + the gateway-generated x-request-id (no pseudo-headers, cookie, authorization, x-foo, client x-apishield-consumer-id); policy request_id == gateway x-request-id, client-supplied x-request-id replaced"
 result "gw-key-09-check-headers: $(cat "$WORK/k09")"
 
 echo "== GW-KEY-02: unknown / malformed / missing key -> 401 with identical bodies"
@@ -674,7 +678,7 @@ set +e
 docker run --rm --network "${P}_cache" -e APISHIELD_TEST_REDIS_ADDR=redis:6379 \
   -e APISHIELD_TEST_REDIS_POLICY_PASSWORD="$POLICY_PW" -e APISHIELD_TEST_REDIS_MIN_PASSWORD="$MIN_PW" \
   -e APISHIELD_TEST_REDIS_ADMIN_USER=smoke_admin -e APISHIELD_TEST_REDIS_ADMIN_PASSWORD="$ADMIN_PW" \
-  apishield/policy-redistest:local -test.v -test.count=1 > "$WORK/redistest.log" 2>&1
+  apishield/policy-redistest:local -test.v -test.count=1 -test.run '^Test(RLU02|PS08)' > "$WORK/redistest.log" 2>&1
 rc=$?
 set -e
 grep -E '^(=== RUN|--- |RESULT|PASS|FAIL|ok)' "$WORK/redistest.log" || true
@@ -682,7 +686,6 @@ grep -E '^(=== RUN|--- |RESULT|PASS|FAIL|ok)' "$WORK/redistest.log" || true
 for t in TestRLU02FirstHitSetsTTL TestRLU02RepairsLostTTL TestRLU02ConcurrentExactCounts TestRLU02NoScriptFallback TestPS08ACL TestPS08HelloSetinfoNeeded; do
   grep -q -- "--- PASS: $t " "$WORK/redistest.log" || fail "$t did not pass"
 done
-grep '^RESULT' "$WORK/redistest.log" | sed 's/^RESULT /RESULT /'
 pass "RL-U-02: PTTL set on first hit, lost TTL repaired, 1,000 concurrent EVALSHA -> counts 1..1000 exactly once, NOSCRIPT -> EVAL; PS-08: contract ACL allows GET/script/PING, forbidden calls -> NOPERM"
 
 echo "== PS-05: policy-service log canary (whole run, debug level)"

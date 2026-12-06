@@ -299,8 +299,10 @@ In the script, next to the existing lines (same `sha` helper):
 user apishield_policy on #$(sha "$REDIS_POLICY_PASSWORD") resetkeys %R~apikey:* ~rl:* resetchannels -@all +get +eval +evalsha +incr +pexpire +pttl +ping +hello +client|setinfo
 ```
 
-`+hello +client|setinfo` are required by go-redis v9's connection handshake (PS-08 proves
-the line without them fails). The existing `.secrets/redis.acl` is never overwritten by
+`+hello +client|setinfo` cover go-redis v9's connection handshake. Keep them: the contract
+line is what PS-08 proves in CI (allowed commands work, everything else gets NOPERM). CI
+also ran a user without them (`apishield_policy_min`); go-redis v9.24.1 still worked
+(`RESULT ps08-hello-setinfo: … NOT needed`), so they are not strictly required. The existing `.secrets/redis.acl` is never overwritten by
 the script, so an existing install needs the line added by hand and Redis restarted
 (`ACL LOAD` also works).
 

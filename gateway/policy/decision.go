@@ -69,7 +69,14 @@ func (a *authorizer) Check(ctx context.Context, req *authv3.CheckRequest) (resp 
 func (a *authorizer) decide(ctx context.Context, req *authv3.CheckRequest, res *result) {
 	attrs := req.GetAttributes()
 	httpReq := attrs.GetRequest().GetHttp()
-	res.requestID = safeRequestID(httpReq.GetId())
+	// §13.6.4 (amended): attributes.request.http.id is Envoy's numeric stream id,
+	// not x-request-id (seen in CI). The gateway-generated x-request-id
+	// (generate_request_id, preserve_external_request_id=false) is sent via
+	// allowed_headers for log correlation only; fall back to the stream id.
+	res.requestID = safeRequestID(httpReq.GetHeaders()["x-request-id"])
+	if res.requestID == "" {
+		res.requestID = safeRequestID(httpReq.GetId())
+	}
 	a.logCheckRequest(req, res.requestID)
 
 	ce := attrs.GetContextExtensions()
