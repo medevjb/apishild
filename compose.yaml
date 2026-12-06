@@ -1,5 +1,5 @@
-# APIShield local stack — management plane, Envoy gateway, policy service and
-# sample upstreams. Plan and rationale: docs/LOCAL_STARTUP.md and
+# APIShield local stack — management plane, Envoy gateway, policy service,
+# telemetry receiver and sample upstreams. Plan and rationale: docs/LOCAL_STARTUP.md and
 # gateway/COMPOSE_INTEGRATION.md.
 # Run `make setup` first (creates .env and secrets).
 #
@@ -210,7 +210,11 @@ services:
     tmpfs: [/tmp]
     ports:
       - "${APISHIELD_BIND_ADDRESS:-127.0.0.1}:${GATEWAY_PORT:-8080}:8080"
-    networks: [edge, upstreams]   # never db, cache, frontend
+    networks:                     # never db, cache, frontend
+      edge: {}
+      upstreams: {}
+      observability:              # internal; stats-only listener on 9902 (GATEWAY_CONTRACT §14.2)
+        ipv4_address: 172.30.9.2
     volumes:
       - type: volume
         source: envoy-config
@@ -226,6 +230,14 @@ services:
       - type: volume
         source: policy-socket
         target: /var/run/apishield-policy
+        read_only: true
+        volume:
+          nocopy: true
+      # Access logs go to the telemetry receiver over a unix socket (ADR-0017). Envoy never
+      # waits for it: a missing receiver drops log entries, never traffic (TEL-15).
+      - type: volume
+        source: telemetry-socket
+        target: /var/run/apishield-telemetry
         read_only: true
         volume:
           nocopy: true
@@ -269,6 +281,99 @@ services:
     healthcheck:
       <<: *healthcheck-defaults
       test: ["CMD", "/usr/local/bin/apishield-policy", "healthcheck"]
+
+  telemetry:
+    image: apishield/telemetry:local
+    pull_policy: build
+    build:
+      context: ./gateway/telemetry
+      dockerfile: ../../infrastructure/docker/telemetry/Dockerfile
+      target: runtime
+    restart: unless-stopped
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    read_only: true
+    mem_limit: 256m
+    environment:
+      APISHIELD_TELEMETRY_DB_NAME: ${APISHIELD_DB:-apishield}
+      APISHIELD_TELEMETRY_DB_PASSWORD: ${DB_TELEMETRY_PASSWORD:?run make setup}
+      APISHIELD_TELEMETRY_LOG_LEVEL: ${APISHIELD_TELEMETRY_LOG_LEVEL:-info}
+    networks: [db]                # Postgres only; Envoy reaches it through the socket
+    volumes:
+      - type: volume
+        source: telemetry-socket
+        target: /var/run/apishield-telemetry   # first mount copies up 65532:65532 0755
+    stop_grace_period: 10s
+    depends_on:
+      postgres:
+        condition: service_healthy
+      telemetry-db-init:
+        condition: service_completed_successfully
+    healthcheck:
+      <<: *healthcheck-defaults
+      test: ["CMD", "/usr/local/bin/apishield-telemetry", "healthcheck"]
+
+  # One-shot: creates/resyncs the INSERT-only telemetry role after migrations (§14.9).
+  telemetry-db-init:
+    image: postgres:18.7-trixie
+    restart: "no"
+    command: ["bash", "/scripts/ensure-telemetry-role.sh"]
+    environment:
+      PGHOST: postgres
+      PGUSER: ${POSTGRES_USER:-postgres}
+      PGPASSWORD: ${POSTGRES_PASSWORD:?run make setup}
+      APISHIELD_DB: ${APISHIELD_DB:-apishield}
+      DB_TELEMETRY_PASSWORD: ${DB_TELEMETRY_PASSWORD:?run make setup}
+    volumes:
+      - ./scripts/db:/scripts:ro
+    networks: [db]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    read_only: true
+    tmpfs: [/tmp]
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+
+  # Optional observability profile (off by default; core analytics never read it).
+  prometheus:
+    profiles: [observability]
+    image: prom/prometheus:v3.16.0-distroless
+    restart: unless-stopped
+    command: ["--config.file=/etc/prometheus/prometheus.yml", "--storage.tsdb.path=/prometheus",
+              "--storage.tsdb.retention.time=7d", "--web.listen-address=0.0.0.0:9090"]
+    volumes:
+      - ./infrastructure/docker/observability/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus-data:/prometheus
+    networks: [observability]     # no published port
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    read_only: true
+
+  grafana:
+    profiles: [observability]
+    image: grafana/grafana:13.2.7
+    restart: unless-stopped
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?run make setup}
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES: "false"
+      GF_USERS_ALLOW_SIGN_UP: "false"
+    volumes:
+      - ./infrastructure/docker/observability/grafana/provisioning:/etc/grafana/provisioning:ro
+      - grafana-data:/var/lib/grafana
+    networks: [observability, observability-ui]
+    ports:
+      - "${APISHIELD_BIND_ADDRESS:-127.0.0.1}:${GRAFANA_PORT:-3001}:3000"
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    read_only: true
+    tmpfs: [/tmp]
+    depends_on:
+      prometheus:
+        condition: service_started
 
   upstream-rest-a:
     <<: *upstream-service
@@ -321,6 +426,12 @@ networks:
   edge: {}                        # non-internal: needed to publish 127.0.0.1:8080
   upstreams:
     internal: true                # upstreams reach only Envoy; no egress
+  observability:
+    internal: true                # Envoy's stats-only listener, Prometheus, Grafana
+    ipam:
+      config:
+        - subnet: 172.30.9.0/24
+  observability-ui: {}            # non-internal: only to publish Grafana on loopback
 
 volumes:
   pgdata: {}
@@ -328,6 +439,9 @@ volumes:
   envoy-config: {}                # rw: horizon, gateway-init. ro: envoy. Nobody else.
   envoy-admin: {}                 # rw: envoy, horizon. Nobody else.
   policy-socket: {}               # rw: policy. ro: envoy. Nobody else.
+  telemetry-socket: {}            # rw: telemetry. ro: envoy. Nobody else.
+  prometheus-data: {}
+  grafana-data: {}
 
 secrets:
   redis_acl:

@@ -201,7 +201,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        module: [examples/upstream, infrastructure/docker/probe, infrastructure/docker/envoy/launcher, gateway/policy]
+        module: [examples/upstream, infrastructure/docker/probe, infrastructure/docker/envoy/launcher, gateway/policy, gateway/telemetry]
     defaults:
       run:
         working-directory: ${{ matrix.module }}
@@ -256,10 +256,11 @@ jobs:
 
       - name: Gateway isolation (networks, volumes, admin socket)
         run: |
-          # Envoy joins only edge + upstreams, never db/cache/frontend.
+          # Envoy joins only edge + upstreams (+ the internal observability network for its
+          # stats-only listener), never db/cache/frontend.
           nets=$(docker inspect -f '{{range $k,$v := .NetworkSettings.Networks}}{{$k}} {{end}}' "$(docker compose ps -q envoy)")
           echo "envoy networks: $nets"
-          for n in $nets; do [[ "$n" =~ _(edge|upstreams)$ ]] || { echo "::error::envoy on $n"; exit 1; }; done
+          for n in $nets; do [[ "$n" =~ _(edge|upstreams|observability)$ ]] || { echo "::error::envoy on $n"; exit 1; }; done
           # Upstreams are reachable only through Envoy (internal network, nothing published).
           ! docker compose ps --format '{{.Service}} {{.Ports}}' | grep -E '^upstream-.*->'
           # Gateway volumes: config/admin only in horizon, gateway-init and envoy;
@@ -269,11 +270,17 @@ jobs:
           done | tee /tmp/mounts.txt
           ! grep -E '_envoy-(config|admin)' /tmp/mounts.txt | grep -vE '^(horizon|gateway-init|envoy) '
           ! grep -E '_policy-socket' /tmp/mounts.txt | grep -vE '^(policy|envoy) '
+          ! grep -E '_telemetry-socket' /tmp/mounts.txt | grep -vE '^(telemetry|envoy) '
           # The policy service publishes nothing and joins only the cache network.
           ! docker compose ps --format '{{.Service}} {{.Ports}}' | grep -E '^policy .*->'
           pnets=$(docker inspect -f '{{range $k,$v := .NetworkSettings.Networks}}{{$k}} {{end}}' "$(docker compose ps -q policy)")
           echo "policy networks: $pnets"
           [[ "$pnets" =~ ^[a-z0-9_-]+_cache\ $ ]]
+          # The telemetry receiver publishes nothing and joins only the db network (T-TEL-03).
+          ! docker compose ps --format '{{.Service}} {{.Ports}}' | grep -E '^telemetry .*->'
+          tnets=$(docker inspect -f '{{range $k,$v := .NetworkSettings.Networks}}{{$k}} {{end}}' "$(docker compose ps -q telemetry)")
+          echo "telemetry networks: $tnets"
+          [[ "$tnets" =~ ^[a-z0-9_-]+_db\ $ ]]
           # horizon (uid 1000) reaches Envoy's admin socket.
           docker compose exec -T horizon php -r '$c=curl_init("http://envoy/server_info");curl_setopt_array($c,[CURLOPT_UNIX_SOCKET_PATH=>"/var/run/apishield/envoy-admin.sock",CURLOPT_RETURNTRANSFER=>true,CURLOPT_TIMEOUT=>2]);$b=curl_exec($c);exit(($b!==false && str_contains($b,"apishield-gateway-1"))?0:1);'
 
@@ -286,6 +293,19 @@ jobs:
           ! app_sql "DELETE FROM audit_logs;"
           ! app_sql "DROP TRIGGER audit_logs_no_update_delete ON audit_logs;"
           ! app_sql "CREATE TABLE should_fail (id int);"
+          # Telemetry role (GATEWAY_CONTRACT §14.9, TEL-14): only what the receiver needs.
+          tel_sql() { docker compose exec -T -e PGPASSWORD="$DB_TELEMETRY_PASSWORD" postgres \
+            psql -h 127.0.0.1 -U apishield_telemetry -d "$APISHIELD_DB" -v ON_ERROR_STOP=1 -c "$1"; }
+          tel_sql "SELECT id, environment_id, organization_id FROM routes LIMIT 1;"
+          tel_sql "SELECT count(*) FROM metric_aggregates;"
+          ! tel_sql "SELECT path FROM routes LIMIT 1;"
+          ! tel_sql "SELECT count(*) FROM request_logs;"
+          ! tel_sql "DELETE FROM request_logs;"
+          ! tel_sql "DELETE FROM metric_aggregates;"
+          ! tel_sql "SELECT count(*) FROM users;"
+          ! tel_sql "SELECT count(*) FROM api_keys;"
+          ! tel_sql "SELECT count(*) FROM audit_logs;"
+          ! tel_sql "CREATE TABLE should_fail (id int);"
 
       - name: Seed demo tenants
         run: docker compose exec -T backend php artisan db:seed --force
