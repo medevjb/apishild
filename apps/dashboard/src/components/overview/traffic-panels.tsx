@@ -57,7 +57,7 @@ export function TrafficPanels({ environment }: { environment: Environment }) {
       {metrics.isError ? (
         <ErrorState error={metrics.error} onRetry={() => void metrics.refetch()} title="Could not load traffic metrics" />
       ) : (
-        <ul aria-label="Traffic totals, last 24 hours" className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+        <ul aria-label="Traffic totals, last 24 hours" className="grid grid-cols-2 gap-3 xl:grid-cols-4">
           <KpiTile
             label="Requests"
             icon={ActivityIcon}

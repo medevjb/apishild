@@ -42,7 +42,7 @@ export const TRAFFIC_SERIES = [
 
 export function TrafficChart({ rows, granularitySeconds }: { rows: TrafficRow[]; granularitySeconds: number }) {
   return (
-    <BarChart responsive style={CHART_STYLE} data={rows} margin={{ top: 4, right: 8, bottom: 0, left: 0 }} barCategoryGap={1}>
+    <BarChart responsive style={CHART_STYLE} data={rows} margin={{ top: 4, right: 8, bottom: 0, left: 0 }} barCategoryGap="15%">
       <CartesianGrid vertical={false} stroke="var(--border)" />
       <XAxis dataKey="label" tick={AXIS} tickLine={false} axisLine={{ stroke: "var(--border)" }} minTickGap={24} />
       <YAxis tick={AXIS} tickLine={false} axisLine={false} allowDecimals={false} width={44} domain={[0, "auto"]} />
@@ -102,9 +102,9 @@ export function LatencyChart({ rows, granularitySeconds }: { rows: LatencyRow[];
         tick={AXIS}
         tickLine={false}
         axisLine={false}
-        width={56}
+        width={44}
         domain={[0, "auto"]}
-        tickFormatter={(v: number) => formatDurationMs(v)}
+        tickFormatter={(v: number) => String(Number(v.toFixed(2)))}
       />
       <Tooltip
         {...tooltipStyle}

@@ -52,7 +52,7 @@ function Nodes({ environment }: { environment: Environment }) {
           return (
             <span className="flex flex-col items-end gap-0.5 md:items-start">
               <StatusBadge status={presentation} />
-              <span className="max-w-56 text-xs text-text-muted">{presentation.description}</span>
+              <span className="max-w-56 text-xs whitespace-normal text-text-muted">{presentation.description}</span>
             </span>
           );
         },

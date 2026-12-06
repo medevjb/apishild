@@ -32,7 +32,7 @@ export function AuditDetailSheet({
 }) {
   return (
     <Sheet open={row !== null} onOpenChange={onOpenChange}>
-      <SheetContent className="w-full gap-0 overflow-y-auto sm:max-w-[680px]">
+      <SheetContent className="w-full gap-0 overflow-y-auto data-[side=right]:sm:max-w-[680px]">
         {row ? <AuditDetail key={row.id} row={row} environmentName={environmentName} /> : null}
       </SheetContent>
     </Sheet>

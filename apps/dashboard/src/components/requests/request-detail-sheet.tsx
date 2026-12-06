@@ -32,7 +32,7 @@ export function RequestDetailSheet({
 }) {
   return (
     <Sheet open={log !== null} onOpenChange={onOpenChange}>
-      <SheetContent className="w-full gap-0 overflow-y-auto sm:max-w-[600px]">
+      <SheetContent className="w-full gap-0 overflow-y-auto data-[side=right]:sm:max-w-[600px]">
         {log ? <RequestDetail key={log.id} log={log} consumerName={consumerName} /> : null}
       </SheetContent>
     </Sheet>
@@ -68,7 +68,7 @@ function RequestDetail({ log: initial, consumerName }: { log: RequestLog; consum
           </h3>
           <div className="flex items-center gap-1 rounded-md border bg-surface-2 px-2 py-1.5">
             <span className="text-xs text-text-muted">Request ID</span>
-            <code className="min-w-0 flex-1 truncate font-mono text-dense">{log.request_id}</code>
+            <code className="min-w-0 flex-1 font-mono text-dense break-all">{log.request_id}</code>
             <CopyButton value={log.request_id} label="Copy request ID" />
           </div>
           <p className="text-xs text-text-muted">
