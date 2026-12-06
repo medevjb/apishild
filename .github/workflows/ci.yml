@@ -312,7 +312,8 @@ jobs:
           # Well-formed key with this environment's tag but an unknown prefix: passes every
           # local check and forces a Redis lookup (the policy service has no cache).
           key="ask_$(jq -r .env_tag "$state")_AAAAAAAA_$(printf 'A%.0s' $(seq 1 43))"
-          probe() { curl -sS -o /dev/null -w '%{http_code} %{time_total}' -H "Host: $host" "$@"; }
+          # Trailing \n: without it `read` hits EOF, returns 1 and `bash -e` stops the step.
+          probe() { curl -sS -o /dev/null -w '%{http_code} %{time_total}\n' -H "Host: $host" "$@"; }
           check() { # label expected-code max-seconds curl-args...
             local label=$1 want=$2 max=$3; shift 3
             read -r code t < <(probe "$@")
