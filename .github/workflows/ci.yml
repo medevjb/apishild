@@ -362,10 +362,11 @@ jobs:
           ./scripts/demo-traffic.sh 3
           for i in $(seq 1 40); do
             after=$(psqlq "SELECT count(*) FROM request_logs WHERE environment_id = '$env_id'")
-            [ "$after" -ge $((before + 27)) ] && break; sleep 0.25
+            [ "$after" -ge $((before + 28)) ] && break; sleep 0.25
           done
-          echo "dev request_logs: $before -> $after (27 demo requests sent)"
-          test "$after" -eq $((before + 27))
+          # 27 demo requests + the script's readiness check (GET /v1/items), all logged exactly once.
+          echo "dev request_logs: $before -> $after (28 requests sent)"
+          test "$after" -eq $((before + 28))
           psqlq "SELECT status, count(*) FROM request_logs WHERE environment_id = '$env_id' AND occurred_at > now() - interval '2 minutes' GROUP BY status ORDER BY status"
 
       - name: Fail closed on policy-service and Redis outages (OUT-PS-*, GW-RL-08)

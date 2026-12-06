@@ -46,5 +46,5 @@ for ((i = 1; i <= rounds; i++)); do
   sent=$((sent + 9))
 done
 
-echo "Sent $sent requests through $gateway (Host: $host): $((rounds * 6)) successful, $((rounds * 3)) failing."
+echo "Sent $sent demo requests through $gateway (Host: $host): $((rounds * 6)) successful, $((rounds * 3)) failing (plus 1 readiness check)."
 echo "Logs and metrics appear in the dashboard within a few seconds (Request inspector, Analytics)."
