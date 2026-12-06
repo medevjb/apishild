@@ -264,3 +264,119 @@ The horizon image has `curl` only if the backend Dockerfile installs it; otherwi
 - `envoy --mode validate` may not load the dynamic files. It checks the bootstrap only; the boot test covers the rest.
 - With `suppress_envoy_headers`, the router may still add `x-envoy-original-path` on rewrites, and the access-log `path` may show the rewritten path. The smoke test prints both as `RESULT` lines rather than guessing.
 - Compose builds `apishield/upstream:local` from four services; if the installed Compose builds it four times, put `build:` on one service only.
+
+---
+
+## 8. Phase 3: policy service, Redis ACL, jwt.json (GATEWAY_CONTRACT §13, ADR-0016)
+
+### 8.1 What exists
+
+| Path | What |
+|---|---|
+| `gateway/policy/` | Go ext_authz server (module `apishield.local/policy`), §13.5–§13.10; unit tests with `go test -race` |
+| `infrastructure/docker/policy/Dockerfile` | `runtime` target: scratch, `/usr/local/bin/apishield-policy`, `USER 65532:65532`, `/var/run/apishield-policy` owned 65532 (copy-up seeds the volume). `redistest` target: the `redisintegration` test binary (CI only) |
+| `gateway/envoy/bootstrap.json` | §13.2 `http_filters`: rbac, cors, jwt_authn (ECDS from `jwt.json`), ext_authz, router; static cluster `apishield_policy` (pipe, HTTP/2) |
+| `gateway/envoy/empty/jwt.json` | §13.3 empty file, byte-exact (sha256 `ccf76d1b…9273`) |
+| `infrastructure/docker/envoy/launcher` | Waits for **three** files: `cds.json`, `rds.json`, `jwt.json` |
+| `gateway/envoy/ci/smoke-p3.sh`, `p3lib.py`, `p3load.py`, `fixtures/p3-example-fragment.json` | Phase 3 smoke checks (sourced by `smoke.sh`) |
+
+`gateway-init` (`php artisan gateway:sync-files`) must also seed `jwt.json` (LKG or the §13.3
+empty file) before Envoy starts; otherwise the launcher waits and Envoy never becomes ready.
+
+### 8.2 Redis ACL line (`.secrets/redis.acl`)
+
+Exactly one line, appended by `scripts/setup-secrets.sh`:
+
+```
+user apishield_policy on #<sha256 hex of REDIS_POLICY_PASSWORD> resetkeys %R~apikey:* ~rl:* resetchannels -@all +get +eval +evalsha +incr +pexpire +pttl +ping +hello +client|setinfo
+```
+
+In the script, next to the existing lines (same `sha` helper):
+
+```bash
+  set_var REDIS_POLICY_PASSWORD "$(rand)"
+  # …
+user apishield_policy on #$(sha "$REDIS_POLICY_PASSWORD") resetkeys %R~apikey:* ~rl:* resetchannels -@all +get +eval +evalsha +incr +pexpire +pttl +ping +hello +client|setinfo
+```
+
+`+hello +client|setinfo` are required by go-redis v9's connection handshake (PS-08 proves
+the line without them fails). The existing `.secrets/redis.acl` is never overwritten by
+the script, so an existing install needs the line added by hand and Redis restarted
+(`ACL LOAD` also works).
+
+**Pepper format.** `setup-secrets.sh` currently generates `APISHIELD_API_KEY_PEPPER` with
+`openssl rand -base64 32`. §13.5.2 requires **64 lowercase hex characters**
+(`openssl rand -hex 32`); the policy service refuses to start otherwise (PS-07, proven in
+CI). The backend must use the same bytes (hex-decoded) for the HMAC.
+
+### 8.3 Compose additions
+
+```yaml
+  policy:
+    image: apishield/policy:local
+    pull_policy: build
+    build:
+      context: ./gateway/policy
+      dockerfile: ../../infrastructure/docker/policy/Dockerfile
+      target: runtime
+    restart: unless-stopped
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    read_only: true
+    environment:
+      APISHIELD_API_KEY_PEPPER: ${APISHIELD_API_KEY_PEPPER:?run make setup}
+      APISHIELD_POLICY_REDIS_ADDR: redis:6379
+      APISHIELD_POLICY_REDIS_USERNAME: apishield_policy
+      APISHIELD_POLICY_REDIS_PASSWORD: ${REDIS_POLICY_PASSWORD:?run make setup}
+      APISHIELD_POLICY_LOG_LEVEL: ${APISHIELD_POLICY_LOG_LEVEL:-info}
+      # Defaults: APISHIELD_POLICY_SOCKET=/var/run/apishield-policy/policy.sock,
+      # APISHIELD_POLICY_REDIS_TIMEOUT_MS=100, APISHIELD_POLICY_REDIS_POOL_SIZE=64
+    networks: [cache]          # Redis only; no TCP listener (PS-03)
+    volumes:
+      - type: volume
+        source: policy-socket
+        target: /var/run/apishield-policy   # rw; first mount copies up 65532:65532 0755
+    stop_grace_period: 10s
+    depends_on:
+      redis:
+        condition: service_healthy
+    healthcheck:
+      <<: *healthcheck-defaults
+      test: ["CMD", "/usr/local/bin/apishield-policy", "healthcheck"]
+```
+
+Envoy: add one volume (and **no** `depends_on: policy`, OUT-PS-03: Envoy must start and serve
+public routes while the policy service is down):
+
+```yaml
+  envoy:
+    volumes:
+      # … existing envoy-config and envoy-admin mounts …
+      - type: volume
+        source: policy-socket
+        target: /var/run/apishield-policy
+        read_only: true
+        volume:
+          nocopy: true
+```
+
+```yaml
+volumes:
+  policy-socket: {}               # rw: policy. ro: envoy. Nobody else.
+```
+
+Start `policy` before `envoy` the first time (or let `depends_on` on redis order it), so the
+copy-up from the policy image sets the directory owner; Envoy's mount is `nocopy`.
+
+`.env.example`: add `REDIS_POLICY_PASSWORD=` and `APISHIELD_POLICY_LOG_LEVEL=info`.
+
+### 8.4 CI commands
+
+- `go` job matrix: `gateway/policy` added (gofmt, `go vet`, `go test -race -count=1 ./...`).
+- `gateway-smoke`: unchanged command, `gateway/envoy/ci/smoke.sh`. It now generates the
+  pepper, the Redis passwords and the ACL file at runtime (nothing committed), builds
+  `apishield/policy:local` and `apishield/policy-redistest:local`, and runs
+  `smoke-p3.sh` after the Phase 2 checks. Phase 3 `PASS`/`RESULT` lines follow the
+  `#### Phase 3` banner in the job log.
+- Real-Redis tests (RL-U-02, PS-08) run inside the smoke job:
+  `docker run --rm --network apishield-gwsmoke_cache -e APISHIELD_TEST_REDIS_ADDR=redis:6379 … apishield/policy-redistest:local -test.v`.

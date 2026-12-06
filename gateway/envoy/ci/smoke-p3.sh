@@ -220,9 +220,36 @@ want 200 "$HS" /s/jwt -H "Authorization: Bearer $VTOK"
 # ------------------------------------------------------------- API keys
 echo "== PS-03: policy service has no TCP listener; policy-socket mounted only in policy (rw) and envoy (ro)"
 PC=$(dc ps -q policy)
-docker run --rm --network "container:$PC" golang:1.27.4-trixie sh -c 'cat /proc/net/tcp /proc/net/tcp6 /proc/net/udp /proc/net/udp6 2>/dev/null' > "$WORK/net"
-[[ "$(awk '$4=="0A"' "$WORK/net" | wc -l | tr -d ' ')" == 0 ]] || fail "policy netns has a TCP listener: $(awk '$4=="0A"' "$WORK/net")"
-[[ "$(awk 'NR>1 && $1 ~ /^[0-9]+:$/ && $4=="07"' "$WORK/net" | wc -l | tr -d ' ')" == 0 ]] || true
+# Same netns and pid namespace, same uid as the service (no extra capabilities):
+# /proc/net/* lists every socket in the netns; /proc/1/fd maps the policy
+# process's own sockets. Docker's embedded DNS (127.0.0.11) lives in every
+# user-network netns but belongs to dockerd, not to the policy process.
+docker run --rm --user 65532:65532 --network "container:$PC" --pid "container:$PC" golang:1.27.4-trixie \
+  sh -c 'for f in tcp tcp6 udp udp6; do sed "1d;s/^/$f /" /proc/net/$f; done; echo FD; ls -l /proc/1/fd' > "$WORK/net" \
+  || fail "PS-03: could not inspect the policy netns"
+python3 - "$WORK/net" <<'PY' > "$WORK/ps03" || fail "PS-03: $(cat "$WORK/ps03")"
+import re, sys
+net, fd = open(sys.argv[1]).read().split("FD\n", 1)
+own = set(re.findall(r"socket:\[(\d+)\]", fd))
+if not own:
+    print("no sockets visible in /proc/1/fd (wrong pid namespace?)"); sys.exit(1)
+listen, mine = [], []
+for l in net.splitlines():
+    f = l.split()
+    kind, local, st, inode = f[0], f[2], f[4], f[10]
+    is_listen = (kind.startswith("tcp") and st == "0A") or (kind.startswith("udp") and st == "07")
+    if is_listen:
+        listen.append(kind + " " + local)
+        if inode in own:
+            mine.append(kind + " " + local)
+    elif inode in own and kind.startswith("tcp") and st == "0A":
+        mine.append(kind + " " + local)
+others = [x for x in listen if not x.split()[1].startswith("0B00007F:")]
+if mine or others:
+    print("policy-owned listeners", mine, "non-Docker-DNS listeners", others); sys.exit(1)
+print("netns listeners=%s (all 127.0.0.11, Docker DNS); policy process sockets=%d, none listening on TCP/UDP" % (listen, len(own)))
+PY
+result "ps-03-netns: $(cat "$WORK/ps03")"
 mounts=$(for c in $(dc ps -aq); do docker inspect -f '{{.Name}} {{range .Mounts}}{{if eq .Name "'"${P}"'_policy-socket"}}rw={{.RW}}{{end}}{{end}}' "$c"; done | grep 'rw=' | sort)
 echo "$mounts"
 [[ "$mounts" == "/${P}-envoy-1 rw=false"$'\n'"/${P}-policy-1 rw=true" ]] || fail "policy-socket mounts: $mounts"
