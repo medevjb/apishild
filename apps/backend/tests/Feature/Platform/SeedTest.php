@@ -138,8 +138,8 @@ it('DEMO-02 acme dev gets a demo consumer without keys and unattached, unpublish
     expect(Consumer::query()->pluck('environment_id', 'name')->all())->toBe(['Demo mobile app' => $env])
         ->and(ApiKey::query()->count())->toBe(0)
         ->and(GatewayPolicy::query()->where('environment_id', $env)->orderBy('name')->get()->map(fn ($p) => [$p->name, $p->type, $p->config])->all())->toBe([
-            ['Per-IP limit', 'rate_limit', ['key_by' => 'ip', 'requests' => 10, 'window_seconds' => 1]],
-            ['Per-consumer limit', 'rate_limit', ['key_by' => 'consumer', 'requests' => 60, 'window_seconds' => 60]],
+            ['Demo limit per client IP', 'rate_limit', ['key_by' => 'ip', 'requests' => 10, 'window_seconds' => 1]],
+            ['Demo limit per consumer', 'rate_limit', ['key_by' => 'consumer', 'requests' => 60, 'window_seconds' => 60]],
         ])
         ->and(GatewayPolicy::query()->count())->toBe(2)
         ->and(DB::table('route_policies')->count())->toBe(0)
