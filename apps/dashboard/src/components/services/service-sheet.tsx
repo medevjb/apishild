@@ -8,6 +8,7 @@ import { useFieldArray, useForm, type FieldPath } from "react-hook-form";
 import { RequestId } from "@/components/feedback/copy-button";
 import { Field, FormAlert, fieldA11y } from "@/components/forms/field";
 import { EnvironmentName } from "@/components/gateway/environment-gate";
+import { HealthCheckFields } from "@/components/services/health-check-fields";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Sheet, SheetContent, SheetDescription, SheetFooter, SheetHeader, SheetTitle } from "@/components/ui/sheet";
@@ -18,6 +19,7 @@ import type { Environment, Service } from "@/lib/api/types";
 import { describeGatewayError, mapFieldErrors, resolveServiceField } from "@/lib/form-errors";
 import {
   DENIED_UPSTREAM_PORTS,
+  HEALTH_CHECK_LIMITS,
   SERVICE_LIMITS,
   serviceSchema,
   toNullableDescription,
@@ -33,6 +35,14 @@ function toFormValues(service?: Service): ServiceFormValues {
     targets: service?.targets.map((t) => ({ host: t.host, port: t.port, weight: t.weight })) ?? [
       { host: "", port: 80, weight: 100 },
     ],
+    health_check_enabled: Boolean(service?.health_check),
+    health_check: {
+      path: service?.health_check?.path ?? "/healthz",
+      interval_seconds: service?.health_check?.interval_seconds ?? HEALTH_CHECK_LIMITS.interval.default,
+      timeout_ms: service?.health_check?.timeout_ms ?? HEALTH_CHECK_LIMITS.timeout.default,
+      healthy_threshold: service?.health_check?.healthy_threshold ?? HEALTH_CHECK_LIMITS.healthyDefault,
+      unhealthy_threshold: service?.health_check?.unhealthy_threshold ?? HEALTH_CHECK_LIMITS.unhealthyDefault,
+    },
   };
 }
 
@@ -111,6 +121,15 @@ function ServiceForm({
       connect_timeout_ms: values.connect_timeout_ms,
       request_timeout_ms: values.request_timeout_ms,
       targets: values.targets.map((t) => ({ host: t.host.trim(), port: t.port, weight: t.weight })),
+      health_check: values.health_check_enabled
+        ? {
+            path: values.health_check.path.trim(),
+            interval_seconds: values.health_check.interval_seconds,
+            timeout_ms: values.health_check.timeout_ms,
+            healthy_threshold: values.health_check.healthy_threshold,
+            unhealthy_threshold: values.health_check.unhealthy_threshold,
+          }
+        : null,
     };
     try {
       const response = service
@@ -322,6 +341,8 @@ function ServiceForm({
             <PlusIcon aria-hidden /> Add target
           </Button>
         </fieldset>
+
+        <HealthCheckFields id={id} form={form} />
       </div>
       <SheetFooter className="flex-row justify-end gap-2 border-t">
         <Button type="button" variant="outline" onClick={onCancel} disabled={isSubmitting}>

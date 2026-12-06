@@ -42,7 +42,71 @@ export const queryKeys = {
   deployments: (envId: string) => ["environments", envId, "deployments"] as const,
   latestDeployment: (envId: string) => ["environments", envId, "deployments", "latest"] as const,
   gatewayNodes: (envId: string) => ["environments", envId, "gateway-nodes"] as const,
+  routesAll: (envId: string) => ["environments", envId, "routes", "all"] as const,
+  // Phase 3. API keys are cached as metadata only (`ApiKey`); a secret is never put in the cache.
+  consumers: (envId: string) => ["environments", envId, "consumers"] as const,
+  consumersPage: (envId: string, q: string, cursor: string | null) =>
+    ["environments", envId, "consumers", "page", q, cursor] as const,
+  consumer: (id: string) => ["consumers", id] as const,
+  apiKeys: (consumerId: string) => ["consumers", consumerId, "keys"] as const,
+  apiKeysPage: (consumerId: string, cursor: string | null) => ["consumers", consumerId, "keys", "page", cursor] as const,
+  policies: (envId: string) => ["environments", envId, "policies"] as const,
+  policiesPage: (envId: string, q: string, type: string, cursor: string | null) =>
+    ["environments", envId, "policies", "page", q, type, cursor] as const,
+  policiesAll: (envId: string) => ["environments", envId, "policies", "all"] as const,
+  policy: (id: string) => ["policies", id] as const,
+  jwtIssuers: (envId: string) => ["environments", envId, "jwt-issuers"] as const,
+  jwtIssuersPage: (envId: string, q: string, cursor: string | null) =>
+    ["environments", envId, "jwt-issuers", "page", q, cursor] as const,
+  jwtIssuersAll: (envId: string) => ["environments", envId, "jwt-issuers", "all"] as const,
+  jwtIssuer: (id: string) => ["jwt-issuers", id] as const,
 };
+
+/** Follows `next_cursor` up to `maxPages` pages of 100 (the API caps `limit` at 100). */
+async function collectPages<T>(
+  fetchPage: (cursor: string | undefined) => Promise<{ data: T[]; meta: { next_cursor: string | null } }>,
+  maxPages: number,
+): Promise<{ data: T[]; complete: boolean }> {
+  const data: T[] = [];
+  let cursor: string | undefined;
+  for (let page = 0; page < maxPages; page += 1) {
+    const result = await fetchPage(cursor);
+    data.push(...result.data);
+    if (!result.meta.next_cursor) return { data, complete: true };
+    cursor = result.meta.next_cursor;
+  }
+  return { data, complete: false };
+}
+
+/**
+ * Every route of the environment (at most 200 by DOMAIN_MODEL limits, so two pages), for "used
+ * by" lists. `complete` is false only if the environment somehow has more than 500 routes.
+ */
+export function useAllRoutes(envId: string | null) {
+  return useQuery({
+    queryKey: queryKeys.routesAll(envId ?? ""),
+    queryFn: ({ signal }) => collectPages((cursor) => api.listRoutes(envId!, { limit: 100, cursor }, signal), 5),
+    enabled: Boolean(envId),
+  });
+}
+
+/** Every policy of the environment (at most 100), for route editor selects and badges. */
+export function useAllPolicies(envId: string | null) {
+  return useQuery({
+    queryKey: queryKeys.policiesAll(envId ?? ""),
+    queryFn: ({ signal }) => collectPages((cursor) => api.listPolicies(envId!, { limit: 100, cursor }, signal), 2),
+    enabled: Boolean(envId),
+  });
+}
+
+/** Every JWT issuer of the environment (at most 20). */
+export function useAllJwtIssuers(envId: string | null) {
+  return useQuery({
+    queryKey: queryKeys.jwtIssuersAll(envId ?? ""),
+    queryFn: ({ signal }) => collectPages((cursor) => api.listJwtIssuers(envId!, { limit: 100, cursor }, signal), 1),
+    enabled: Boolean(envId),
+  });
+}
 
 /** The gateway nodes page refreshes every 15 s (heartbeat interval, GATEWAY_CONTRACT §11). */
 export const GATEWAY_NODES_REFRESH_MS = 15_000;
