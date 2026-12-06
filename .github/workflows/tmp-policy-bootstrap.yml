@@ -1,0 +1,22 @@
+# TEMPORARY (phase3-gateway branch only, removed before the branch is done):
+# no Go toolchain on the authoring machine, so go.sum is resolved here and
+# copied back from the log. Never merged.
+name: tmp-policy-bootstrap
+on:
+  push:
+    branches: [phase3-gateway]
+jobs:
+  tidy:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    container: golang:1.27.4-trixie
+    defaults:
+      run:
+        working-directory: gateway/policy
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: go mod tidy
+      - run: echo "=====GOMOD"; cat go.mod; echo "=====GOSUM"; cat go.sum; echo "=====END"
+      - run: gofmt -d . ; echo "=====GOFMTEND"
+      - run: go vet ./... && go vet -tags redisintegration ./...
+      - run: go test -race -count=1 ./...
