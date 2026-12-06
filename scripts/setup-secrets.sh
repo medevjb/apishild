@@ -42,6 +42,8 @@ else
   set_var REDIS_PASSWORD "$(rand)"
   set_var REDIS_HEALTH_PASSWORD "$(rand)"
   set_var REDIS_POLICY_PASSWORD "$(rand)"
+  set_var DB_TELEMETRY_PASSWORD "$(rand)"
+  set_var GRAFANA_ADMIN_PASSWORD "$(rand)"
   # 64 lowercase hex chars (GATEWAY_CONTRACT §13.5.2); Laravel and the policy service
   # both refuse to start with any other format.
   set_var APISHIELD_API_KEY_PEPPER "$(openssl rand -hex 32)"
