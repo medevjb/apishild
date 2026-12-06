@@ -3,7 +3,7 @@
 # and the Redis ACL file. Idempotent: never overwrites an existing .env or ACL,
 # so secrets are not rotated by accident (that would orphan encrypted data).
 # Upgrades older files in place by adding only what is missing (Phase 3: the
-# policy service's Redis user).
+# policy service's Redis user; Phase 4: the telemetry Postgres role and Grafana).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -23,8 +23,16 @@ if [[ -f .env ]]; then
   echo ".env exists; leaving existing values unchanged."
   if ! grep -q '^REDIS_POLICY_PASSWORD=.' .env; then
     set_var REDIS_POLICY_PASSWORD "$(rand)"
+  set_var DB_TELEMETRY_PASSWORD "$(rand)"
+  set_var GRAFANA_ADMIN_PASSWORD "$(rand)"
     echo "Added REDIS_POLICY_PASSWORD to .env."
   fi
+  for var in DB_TELEMETRY_PASSWORD GRAFANA_ADMIN_PASSWORD; do
+    if ! grep -q "^$var=." .env; then
+      set_var "$var" "$(rand)"
+      echo "Added $var to .env."
+    fi
+  done
 else
   cp .env.example .env
   set_var APP_KEY "base64:$(openssl rand -base64 32)"
