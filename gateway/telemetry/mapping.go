@@ -11,6 +11,7 @@ import (
 
 	datav3 "github.com/envoyproxy/go-control-plane/envoy/data/accesslog/v3"
 	"google.golang.org/protobuf/types/known/structpb"
+	"google.golang.org/protobuf/types/known/wrapperspb"
 )
 
 // Entry -> request_logs row, field by field (GATEWAY_CONTRACT §14.6).
@@ -18,15 +19,24 @@ import (
 // Redaction by construction (ADR-0017 §4, T-TEL-01): mapEntry copies only the
 // allow-listed fields below into a fresh row. Nothing else from the entry
 // (addresses, referer, forwarded-for, authority, query strings, other
-// headers, other metadata namespaces, other JWT claims, filter state, custom
-// tags) is ever read. The original message is dropped by the caller right
-// after mapping.
+// headers, other metadata namespaces, other JWT claims, other filter state
+// objects, custom tags) is ever read. The original message is dropped by the
+// caller right after mapping.
+//
+// Client path: Envoy rewrites :path in place (prefix_rewrite) and, with
+// suppress_envoy_headers: true, never sets x-envoy-original-path, so
+// HTTPRequestProperties.path is the REWRITTEN path and original_path is empty.
+// The bootstrap therefore captures the client path before the router with
+// envoy.filters.http.set_filter_state (%PATH(NQ:PATH)%, factory envoy.string)
+// under clientPathKey and logs it via filter_state_objects_to_log; it arrives
+// as an Any wrapping google.protobuf.StringValue.
 
 const (
 	extAuthzNS     = "envoy.filters.http.ext_authz"
 	jwtAuthnNS     = "envoy.filters.http.jwt_authn"
 	jwtPayloadKey  = "jwt_payload"
 	consumerKey    = "consumer_id"
+	clientPathKey  = "apishield.client_path"
 	maxPathChars   = 1024
 	maxUAChars     = 256
 	maxCTChars     = 128
@@ -192,10 +202,19 @@ func mapEntry(e *datav3.HTTPAccessLogEntry, now time.Time) (row, outcome, string
 		r.method = methodOther
 	}
 
-	// Path: cut the query BEFORE any other processing (ADR-0017 §17).
+	// Path: the client path from filter state, else original_path, else
+	// path. The query is cut BEFORE any other processing (ADR-0017 §17).
+	// The filter-state value is captured without its query (%PATH(NQ)%), so
+	// has_query then comes from the logged :path (a rewrite keeps the query).
 	p := q.GetOriginalPath()
 	if p == "" {
 		p = q.GetPath()
+	}
+	if cp, ok := clientPath(c); ok {
+		if strings.IndexByte(p, '?') >= 0 {
+			r.hasQuery = true
+		}
+		p = cp
 	}
 	if i := strings.IndexByte(p, '?'); i >= 0 {
 		p = p[:i]
@@ -254,6 +273,26 @@ func mapEntry(e *datav3.HTTPAccessLogEntry, now time.Time) (row, outcome, string
 	r.reqContentType = optText(q.GetRequestHeaders()["content-type"], maxCTChars)
 	r.respContentType = optText(resp.GetResponseHeaders()["content-type"], maxCTChars)
 	return r, outcomeOK, ""
+}
+
+// clientPath returns the filter-state client path if present and usable: an
+// Any holding a google.protobuf.StringValue whose value starts with "/".
+// Anything else (absent, "-", another type, undecodable bytes) is ignored and
+// the caller falls back to original_path / path.
+func clientPath(c *datav3.AccessLogCommon) (string, bool) {
+	a := c.GetFilterStateObjects()[clientPathKey]
+	if a == nil {
+		return "", false
+	}
+	var sv wrapperspb.StringValue
+	if err := a.UnmarshalTo(&sv); err != nil {
+		return "", false
+	}
+	v := sv.GetValue()
+	if !strings.HasPrefix(v, "/") {
+		return "", false
+	}
+	return v, true
 }
 
 func stringValue(s *structpb.Struct, key string) (string, bool) {

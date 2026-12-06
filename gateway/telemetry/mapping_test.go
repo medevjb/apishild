@@ -10,6 +10,7 @@ import (
 
 	corev3 "github.com/envoyproxy/go-control-plane/envoy/config/core/v3"
 	datav3 "github.com/envoyproxy/go-control-plane/envoy/data/accesslog/v3"
+	"google.golang.org/protobuf/types/known/anypb"
 	"google.golang.org/protobuf/types/known/durationpb"
 	"google.golang.org/protobuf/types/known/structpb"
 	"google.golang.org/protobuf/types/known/timestamppb"
@@ -101,6 +102,91 @@ func TestTEL07NoRouteIsUnattributed(t *testing.T) {
 	e.CommonProperties.RouteName = ""
 	e.Request.RequestId = "not-a-uuid"
 	mapOutcome(t, e, now, outcomeUnattributed)
+}
+
+func clientPathAny(t *testing.T, v string) *anypb.Any {
+	t.Helper()
+	a, err := anypb.New(wrapperspb.String(v))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return a
+}
+
+// TEL-04 / §14.6 client path: prefix_rewrite mutates :path and, with
+// suppress_envoy_headers, original_path stays empty, so the filter-state
+// client path (set_filter_state, %PATH(NQ:PATH)%) wins; then original_path,
+// then path. The query is always cut first and never stored.
+func TestTEL04ClientPathFromFilterState(t *testing.T) {
+	now := time.Now()
+	cases := map[string]struct {
+		fs       *anypb.Any // nil: no filter-state object
+		path     string
+		orig     string
+		want     string
+		hasQuery bool
+	}{
+		"rewritten-no-query":   {fs: clientPathAny(t, "/p4/v1/echo"), path: "/v1/echo", want: "/p4/v1/echo"},
+		"rewritten-with-query": {fs: clientPathAny(t, "/p4/v1/echo"), path: "/v1/echo?api_key=" + canary + "&q=1", want: "/p4/v1/echo", hasQuery: true},
+		"canary-in-fs-query":   {fs: clientPathAny(t, "/p4/v1/echo?api_key="+canary), path: "/v1/echo", want: "/p4/v1/echo", hasQuery: true},
+		"fs-beats-original":    {fs: clientPathAny(t, "/client"), path: "/up", orig: "/orig", want: "/client"},
+		"fs-dash":              {fs: clientPathAny(t, "-"), path: "/v1/echo?x", want: "/v1/echo", hasQuery: true},
+		"fs-empty":             {fs: clientPathAny(t, ""), path: "/v1/echo", want: "/v1/echo"},
+		"fs-wrong-type":        {fs: mustAny(t, wrapperspb.UInt32(7)), path: "/v1/echo", want: "/v1/echo"},
+		"fs-undecodable":       {fs: &anypb.Any{TypeUrl: "type.googleapis.com/google.protobuf.StringValue", Value: []byte{0x0a, 0x02, 0xff, 0xfe}}, path: "/v1/echo", want: "/v1/echo"},
+		"no-fs-original":       {path: "/v1/echo", orig: "/p4/v1/echo", want: "/p4/v1/echo"},
+		"no-fs-path":           {path: "/v1/echo?" + canary, want: "/v1/echo", hasQuery: true},
+		"fs-long":              {fs: clientPathAny(t, "/"+strings.Repeat("c", 2000)), path: "/x", want: "/" + strings.Repeat("c", 1023)},
+	}
+	for name, c := range cases {
+		e := entry(t, now)
+		e.Request.Path, e.Request.OriginalPath = c.path, c.orig
+		if c.fs != nil {
+			e.CommonProperties.FilterStateObjects = map[string]*anypb.Any{clientPathKey: c.fs}
+		}
+		r := mapOK(t, e, now)
+		if r.path != c.want || r.hasQuery != c.hasQuery {
+			t.Fatalf("%s: path %q has_query %v, want %q %v", name, r.path, r.hasQuery, c.want, c.hasQuery)
+		}
+		if strings.Contains(r.path, canary) {
+			t.Fatalf("%s: canary from a query reached the stored path", name)
+		}
+		if name == "fs-long" && !r.pathTruncated {
+			t.Fatalf("%s: path_truncated not set", name)
+		}
+	}
+	// Other filter-state keys are never read, even when they look like a path.
+	e := entry(t, now)
+	e.Request.Path = "/v1/echo"
+	e.CommonProperties.FilterStateObjects = map[string]*anypb.Any{"other.key": clientPathAny(t, "/"+canary)}
+	if r := mapOK(t, e, now); r.path != "/v1/echo" {
+		t.Fatalf("foreign filter-state key used: %q", r.path)
+	}
+	// No route / local reply without a route: still unattributed, filter state
+	// or not (TEL-07).
+	e = entry(t, now)
+	e.CommonProperties.RouteName = ""
+	e.CommonProperties.FilterStateObjects = map[string]*anypb.Any{clientPathKey: clientPathAny(t, "/v1/echo")}
+	mapOutcome(t, e, now, outcomeUnattributed)
+	// A local reply on a route (e.g. 401 from ext_authz, no upstream) maps.
+	e = entry(t, now)
+	e.CommonProperties.UpstreamCluster = ""
+	e.CommonProperties.FilterStateObjects = map[string]*anypb.Any{clientPathKey: clientPathAny(t, "/p4/key")}
+	e.Request.Path = "/p4/key"
+	e.Response.ResponseCode = wrapperspb.UInt32(401)
+	e.Response.ResponseCodeDetails = "ext_authz_denied"
+	if r := mapOK(t, e, now); r.path != "/p4/key" || r.status != 401 || r.serviceID.ok {
+		t.Fatalf("local reply row: %+v", r)
+	}
+}
+
+func mustAny(t *testing.T, m *wrapperspb.UInt32Value) *anypb.Any {
+	t.Helper()
+	a, err := anypb.New(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return a
 }
 
 func TestTEL18ServiceAndIdentity(t *testing.T) {
