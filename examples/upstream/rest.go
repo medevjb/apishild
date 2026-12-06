@@ -24,8 +24,10 @@ type item struct {
 var items = []item{{ID: "1", Name: "alpha"}, {ID: "2", Name: "bravo"}, {ID: "3", Name: "charlie"}}
 
 // echoHeaders is the allowlist of request headers whose values /v1/echo reports.
-// Authorization is reported only as present/absent, never its value.
-var echoHeaders = []string{"x-request-id", "x-forwarded-for", "x-forwarded-proto", "x-apishield-consumer-id"}
+// Authorization and X-API-Key are reported only as present/absent, never their
+// values. x-apishield-consumer-id and x-apishield-jwt-sub are the gateway-set
+// identity headers (GATEWAY_CONTRACT §13.7.4, §13.4.6).
+var echoHeaders = []string{"x-request-id", "x-forwarded-for", "x-forwarded-proto", "x-apishield-consumer-id", "x-apishield-jwt-sub"}
 
 // reservedPrefixes: /v1/echo lists the NAMES (never values) of received headers
 // with these prefixes, so gateway tests can prove client copies were stripped.
@@ -44,6 +46,8 @@ func (a *app) registerREST(mux *http.ServeMux) {
 	mux.HandleFunc("POST /v1/mutations", a.mutate)
 	mux.HandleFunc("GET /v1/mutations/{key}", a.mutationCount)
 	mux.HandleFunc("GET /v1/flaky", a.flakyCall)
+	mux.HandleFunc("/v1/hits/{key}", a.hit)
+	mux.HandleFunc("GET /v1/hitcount/{key}", a.hitCount)
 }
 
 func (a *app) listItems(w http.ResponseWriter, _ *http.Request) {
@@ -103,6 +107,7 @@ func (a *app) echo(w http.ResponseWriter, r *http.Request) {
 		"host":                  r.Host,
 		"headers":               headers,
 		"authorization_present": r.Header.Get("Authorization") != "",
+		"api_key_present":       len(r.Header.Values("X-Api-Key")) > 0,
 		"reserved_header_names": reserved,
 		"body_bytes":            len(body),
 	})
@@ -171,6 +176,11 @@ func (a *app) mutate(w http.ResponseWriter, r *http.Request) {
 		a.errorJSON(w, http.StatusServiceUnavailable, "state_full", "too many distinct keys")
 		return
 	}
+	if r.URL.Query().Get("fail") == "1" {
+		// Counted, then failed: proves a POST is never retried (GW-UP-06).
+		a.writeJSON(w, http.StatusServiceUnavailable, map[string]any{"key": key, "count": n, "failing": true})
+		return
+	}
 	status := http.StatusOK
 	if n == 1 {
 		status = http.StatusCreated
@@ -209,4 +219,35 @@ func (a *app) flakyCall(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a.writeJSON(w, http.StatusOK, map[string]any{"key": key, "call": n, "failing": false})
+}
+
+// hit counts every request (any method) per key, so gateway tests can prove
+// whether a request reached the upstream at all (GW-CORS-04, GW-EXT-01).
+func (a *app) hit(w http.ResponseWriter, r *http.Request) {
+	key := r.PathValue("key")
+	if !keyRE.MatchString(key) {
+		a.errorJSON(w, http.StatusBadRequest, "invalid_key", "key must match [A-Za-z0-9._:-]{1,128}")
+		return
+	}
+	if _, ok := a.readBody(w, r); !ok {
+		return
+	}
+	n, ok := a.bump(a.hits, key)
+	if !ok {
+		a.errorJSON(w, http.StatusServiceUnavailable, "state_full", "too many distinct keys")
+		return
+	}
+	a.writeJSON(w, http.StatusOK, map[string]any{"key": key, "count": n, "method": r.Method})
+}
+
+func (a *app) hitCount(w http.ResponseWriter, r *http.Request) {
+	key := r.PathValue("key")
+	if !keyRE.MatchString(key) {
+		a.errorJSON(w, http.StatusBadRequest, "invalid_key", "key must match [A-Za-z0-9._:-]{1,128}")
+		return
+	}
+	a.mu.Lock()
+	n := a.hits[key]
+	a.mu.Unlock()
+	a.writeJSON(w, http.StatusOK, map[string]any{"key": key, "count": n})
 }

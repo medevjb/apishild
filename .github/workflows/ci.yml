@@ -201,7 +201,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        module: [examples/upstream, infrastructure/docker/probe, infrastructure/docker/envoy/launcher]
+        module: [examples/upstream, infrastructure/docker/probe, infrastructure/docker/envoy/launcher, gateway/policy]
     defaults:
       run:
         working-directory: ${{ matrix.module }}

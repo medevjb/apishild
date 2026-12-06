@@ -38,22 +38,22 @@ func TestConfigDefaults(t *testing.T) {
 // out-of-range values. Errors never echo the pepper.
 func TestPS07RefuseToStart(t *testing.T) {
 	cases := map[string]map[string]string{
-		"missing pepper":    {"APISHIELD_API_KEY_PEPPER": ""},
-		"short pepper":      {"APISHIELD_API_KEY_PEPPER": goodPepper[:63]},
-		"upper pepper":      {"APISHIELD_API_KEY_PEPPER": strings.ToUpper(goodPepper)},
-		"base64 pepper":     {"APISHIELD_API_KEY_PEPPER": "ABEiM0RVZneImaq7zN3u/wARIjNEVWZ3iJmqu8zd7v8="},
-		"missing password":  {"APISHIELD_POLICY_REDIS_PASSWORD": ""},
-		"timeout 0":         {"APISHIELD_POLICY_REDIS_TIMEOUT_MS": "0"},
-		"timeout 1001":      {"APISHIELD_POLICY_REDIS_TIMEOUT_MS": "1001"},
-		"timeout text":      {"APISHIELD_POLICY_REDIS_TIMEOUT_MS": "100ms"},
-		"timeout +100":      {"APISHIELD_POLICY_REDIS_TIMEOUT_MS": "+100"},
-		"pool 0":            {"APISHIELD_POLICY_REDIS_POOL_SIZE": "0"},
-		"pool 1025":         {"APISHIELD_POLICY_REDIS_POOL_SIZE": "1025"},
-		"bad level":         {"APISHIELD_POLICY_LOG_LEVEL": "trace"},
-		"bad addr":          {"APISHIELD_POLICY_REDIS_ADDR": "redis"},
-		"bad port":          {"APISHIELD_POLICY_REDIS_ADDR": "redis:0"},
-		"relative socket":   {"APISHIELD_POLICY_SOCKET": "policy.sock"},
-		"socket too long":   {"APISHIELD_POLICY_SOCKET": "/" + strings.Repeat("a", 120)},
+		"missing pepper":   {"APISHIELD_API_KEY_PEPPER": ""},
+		"short pepper":     {"APISHIELD_API_KEY_PEPPER": goodPepper[:63]},
+		"upper pepper":     {"APISHIELD_API_KEY_PEPPER": strings.ToUpper(goodPepper)},
+		"base64 pepper":    {"APISHIELD_API_KEY_PEPPER": "ABEiM0RVZneImaq7zN3u/wARIjNEVWZ3iJmqu8zd7v8="},
+		"missing password": {"APISHIELD_POLICY_REDIS_PASSWORD": ""},
+		"timeout 0":        {"APISHIELD_POLICY_REDIS_TIMEOUT_MS": "0"},
+		"timeout 1001":     {"APISHIELD_POLICY_REDIS_TIMEOUT_MS": "1001"},
+		"timeout text":     {"APISHIELD_POLICY_REDIS_TIMEOUT_MS": "100ms"},
+		"timeout +100":     {"APISHIELD_POLICY_REDIS_TIMEOUT_MS": "+100"},
+		"pool 0":           {"APISHIELD_POLICY_REDIS_POOL_SIZE": "0"},
+		"pool 1025":        {"APISHIELD_POLICY_REDIS_POOL_SIZE": "1025"},
+		"bad level":        {"APISHIELD_POLICY_LOG_LEVEL": "trace"},
+		"bad addr":         {"APISHIELD_POLICY_REDIS_ADDR": "redis"},
+		"bad port":         {"APISHIELD_POLICY_REDIS_ADDR": "redis:0"},
+		"relative socket":  {"APISHIELD_POLICY_SOCKET": "policy.sock"},
+		"socket too long":  {"APISHIELD_POLICY_SOCKET": "/" + strings.Repeat("a", 120)},
 	}
 	for name, over := range cases {
 		t.Run(name, func(t *testing.T) {

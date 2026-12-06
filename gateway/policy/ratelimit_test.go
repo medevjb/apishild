@@ -29,10 +29,10 @@ func TestRLU01NoCollisions(t *testing.T) {
 	type in struct{ env, route, policy, kind, id string }
 	inputs := []in{
 		{tEnv, tRoute, tPolicy, "consumer", tConsumer},
-		{tEnvB, tRoute, tPolicy, "consumer", tConsumer},                       // other environment (GW-RL-07)
+		{tEnvB, tRoute, tPolicy, "consumer", tConsumer},                                // other environment (GW-RL-07)
 		{tEnv, "01938f4e-1a00-7000-8000-00000000c011", tPolicy, "consumer", tConsumer}, // other route
 		{tEnv, tRoute, "01938f4e-1a00-7000-8000-00000000d002", "consumer", tConsumer},  // other policy
-		{tEnv, tRoute, tPolicy, "ip", tConsumer},                              // same raw text, other kind
+		{tEnv, tRoute, tPolicy, "ip", tConsumer},                                       // same raw text, other kind
 		{tEnv, tRoute, tPolicy, "jwt", jwtIdentity("ab", "c")},
 		{tEnv, tRoute, tPolicy, "jwt", jwtIdentity("a", "bc")},  // length prefix separates
 		{tEnv, tRoute, tPolicy, "jwt", jwtIdentity("1:a", "b")}, // "3:1:ab" vs "1:a"+"b"...

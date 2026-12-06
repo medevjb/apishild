@@ -17,7 +17,8 @@
 //	ENVOY_NODE_ID                (apishield-gateway-1)
 //	ENVOY_CLUSTER                (apishield-gateway)
 //	ENVOY_LOG_LEVEL              (info)  trace|debug|info|warning|warn|error|critical|off
-//	ENVOY_WAIT_FOR_FILES         (/var/lib/apishield/envoy-config/cds.json:/var/lib/apishield/envoy-config/rds.json)
+//	ENVOY_WAIT_FOR_FILES         (/var/lib/apishield/envoy-config/{cds,rds,jwt}.json, colon-separated full paths;
+//	                             jwt.json is the Phase 3 ECDS file, GATEWAY_CONTRACT §13.1)
 //	                             colon-separated; empty string disables waiting
 //	ENVOY_WAIT_TIMEOUT_SECONDS   (60) 0 = check once, do not wait
 package main
@@ -40,7 +41,7 @@ const (
 	defaultNodeID    = "apishield-gateway-1"
 	defaultCluster   = "apishield-gateway"
 	defaultLogLevel  = "info"
-	defaultWaitFiles = "/var/lib/apishield/envoy-config/cds.json:/var/lib/apishield/envoy-config/rds.json"
+	defaultWaitFiles = "/var/lib/apishield/envoy-config/cds.json:/var/lib/apishield/envoy-config/rds.json:/var/lib/apishield/envoy-config/jwt.json"
 	defaultWaitSecs  = 60
 	maxWaitSecs      = 600
 )

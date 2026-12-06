@@ -163,13 +163,13 @@ func TestPS08ACL(t *testing.T) {
 		t.Fatalf("rate-limit script under the ACL: %v", err)
 	}
 	forbidden := map[string]func() error{
-		"SET apikey:x":     func() error { return c.Set(ctx, "apikey:acltest:x", "evil", 0).Err() },
-		"DEL apikey:x":     func() error { return c.Del(ctx, "apikey:acltest:x").Err() },
-		"KEYS *":           func() error { return c.Keys(ctx, "*").Err() },
-		"CONFIG GET":       func() error { return c.ConfigGet(ctx, "maxmemory").Err() },
-		"FLUSHALL":         func() error { return c.FlushAll(ctx).Err() },
-		"GET other:x":      func() error { return c.Get(ctx, "other:x").Err() },
-		"SET rl:x":         func() error { return c.Set(ctx, "rl:x", "1", 0).Err() },
+		"SET apikey:x": func() error { return c.Set(ctx, "apikey:acltest:x", "evil", 0).Err() },
+		"DEL apikey:x": func() error { return c.Del(ctx, "apikey:acltest:x").Err() },
+		"KEYS *":       func() error { return c.Keys(ctx, "*").Err() },
+		"CONFIG GET":   func() error { return c.ConfigGet(ctx, "maxmemory").Err() },
+		"FLUSHALL":     func() error { return c.FlushAll(ctx).Err() },
+		"GET other:x":  func() error { return c.Get(ctx, "other:x").Err() },
+		"SET rl:x":     func() error { return c.Set(ctx, "rl:x", "1", 0).Err() },
 		"EVAL write apikey": func() error {
 			return c.Eval(ctx, "return redis.call('SET', KEYS[1], 'evil')", []string{"apikey:acltest:x"}).Err()
 		},

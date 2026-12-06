@@ -56,7 +56,11 @@ func TestRow01ContextInvalid(t *testing.T) {
 		"limit too big":           withRL(ctxAPIKey(), "100001", "60", "consumer"),
 		"window too big":          withRL(ctxAPIKey(), "10", "86401", "consumer"),
 		"window negative":         withRL(ctxAPIKey(), "10", "-1", "consumer"),
-		"bad policy uuid":         func() map[string]string { c := withRL(ctxAPIKey(), "10", "60", "consumer"); c["rl_policy"] = "x"; return c }(),
+		"bad policy uuid": func() map[string]string {
+			c := withRL(ctxAPIKey(), "10", "60", "consumer")
+			c["rl_policy"] = "x"
+			return c
+		}(),
 	}
 	for name, ce := range cases {
 		t.Run(name, func(t *testing.T) {

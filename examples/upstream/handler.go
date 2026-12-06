@@ -16,6 +16,7 @@ type app struct {
 	mu        sync.Mutex
 	mutations map[string]int // POST /v1/mutations count per Idempotency-Key
 	flaky     map[string]int // GET /v1/flaky call count per key
+	hits      map[string]int // /v1/hits/{key} request count per key (any method)
 	receipts  ring           // webhook receipts
 	seq       uint64         // webhook receipt sequence (deterministic, no clocks)
 }
@@ -26,6 +27,7 @@ func newHandler(c config) http.Handler {
 		instance:  c.instance,
 		mutations: map[string]int{},
 		flaky:     map[string]int{},
+		hits:      map[string]int{},
 		receipts:  ring{max: maxReceipts},
 	}
 	mux := http.NewServeMux()
