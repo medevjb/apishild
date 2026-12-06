@@ -382,3 +382,300 @@ copy-up from the policy image sets the directory owner; Envoy's mount is `nocopy
   `#### Phase 3` banner in the job log.
 - Real-Redis tests (RL-U-02, PS-08) run inside the smoke job:
   `docker run --rm --network apishield-gwsmoke_cache -e APISHIELD_TEST_REDIS_ADDR=redis:6379 … apishield/policy-redistest:local -test.v`.
+
+## 9. Phase 4: telemetry receiver, ALS, observability (GATEWAY_CONTRACT §14, ADR-0017)
+
+### 9.1 What exists
+
+| Path | What |
+|---|---|
+| `gateway/telemetry/` | Go ALS receiver (module `apishield.local/telemetry`): `StreamAccessLogs` on `als.sock`, §14.6 mapping, bounded queue, one transaction per batch (COPY + `metric_aggregates` upserts + `telemetry_ingestion_stats`), `GET /telemetry/metrics` on `metrics.sock`, `healthcheck` subcommand. Unit tests (`go test -race`) and `pg_integration_test.go` (build tag `pgintegration`) |
+| `gateway/telemetry/testdata/` | `schema.sql` (DOMAIN_MODEL §7 tables + minimal `routes`/`users`/`api_keys`/`audit_logs` stand-ins, CI only), `role-cluster.sql` + `role-db.sql` (exactly the §14.9 SQL) |
+| `infrastructure/docker/telemetry/Dockerfile` | `runtime` target: scratch, `/usr/local/bin/apishield-telemetry`, `USER 65532:65532`, `/var/run/apishield-telemetry` owned 65532 (copy-up). `pgtest` target: the `pgintegration` test binary (CI only) |
+| `gateway/policy/response.go` | §14.13: `CheckResponse.dynamic_metadata = {"consumer_id": …}` on an `api_key` allow only |
+| `gateway/envoy/bootstrap.json` | §14.2: request-id settings, `http_grpc` access log (the stdout logger is gone), static clusters `apishield_telemetry` / `apishield_admin` / `apishield_telemetry_metrics`, listener `apishield_observability` on `172.30.9.2:9902` |
+| `infrastructure/docker/observability/` | `prometheus.yml`, Grafana provisioning (datasource `apishield-prometheus`, dashboard `apishield-gateway`) |
+| `gateway/envoy/ci/smoke-p4.sh`, `p4lib.py`; `compose.smoke.yaml` (+ telemetry, postgres, smoke-db-init, obs-client, client-up, profile `observability`) | §14.14 checks 1–21, sourced by `smoke.sh` after Phase 3 |
+
+**Land together.** The new bootstrap binds `172.30.9.2:9902`. Envoy refuses to start when that
+address is not one of its own, so `compose.yaml` must give Envoy the `observability` network
+with that fixed address (9.3) **in the same change** that brings this bootstrap to `main`.
+`compose.ci.yaml` does not override Envoy's networks today, so it needs no change for this.
+`docker run` variants of the bootstrap (smoke only) drop that listener (`bootstrap-noobs.json`).
+
+### 9.2 `scripts/db/ensure-telemetry-role.sh` (lead-owned; this is the exact content)
+
+Run by `telemetry-db-init` on every `up`, after `migrate`. Passwords come from the
+environment through `\getenv`, never argv. `testdata/role-cluster.sql` and `role-db.sql`
+contain the same statements and are what CI runs (smoke-db-init and TEL-14/TEL-19).
+
+```bash
+#!/usr/bin/env bash
+# GATEWAY_CONTRACT §14.9: apishield_telemetry role and grants. Idempotent; resyncs the
+# password from DB_TELEMETRY_PASSWORD. Run as the Postgres superuser (PGHOST/PGUSER/PGPASSWORD).
+set -euo pipefail
+: "${DB_TELEMETRY_PASSWORD:?DB_TELEMETRY_PASSWORD is required}"
+: "${APISHIELD_DB:?APISHIELD_DB is required}"
+
+psql -X -q -v ON_ERROR_STOP=1 -d postgres -f - <<'SQL'
+\getenv telpw DB_TELEMETRY_PASSWORD
+\getenv db APISHIELD_DB
+SELECT format('CREATE ROLE apishield_telemetry LOGIN PASSWORD %L', :'telpw')
+WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'apishield_telemetry') \gexec
+ALTER ROLE apishield_telemetry WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT
+  NOREPLICATION NOBYPASSRLS CONNECTION LIMIT 8 PASSWORD :'telpw';
+ALTER ROLE apishield_telemetry SET statement_timeout = '5s';
+ALTER ROLE apishield_telemetry SET search_path = public;
+GRANT CONNECT ON DATABASE :"db" TO apishield_telemetry;
+SQL
+
+psql -X -q -v ON_ERROR_STOP=1 --single-transaction -d "$APISHIELD_DB" -f - <<'SQL'
+GRANT USAGE ON SCHEMA public TO apishield_telemetry;
+REVOKE ALL ON ALL TABLES IN SCHEMA public FROM apishield_telemetry;
+REVOKE ALL ON ALL SEQUENCES IN SCHEMA public FROM apishield_telemetry;
+GRANT INSERT ON request_logs TO apishield_telemetry;
+GRANT SELECT, INSERT, UPDATE ON metric_aggregates, telemetry_ingestion_stats TO apishield_telemetry;
+GRANT SELECT (id, environment_id, organization_id) ON routes TO apishield_telemetry;
+SQL
+echo "apishield_telemetry role and grants applied"
+```
+
+`--single-transaction` only applies together with `-c`/`-f`, hence `-f -` (stdin). The script is
+mounted read-only and run with `bash`, so it does not need the executable bit.
+
+`scripts/setup-secrets.sh` (same `set_var` pattern as `REDIS_POLICY_PASSWORD`, also for
+existing `.env` files):
+
+```bash
+  set_var DB_TELEMETRY_PASSWORD "$(openssl rand -hex 24)"
+  set_var GRAFANA_ADMIN_PASSWORD "$(openssl rand -hex 24)"
+```
+
+`.env.example`: `DB_TELEMETRY_PASSWORD=`, `GRAFANA_ADMIN_PASSWORD=`, `GRAFANA_PORT=3001`,
+`APISHIELD_TELEMETRY_LOG_LEVEL=info`.
+
+### 9.3 Compose additions (`compose.yaml`)
+
+The §14.11 blocks, unchanged except for comments. Envoy's `networks` must become the map form
+(the list form cannot carry `ipv4_address`).
+
+```yaml
+  telemetry:
+    image: apishield/telemetry:local
+    pull_policy: build
+    build:
+      context: ./gateway/telemetry
+      dockerfile: ../../infrastructure/docker/telemetry/Dockerfile
+      target: runtime
+    restart: unless-stopped
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    read_only: true
+    mem_limit: 256m
+    environment:
+      APISHIELD_TELEMETRY_DB_NAME: ${APISHIELD_DB:-apishield}
+      APISHIELD_TELEMETRY_DB_PASSWORD: ${DB_TELEMETRY_PASSWORD:?run make setup}
+      APISHIELD_TELEMETRY_LOG_LEVEL: ${APISHIELD_TELEMETRY_LOG_LEVEL:-info}
+      # Defaults (§14.10.1): DB_HOST=postgres, DB_PORT=5432, DB_USER=apishield_telemetry,
+      # QUEUE_CAPACITY=10000, BATCH_MAX_ENTRIES=1000, BATCH_MAX_WAIT_MS=1000, DB_RETRIES=3,
+      # ROUTE_CACHE_SIZE=10000, EXPECTED_LOG_NAME=apishield_http, sockets under
+      # /var/run/apishield-telemetry/.
+    networks: [db]                # Postgres only; Envoy reaches it through the socket
+    volumes:
+      - type: volume
+        source: telemetry-socket
+        target: /var/run/apishield-telemetry   # first mount copies up 65532:65532 0755
+    stop_grace_period: 10s
+    depends_on:
+      postgres:
+        condition: service_healthy
+      telemetry-db-init:
+        condition: service_completed_successfully
+    healthcheck:
+      <<: *healthcheck-defaults
+      test: ["CMD", "/usr/local/bin/apishield-telemetry", "healthcheck"]
+
+  telemetry-db-init:
+    image: postgres:18.7-trixie
+    restart: "no"
+    command: ["bash", "/scripts/ensure-telemetry-role.sh"]
+    environment:
+      PGHOST: postgres
+      PGUSER: ${POSTGRES_USER:-postgres}
+      PGPASSWORD: ${POSTGRES_PASSWORD:?run make setup}
+      APISHIELD_DB: ${APISHIELD_DB:-apishield}
+      DB_TELEMETRY_PASSWORD: ${DB_TELEMETRY_PASSWORD:?run make setup}
+    volumes:
+      - ./scripts/db:/scripts:ro
+    networks: [db]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    read_only: true
+    tmpfs: [/tmp]
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+
+  envoy:
+    # … everything else unchanged …
+    networks:                     # replaces `networks: [edge, upstreams]`
+      edge: {}
+      upstreams: {}
+      observability:
+        ipv4_address: 172.30.9.2  # §14.2.4: the bootstrap binds 172.30.9.2:9902
+    volumes:
+      # … existing envoy-config, envoy-admin, policy-socket mounts …
+      - type: volume
+        source: telemetry-socket
+        target: /var/run/apishield-telemetry
+        read_only: true
+        volume:
+          nocopy: true
+    # still no depends_on telemetry (traffic never waits for telemetry)
+
+  prometheus:
+    profiles: [observability]
+    image: prom/prometheus:v3.16.0-distroless
+    restart: unless-stopped
+    command: ["--config.file=/etc/prometheus/prometheus.yml", "--storage.tsdb.path=/prometheus",
+              "--storage.tsdb.retention.time=7d", "--web.listen-address=0.0.0.0:9090"]
+    volumes:
+      - ./infrastructure/docker/observability/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus-data:/prometheus
+    networks: [observability]     # no published port
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    read_only: true
+
+  grafana:
+    profiles: [observability]
+    image: grafana/grafana:13.2.7
+    restart: unless-stopped
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?run make setup}
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES: "false"
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      # Add `GF_LOG_MODE: console` only if the smoke prints
+      # "RESULT p4-ci-8-grafana-read-only: … ONLY with GF_LOG_MODE=console".
+    volumes:
+      - ./infrastructure/docker/observability/grafana/provisioning:/etc/grafana/provisioning:ro
+      - grafana-data:/var/lib/grafana
+    networks: [observability, observability-ui]
+    ports:
+      - "${APISHIELD_BIND_ADDRESS:-127.0.0.1}:${GRAFANA_PORT:-3001}:3000"
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    read_only: true
+    tmpfs: [/tmp]
+    depends_on:
+      prometheus:
+        condition: service_started
+
+networks:                         # additions
+  observability:
+    internal: true
+    ipam:
+      config:
+        - subnet: 172.30.9.0/24
+  observability-ui: {}            # non-internal: needed only to publish Grafana on loopback
+
+volumes:                          # additions
+  telemetry-socket: {}            # rw: telemetry. ro: envoy. Nobody else.
+  prometheus-data: {}
+  grafana-data: {}
+```
+
+Envoy's mount is `nocopy`, so the copy-up from the telemetry image sets the directory owner
+whichever container mounts first (same technique as `policy-socket`, proven in Phase 3).
+
+### 9.4 CI additions (`.github/workflows/ci.yml`)
+
+```yaml
+  go:
+    strategy:
+      matrix:
+        module: [examples/upstream, infrastructure/docker/probe, infrastructure/docker/envoy/launcher, gateway/policy, gateway/telemetry]
+    steps:
+      # … existing gofmt, go vet, go test (race), static linux build …
+      - name: govulncheck
+        if: matrix.module == 'gateway/telemetry' || matrix.module == 'gateway/policy'
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...
+
+  gateway-smoke:
+    timeout-minutes: 40           # was 20: Phase 4 adds ~31k requests, a 15 s Postgres pause,
+                                  # the pgtest image and the observability profile images
+    steps:
+      # checkout unchanged
+      - name: Envoy contract checks (GATEWAY_CONTRACT §12, §13, §14)
+        run: gateway/envoy/ci/smoke.sh
+```
+
+`smoke.sh` already sources `smoke-p4.sh`; nothing else changes in the job. Phase 4 lines follow
+the `#### Phase 4` banner; the eight §14.15 [CI] items print as `RESULT p4-ci-1-…` to
+`RESULT p4-ci-8-…`. govulncheck v1.10.0 is the latest `golang.org/x/vuln` on the Go module
+proxy (published 2026-11-17); add it to VERSIONS.md if you keep the pin.
+
+Full-stack step (after 9.3 lands and the backend migration creates the §7 tables; add it to the
+`stack` job after "Build and start the stack"). It proves the parts of §14.14 that depend on
+the real Compose wiring rather than on the smoke stack:
+
+```yaml
+      - name: Phase 4 telemetry (full stack)
+        run: |
+          set -a; source .env; set +a
+          P=${COMPOSE_PROJECT_NAME:-apishield}
+          ./scripts/wait-healthy.sh 120
+          # check 3: only envoy (ro) and telemetry (rw) mount telemetry-socket
+          for c in $(docker compose ps -aq); do
+            docker inspect -f '{{.Name}} {{range .Mounts}}{{if eq .Name "'"$P"'_telemetry-socket"}}rw={{.RW}}{{end}}{{end}}' "$c"
+          done | grep 'rw=' | sort > /tmp/m
+          cat /tmp/m
+          test "$(cat /tmp/m)" = "/$P-envoy-1 rw=false"$'\n'"/$P-telemetry-1 rw=true"
+          # check 2: telemetry only on db
+          test "$(docker inspect -f '{{range $k, $v := .NetworkSettings.Networks}}{{$k}} {{end}}' "$(docker compose ps -q telemetry)")" = "${P}_db "
+          # TEL-11 on a seeded route: exactly one row whose request_id is the response header
+          rid=$(curl -sS -D - -o /dev/null -H 'Host: dev.storefront.acme.localhost' http://127.0.0.1:8080/v1/items \
+                | awk -F': ' 'tolower($1)=="x-request-id"{print $2}' | tr -d '\r')
+          for i in $(seq 1 40); do
+            n=$(docker compose exec -T postgres psql -U "${POSTGRES_USER:-postgres}" -d "$APISHIELD_DB" -At \
+                -c "SELECT count(*) FROM request_logs WHERE request_id = '$rid'")
+            [ "$n" = 1 ] && break; sleep 0.25
+          done
+          test "$n" = 1
+          # check 19: only the two read-only paths on 172.30.9.2:9902, from the observability network
+          o() { docker run --rm --network "${P}_observability" golang:1.27.4-trixie \
+                curl -sS -o /dev/null -w '%{http_code}' --max-time 5 "$@" || true; }
+          test "$(o http://172.30.9.2:9902/stats/prometheus)" = 200
+          test "$(o http://172.30.9.2:9902/telemetry/metrics)" = 200
+          test "$(o -X POST http://172.30.9.2:9902/quitquitquit)" = 404
+          test "$(o http://172.30.9.2:9902/config_dump)" = 404
+          # TEL-14: the role created by telemetry-db-init cannot read users (SQLSTATE 42501)
+          docker compose exec -T -e PGPASSWORD="$DB_TELEMETRY_PASSWORD" postgres \
+            psql -h 127.0.0.1 -U apishield_telemetry -d "$APISHIELD_DB" -v VERBOSITY=verbose \
+            -c 'SELECT 1 FROM users LIMIT 1' > /tmp/tel14 2>&1 && exit 1
+          grep -q 42501 /tmp/tel14
+```
+
+### 9.5 Deviations and notes for the architect
+
+1. **Probe subcommand.** §14.14 check 2 names `apishield-probe tcp-listeners --expect 0`. The
+   probe lives in `infrastructure/docker/probe/` (not mine), so the smoke reads
+   `/proc/net/{tcp,tcp6,udp,udp6}` and the receiver's own fds from a helper container in the
+   telemetry netns, exactly like the Phase 3 PS-03 check. Same assertion, no new binary.
+2. **`prometheus.yml`** adds `fallback_scrape_protocol: PrometheusText0.0.4` to both jobs.
+   Prometheus 3 fails a scrape whose Content-Type it cannot map; the fallback only applies then.
+   Smoke check 20 asserts both targets are `up`.
+3. **Stats on an unknown COMMIT outcome.** When COMMIT fails (`commit_unknown`), the batch's
+   stats delta is carried into the next transaction. If that COMMIT had in fact succeeded, the
+   carried counters are written twice (stats only, never `request_logs` rows). The contract does
+   not say which way to err; under-reporting loss seemed worse.
+4. **Smoke stack Postgres** is not hardened (tmpfs data, root entrypoint): it is CI-only, like
+   `smoke-init`. `smoke-db-init` is hardened and runs exactly the §14.9 SQL.
+5. **Grafana `read_only`** is [CI] item 8: the smoke first runs the §14.11 block as written and,
+   only if `/login` never answers, retries with `GF_LOG_MODE=console`, printing which one worked.
+6. **Checks 4–18 run in the stand-alone smoke stack**, not only in the CI stack job: the smoke
+   publishes its own environment P4 and inserts its `routes` rows (no backend needed). The
+   full-stack step in 9.4 adds the Compose-wiring checks.
