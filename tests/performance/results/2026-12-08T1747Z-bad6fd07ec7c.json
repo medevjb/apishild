@@ -1,0 +1,831 @@
+{
+  "run_id": "2026-12-08T1747Z-bad6fd07ec7c",
+  "commit": "bad6fd07ec7c358684fb995235d7d58189ff8cc8",
+  "started_at": "2026-12-08T17:47:44Z",
+  "k6_image": "grafana/k6:2.4.0",
+  "k6_version": "k6 v2.4.0 (commit/dd9395906d, go1.27.3, linux/amd64)",
+  "network": "edge",
+  "network_note": "k6 container on the compose edge network, calling envoy:8080 (no Docker port-forwarding hop)",
+  "raw_dir": "tests/performance/results/raw/2026-12-08T1747Z-bad6fd07ec7c",
+  "machine": {
+    "cpus": 4,
+    "cpu_model": "Intel(R) Xeon(R) 6975P-C",
+    "mem_total_mib": 15701,
+    "os": "Linux 7.0.0-1018-aws",
+    "docker_version": "28.0.4",
+    "compose_version": "2.38.2"
+  },
+  "load": {
+    "executor": "constant-arrival-rate",
+    "warmup": "15s",
+    "duration": "60s",
+    "method": "GET",
+    "path_upstream": "/v1/items"
+  },
+  "scenarios": {
+    "upstream_direct": {
+      "scenario": "upstream_direct",
+      "gating": true,
+      "rate": 200,
+      "measure_seconds": 60,
+      "k6_exit_code": 0,
+      "thresholds_passed": true,
+      "requests": 12001,
+      "statuses": {
+        "200": 12001
+      },
+      "dropped_iterations": 0,
+      "throughput_rps": 200,
+      "observed_span_seconds": 60,
+      "error_rate": 0,
+      "latency_ms": {
+        "p50": 0.175,
+        "p95": 0.242,
+        "p99": 0.391,
+        "mean": 0.181,
+        "max": 2.141
+      },
+      "bytes_received_per_request": 345,
+      "bytes_sent_per_request": 86,
+      "docker_stats": {
+        "samples": 140,
+        "containers": {
+          "apishield-telemetry-1": {
+            "snapshots": 10,
+            "cpu_percent_mean": 0,
+            "cpu_percent_max": 0.3,
+            "mem_mib_max": 8.2
+          },
+          "apishield-envoy-1": {
+            "snapshots": 10,
+            "cpu_percent_mean": 0.2,
+            "cpu_percent_max": 0.2,
+            "mem_mib_max": 18
+          },
+          "apishield-dashboard-1": {
+            "snapshots": 10,
+            "cpu_percent_mean": 1.1,
+            "cpu_percent_max": 10.7,
+            "mem_mib_max": 58.3
+          },
+          "apishield-scheduler-1": {
+            "snapshots": 10,
+            "cpu_percent_mean": 0.4,
+            "cpu_percent_max": 0.6,
+            "mem_mib_max": 70.4
+          },
+          "apishield-backend-1": {
+            "snapshots": 10,
+            "cpu_percent_mean": 0,
+            "cpu_percent_max": 0,
+            "mem_mib_max": 57.5
+          },
+          "apishield-horizon-1": {
+            "snapshots": 10,
+            "cpu_percent_mean": 0.2,
+            "cpu_percent_max": 0.3,
+            "mem_mib_max": 179
+          },
+          "apishield-policy-1": {
+            "snapshots": 10,
+            "cpu_percent_mean": 0.5,
+            "cpu_percent_max": 2.3,
+            "mem_mib_max": 4.5
+          },
+          "apishield-upstream-webhook-1": {
+            "snapshots": 10,
+            "cpu_percent_mean": 0.5,
+            "cpu_percent_max": 2.4,
+            "mem_mib_max": 2.5
+          },
+          "apishield-upstream-rest-b-1": {
+            "snapshots": 10,
+            "cpu_percent_mean": 0.5,
+            "cpu_percent_max": 2.4,
+            "mem_mib_max": 2.4
+          },
+          "apishield-postgres-1": {
+            "snapshots": 10,
+            "cpu_percent_mean": 0.9,
+            "cpu_percent_max": 4.1,
+            "mem_mib_max": 45.9
+          },
+          "apishield-upstream-rest-a-1": {
+            "snapshots": 10,
+            "cpu_percent_mean": 3.2,
+            "cpu_percent_max": 5.3,
+            "mem_mib_max": 8.8
+          },
+          "apishield-redis-1": {
+            "snapshots": 10,
+            "cpu_percent_mean": 0.7,
+            "cpu_percent_max": 2.4,
+            "mem_mib_max": 7
+          },
+          "apishield-upstream-graphql-1": {
+            "snapshots": 10,
+            "cpu_percent_mean": 0.2,
+            "cpu_percent_max": 2.3,
+            "mem_mib_max": 2.5
+          },
+          "apishield-bench-k6": {
+            "snapshots": 10,
+            "cpu_percent_mean": 8,
+            "cpu_percent_max": 9,
+            "mem_mib_max": 27.1
+          }
+        }
+      }
+    },
+    "open": {
+      "scenario": "open",
+      "gating": true,
+      "rate": 200,
+      "measure_seconds": 60,
+      "k6_exit_code": 0,
+      "thresholds_passed": true,
+      "requests": 12001,
+      "statuses": {
+        "200": 12001
+      },
+      "dropped_iterations": 0,
+      "throughput_rps": 200,
+      "observed_span_seconds": 60,
+      "error_rate": 0,
+      "latency_ms": {
+        "p50": 0.435,
+        "p95": 0.619,
+        "p99": 0.785,
+        "mean": 0.452,
+        "max": 3.224
+      },
+      "bytes_received_per_request": 416,
+      "bytes_sent_per_request": 106,
+      "docker_stats": {
+        "samples": 140,
+        "containers": {
+          "apishield-telemetry-1": {
+            "snapshots": 10,
+            "cpu_percent_mean": 0.7,
+            "cpu_percent_max": 0.9,
+            "mem_mib_max": 18.3
+          },
+          "apishield-envoy-1": {
+            "snapshots": 10,
+            "cpu_percent_mean": 5.4,
+            "cpu_percent_max": 6.3,
+            "mem_mib_max": 20.8
+          },
+          "apishield-dashboard-1": {
+            "snapshots": 10,
+            "cpu_percent_mean": 1.7,
+            "cpu_percent_max": 11,
+            "mem_mib_max": 49.3
+          },
+          "apishield-scheduler-1": {
+            "snapshots": 10,
+            "cpu_percent_mean": 0.5,
+            "cpu_percent_max": 0.6,
+            "mem_mib_max": 70.5
+          },
+          "apishield-backend-1": {
+            "snapshots": 10,
+            "cpu_percent_mean": 0,
+            "cpu_percent_max": 0,
+            "mem_mib_max": 57.6
+          },
+          "apishield-horizon-1": {
+            "snapshots": 10,
+            "cpu_percent_mean": 2.6,
+            "cpu_percent_max": 13.7,
+            "mem_mib_max": 178.3
+          },
+          "apishield-policy-1": {
+            "snapshots": 10,
+            "cpu_percent_mean": 0.7,
+            "cpu_percent_max": 2.4,
+            "mem_mib_max": 4.3
+          },
+          "apishield-upstream-webhook-1": {
+            "snapshots": 10,
+            "cpu_percent_mean": 0.7,
+            "cpu_percent_max": 2.4,
+            "mem_mib_max": 2.6
+          },
+          "apishield-upstream-rest-b-1": {
+            "snapshots": 10,
+            "cpu_percent_mean": 0.6,
+            "cpu_percent_max": 2.4,
+            "mem_mib_max": 2.4
+          },
+          "apishield-postgres-1": {
+            "snapshots": 10,
+            "cpu_percent_mean": 1.6,
+            "cpu_percent_max": 4.6,
+            "mem_mib_max": 53.8
+          },
+          "apishield-upstream-rest-a-1": {
+            "snapshots": 10,
+            "cpu_percent_mean": 3.1,
+            "cpu_percent_max": 4.8,
+            "mem_mib_max": 8.7
+          },
+          "apishield-redis-1": {
+            "snapshots": 10,
+            "cpu_percent_mean": 0.9,
+            "cpu_percent_max": 2.4,
+            "mem_mib_max": 7.1
+          },
+          "apishield-upstream-graphql-1": {
+            "snapshots": 10,
+            "cpu_percent_mean": 0.2,
+            "cpu_percent_max": 2.2,
+            "mem_mib_max": 2.6
+          },
+          "apishield-bench-k6": {
+            "snapshots": 10,
+            "cpu_percent_mean": 8.1,
+            "cpu_percent_max": 9.4,
+            "mem_mib_max": 28.1
+          }
+        }
+      }
+    },
+    "api_key": {
+      "scenario": "api_key",
+      "gating": true,
+      "rate": 200,
+      "measure_seconds": 60,
+      "k6_exit_code": 0,
+      "thresholds_passed": true,
+      "requests": 12001,
+      "statuses": {
+        "200": 12001
+      },
+      "dropped_iterations": 0,
+      "throughput_rps": 200,
+      "observed_span_seconds": 60,
+      "error_rate": 0,
+      "latency_ms": {
+        "p50": 0.824,
+        "p95": 1.072,
+        "p99": 1.34,
+        "mean": 0.853,
+        "max": 7.278
+      },
+      "bytes_received_per_request": 416,
+      "bytes_sent_per_request": 185,
+      "docker_stats": {
+        "samples": 140,
+        "containers": {
+          "apishield-telemetry-1": {
+            "snapshots": 10,
+            "cpu_percent_mean": 1,
+            "cpu_percent_max": 3.5,
+            "mem_mib_max": 18.6
+          },
+          "apishield-envoy-1": {
+            "snapshots": 10,
+            "cpu_percent_mean": 9.1,
+            "cpu_percent_max": 10.1,
+            "mem_mib_max": 21.5
+          },
+          "apishield-dashboard-1": {
+            "snapshots": 10,
+            "cpu_percent_mean": 2.2,
+            "cpu_percent_max": 11.2,
+            "mem_mib_max": 48.8
+          },
+          "apishield-scheduler-1": {
+            "snapshots": 10,
+            "cpu_percent_mean": 0.5,
+            "cpu_percent_max": 0.6,
+            "mem_mib_max": 70.7
+          },
+          "apishield-backend-1": {
+            "snapshots": 10,
+            "cpu_percent_mean": 0,
+            "cpu_percent_max": 0,
+            "mem_mib_max": 57.6
+          },
+          "apishield-horizon-1": {
+            "snapshots": 10,
+            "cpu_percent_mean": 1.8,
+            "cpu_percent_max": 13.7,
+            "mem_mib_max": 182.4
+          },
+          "apishield-policy-1": {
+            "snapshots": 10,
+            "cpu_percent_mean": 6.8,
+            "cpu_percent_max": 9.4,
+            "mem_mib_max": 9.2
+          },
+          "apishield-upstream-webhook-1": {
+            "snapshots": 10,
+            "cpu_percent_mean": 0.4,
+            "cpu_percent_max": 2.1,
+            "mem_mib_max": 2.6
+          },
+          "apishield-upstream-rest-b-1": {
+            "snapshots": 10,
+            "cpu_percent_mean": 0.4,
+            "cpu_percent_max": 2.3,
+            "mem_mib_max": 2.5
+          },
+          "apishield-postgres-1": {
+            "snapshots": 10,
+            "cpu_percent_mean": 1.5,
+            "cpu_percent_max": 4.6,
+            "mem_mib_max": 69.6
+          },
+          "apishield-upstream-rest-a-1": {
+            "snapshots": 10,
+            "cpu_percent_mean": 2.9,
+            "cpu_percent_max": 4.8,
+            "mem_mib_max": 9
+          },
+          "apishield-redis-1": {
+            "snapshots": 10,
+            "cpu_percent_mean": 1.5,
+            "cpu_percent_max": 3.2,
+            "mem_mib_max": 6.9
+          },
+          "apishield-upstream-graphql-1": {
+            "snapshots": 10,
+            "cpu_percent_mean": 0.2,
+            "cpu_percent_max": 2,
+            "mem_mib_max": 2.6
+          },
+          "apishield-bench-k6": {
+            "snapshots": 10,
+            "cpu_percent_mean": 8.2,
+            "cpu_percent_max": 9.4,
+            "mem_mib_max": 28.6
+          }
+        }
+      }
+    },
+    "jwt": {
+      "scenario": "jwt",
+      "gating": true,
+      "rate": 200,
+      "measure_seconds": 60,
+      "k6_exit_code": 0,
+      "thresholds_passed": true,
+      "requests": 12001,
+      "statuses": {
+        "200": 12001
+      },
+      "dropped_iterations": 0,
+      "throughput_rps": 200,
+      "observed_span_seconds": 60,
+      "error_rate": 0,
+      "latency_ms": {
+        "p50": 0.492,
+        "p95": 0.681,
+        "p99": 0.873,
+        "mean": 0.515,
+        "max": 3.181
+      },
+      "bytes_received_per_request": 416,
+      "bytes_sent_per_request": 726,
+      "docker_stats": {
+        "samples": 140,
+        "containers": {
+          "apishield-telemetry-1": {
+            "snapshots": 10,
+            "cpu_percent_mean": 0.8,
+            "cpu_percent_max": 1.1,
+            "mem_mib_max": 19
+          },
+          "apishield-envoy-1": {
+            "snapshots": 10,
+            "cpu_percent_mean": 6.6,
+            "cpu_percent_max": 7.6,
+            "mem_mib_max": 21.5
+          },
+          "apishield-dashboard-1": {
+            "snapshots": 10,
+            "cpu_percent_mean": 0,
+            "cpu_percent_max": 0,
+            "mem_mib_max": 49
+          },
+          "apishield-scheduler-1": {
+            "snapshots": 10,
+            "cpu_percent_mean": 0.5,
+            "cpu_percent_max": 0.6,
+            "mem_mib_max": 70.7
+          },
+          "apishield-backend-1": {
+            "snapshots": 10,
+            "cpu_percent_mean": 0,
+            "cpu_percent_max": 0,
+            "mem_mib_max": 57.6
+          },
+          "apishield-horizon-1": {
+            "snapshots": 10,
+            "cpu_percent_mean": 0.2,
+            "cpu_percent_max": 0.3,
+            "mem_mib_max": 178.5
+          },
+          "apishield-policy-1": {
+            "snapshots": 10,
+            "cpu_percent_mean": 0.7,
+            "cpu_percent_max": 2.3,
+            "mem_mib_max": 8.5
+          },
+          "apishield-upstream-webhook-1": {
+            "snapshots": 10,
+            "cpu_percent_mean": 0.4,
+            "cpu_percent_max": 2,
+            "mem_mib_max": 2.6
+          },
+          "apishield-upstream-rest-b-1": {
+            "snapshots": 10,
+            "cpu_percent_mean": 0.6,
+            "cpu_percent_max": 2.1,
+            "mem_mib_max": 2.5
+          },
+          "apishield-postgres-1": {
+            "snapshots": 10,
+            "cpu_percent_mean": 2.4,
+            "cpu_percent_max": 7.8,
+            "mem_mib_max": 73.1
+          },
+          "apishield-upstream-rest-a-1": {
+            "snapshots": 10,
+            "cpu_percent_mean": 3.1,
+            "cpu_percent_max": 4.9,
+            "mem_mib_max": 8.6
+          },
+          "apishield-redis-1": {
+            "snapshots": 10,
+            "cpu_percent_mean": 0.9,
+            "cpu_percent_max": 2.4,
+            "mem_mib_max": 6.9
+          },
+          "apishield-upstream-graphql-1": {
+            "snapshots": 10,
+            "cpu_percent_mean": 0.4,
+            "cpu_percent_max": 2,
+            "mem_mib_max": 2.8
+          },
+          "apishield-bench-k6": {
+            "snapshots": 10,
+            "cpu_percent_mean": 7.7,
+            "cpu_percent_max": 8.8,
+            "mem_mib_max": 28.1
+          }
+        }
+      }
+    },
+    "rate_limit": {
+      "scenario": "rate_limit",
+      "gating": true,
+      "rate": 50,
+      "measure_seconds": 20,
+      "rl_limit": 300,
+      "rl_window_seconds": 60,
+      "k6_exit_code": 0,
+      "thresholds_passed": true,
+      "requests": 1001,
+      "statuses": {
+        "200": 300,
+        "429": 701
+      },
+      "dropped_iterations": 0,
+      "throughput_rps": 50,
+      "observed_span_seconds": 20,
+      "error_rate": 0,
+      "latency_ms": {
+        "p50": 1.061,
+        "p95": 1.469,
+        "p99": 1.875,
+        "mean": 1.101,
+        "max": 3.097
+      },
+      "bytes_received_per_request": 343.2,
+      "bytes_sent_per_request": 187,
+      "rate_limit": {
+        "rl_ok": 300,
+        "rl_429": 701,
+        "rl_other": 0,
+        "rl_bad_retry_after": 0,
+        "limit": 300,
+        "window_seconds": 60
+      },
+      "docker_stats": {
+        "samples": 70,
+        "containers": {
+          "apishield-telemetry-1": {
+            "snapshots": 5,
+            "cpu_percent_mean": 0.2,
+            "cpu_percent_max": 0.4,
+            "mem_mib_max": 18
+          },
+          "apishield-envoy-1": {
+            "snapshots": 5,
+            "cpu_percent_mean": 2.7,
+            "cpu_percent_max": 4.9,
+            "mem_mib_max": 21.1
+          },
+          "apishield-dashboard-1": {
+            "snapshots": 5,
+            "cpu_percent_mean": 0,
+            "cpu_percent_max": 0,
+            "mem_mib_max": 49.7
+          },
+          "apishield-scheduler-1": {
+            "snapshots": 5,
+            "cpu_percent_mean": 0.6,
+            "cpu_percent_max": 0.6,
+            "mem_mib_max": 70.5
+          },
+          "apishield-backend-1": {
+            "snapshots": 5,
+            "cpu_percent_mean": 0.9,
+            "cpu_percent_max": 4.5,
+            "mem_mib_max": 57.4
+          },
+          "apishield-horizon-1": {
+            "snapshots": 5,
+            "cpu_percent_mean": 5.4,
+            "cpu_percent_max": 13.3,
+            "mem_mib_max": 178.5
+          },
+          "apishield-policy-1": {
+            "snapshots": 5,
+            "cpu_percent_mean": 1.7,
+            "cpu_percent_max": 5,
+            "mem_mib_max": 8.6
+          },
+          "apishield-upstream-webhook-1": {
+            "snapshots": 5,
+            "cpu_percent_mean": 0.4,
+            "cpu_percent_max": 2,
+            "mem_mib_max": 2.6
+          },
+          "apishield-upstream-rest-b-1": {
+            "snapshots": 5,
+            "cpu_percent_mean": 0.4,
+            "cpu_percent_max": 2,
+            "mem_mib_max": 2.5
+          },
+          "apishield-postgres-1": {
+            "snapshots": 5,
+            "cpu_percent_mean": 2.9,
+            "cpu_percent_max": 9.1,
+            "mem_mib_max": 74.6
+          },
+          "apishield-upstream-rest-a-1": {
+            "snapshots": 5,
+            "cpu_percent_mean": 0.9,
+            "cpu_percent_max": 2,
+            "mem_mib_max": 8.2
+          },
+          "apishield-redis-1": {
+            "snapshots": 5,
+            "cpu_percent_mean": 1,
+            "cpu_percent_max": 2.9,
+            "mem_mib_max": 6.9
+          },
+          "apishield-upstream-graphql-1": {
+            "snapshots": 5,
+            "cpu_percent_mean": 0,
+            "cpu_percent_max": 0,
+            "mem_mib_max": 2.8
+          },
+          "apishield-bench-k6": {
+            "snapshots": 5,
+            "cpu_percent_mean": 3.2,
+            "cpu_percent_max": 9.4,
+            "mem_mib_max": 35.7
+          }
+        }
+      }
+    },
+    "open_experiment": {
+      "scenario": "open_experiment",
+      "gating": false,
+      "rate": 1000,
+      "measure_seconds": 30,
+      "k6_exit_code": 0,
+      "thresholds_passed": true,
+      "requests": 30001,
+      "statuses": {
+        "200": 30001
+      },
+      "dropped_iterations": 0,
+      "throughput_rps": 1000,
+      "observed_span_seconds": 30,
+      "error_rate": 0,
+      "latency_ms": {
+        "p50": 0.356,
+        "p95": 0.518,
+        "p99": 1.02,
+        "mean": 0.383,
+        "max": 6.037
+      },
+      "bytes_received_per_request": 416,
+      "bytes_sent_per_request": 106,
+      "docker_stats": {
+        "samples": 84,
+        "containers": {
+          "apishield-telemetry-1": {
+            "snapshots": 6,
+            "cpu_percent_mean": 2.5,
+            "cpu_percent_max": 5.2,
+            "mem_mib_max": 19.4
+          },
+          "apishield-envoy-1": {
+            "snapshots": 6,
+            "cpu_percent_mean": 18.1,
+            "cpu_percent_max": 24.4,
+            "mem_mib_max": 23.6
+          },
+          "apishield-dashboard-1": {
+            "snapshots": 6,
+            "cpu_percent_mean": 1.9,
+            "cpu_percent_max": 11.2,
+            "mem_mib_max": 49.1
+          },
+          "apishield-scheduler-1": {
+            "snapshots": 6,
+            "cpu_percent_mean": 5.3,
+            "cpu_percent_max": 29.4,
+            "mem_mib_max": 70.5
+          },
+          "apishield-backend-1": {
+            "snapshots": 6,
+            "cpu_percent_mean": 0,
+            "cpu_percent_max": 0,
+            "mem_mib_max": 57.3
+          },
+          "apishield-horizon-1": {
+            "snapshots": 6,
+            "cpu_percent_mean": 0.2,
+            "cpu_percent_max": 0.2,
+            "mem_mib_max": 178.3
+          },
+          "apishield-policy-1": {
+            "snapshots": 6,
+            "cpu_percent_mean": 0,
+            "cpu_percent_max": 0,
+            "mem_mib_max": 8.2
+          },
+          "apishield-upstream-webhook-1": {
+            "snapshots": 6,
+            "cpu_percent_mean": 0,
+            "cpu_percent_max": 0,
+            "mem_mib_max": 2.6
+          },
+          "apishield-upstream-rest-b-1": {
+            "snapshots": 6,
+            "cpu_percent_mean": 0,
+            "cpu_percent_max": 0,
+            "mem_mib_max": 2.6
+          },
+          "apishield-postgres-1": {
+            "snapshots": 6,
+            "cpu_percent_mean": 1.5,
+            "cpu_percent_max": 2.5,
+            "mem_mib_max": 94.6
+          },
+          "apishield-upstream-rest-a-1": {
+            "snapshots": 6,
+            "cpu_percent_mean": 8,
+            "cpu_percent_max": 10.6,
+            "mem_mib_max": 8.5
+          },
+          "apishield-redis-1": {
+            "snapshots": 6,
+            "cpu_percent_mean": 0.3,
+            "cpu_percent_max": 0.5,
+            "mem_mib_max": 6.9
+          },
+          "apishield-upstream-graphql-1": {
+            "snapshots": 6,
+            "cpu_percent_mean": 0.3,
+            "cpu_percent_max": 2,
+            "mem_mib_max": 2.9
+          },
+          "apishield-bench-k6": {
+            "snapshots": 6,
+            "cpu_percent_mean": 25.1,
+            "cpu_percent_max": 34.8,
+            "mem_mib_max": 57.4
+          }
+        }
+      }
+    },
+    "open_telemetry_stopped": {
+      "scenario": "open_telemetry_stopped",
+      "gating": true,
+      "rate": 200,
+      "measure_seconds": 60,
+      "k6_exit_code": 0,
+      "thresholds_passed": true,
+      "requests": 12001,
+      "statuses": {
+        "200": 12001
+      },
+      "dropped_iterations": 0,
+      "throughput_rps": 200,
+      "observed_span_seconds": 60,
+      "error_rate": 0,
+      "latency_ms": {
+        "p50": 0.434,
+        "p95": 0.714,
+        "p99": 0.922,
+        "mean": 0.461,
+        "max": 3.851
+      },
+      "bytes_received_per_request": 416,
+      "bytes_sent_per_request": 106,
+      "docker_stats": {
+        "samples": 130,
+        "containers": {
+          "apishield-envoy-1": {
+            "snapshots": 10,
+            "cpu_percent_mean": 5.8,
+            "cpu_percent_max": 8.3,
+            "mem_mib_max": 24
+          },
+          "apishield-dashboard-1": {
+            "snapshots": 10,
+            "cpu_percent_mean": 1.2,
+            "cpu_percent_max": 11.8,
+            "mem_mib_max": 49.1
+          },
+          "apishield-scheduler-1": {
+            "snapshots": 10,
+            "cpu_percent_mean": 0.5,
+            "cpu_percent_max": 0.6,
+            "mem_mib_max": 70.5
+          },
+          "apishield-backend-1": {
+            "snapshots": 10,
+            "cpu_percent_mean": 0,
+            "cpu_percent_max": 0,
+            "mem_mib_max": 57.3
+          },
+          "apishield-horizon-1": {
+            "snapshots": 10,
+            "cpu_percent_mean": 1.1,
+            "cpu_percent_max": 7.4,
+            "mem_mib_max": 215.3
+          },
+          "apishield-policy-1": {
+            "snapshots": 10,
+            "cpu_percent_mean": 0,
+            "cpu_percent_max": 0,
+            "mem_mib_max": 8.2
+          },
+          "apishield-upstream-webhook-1": {
+            "snapshots": 10,
+            "cpu_percent_mean": 0,
+            "cpu_percent_max": 0,
+            "mem_mib_max": 2.6
+          },
+          "apishield-upstream-rest-b-1": {
+            "snapshots": 10,
+            "cpu_percent_mean": 0,
+            "cpu_percent_max": 0,
+            "mem_mib_max": 2.6
+          },
+          "apishield-postgres-1": {
+            "snapshots": 10,
+            "cpu_percent_mean": 0.1,
+            "cpu_percent_max": 0.4,
+            "mem_mib_max": 94.4
+          },
+          "apishield-upstream-rest-a-1": {
+            "snapshots": 10,
+            "cpu_percent_mean": 2.4,
+            "cpu_percent_max": 2.8,
+            "mem_mib_max": 9.2
+          },
+          "apishield-redis-1": {
+            "snapshots": 10,
+            "cpu_percent_mean": 0.5,
+            "cpu_percent_max": 2.3,
+            "mem_mib_max": 7
+          },
+          "apishield-upstream-graphql-1": {
+            "snapshots": 10,
+            "cpu_percent_mean": 0,
+            "cpu_percent_max": 0,
+            "mem_mib_max": 2.9
+          },
+          "apishield-bench-k6": {
+            "snapshots": 10,
+            "cpu_percent_mean": 7.9,
+            "cpu_percent_max": 9.2,
+            "mem_mib_max": 27.8
+          }
+        }
+      }
+    }
+  },
+  "correctness_passed": true
+}

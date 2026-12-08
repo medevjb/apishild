@@ -6,7 +6,7 @@ It is a portfolio project that runs on a laptop with Docker Compose. There is no
 
 > **Not affiliated with Cloudflare.** "APIShield" is a project name. This project is not affiliated with, endorsed by or related to Cloudflare or its "API Shield" product (see [NOTICE](NOTICE)).
 
-**Status:** Phases 0–4 are complete and their gates passed in CI; Phase 5 (hardening and portfolio release) is in progress. [docs/PROGRESS.md](docs/PROGRESS.md) is the record of what works, with evidence, and what does not.
+**Status:** Phases 0–4 are complete and their gates passed in CI. Phase 5 (hardening and portfolio release) is implemented and green in CI, awaiting the owner's gate review. [docs/PROGRESS.md](docs/PROGRESS.md) is the record of what works, with evidence, and what does not.
 
 ## Contents
 - [Features](#features)
@@ -84,7 +84,7 @@ The data plane never queries PostgreSQL per request. Envoy, the policy service a
 
 ## Screenshots
 
-Captured from the running stack in CI (files are added under `docs/screenshots/`):
+Captured from the running stack by `tests/e2e/specs/zz-screenshots.spec.ts` in CI run 48122041621 (all 60 images are in that run's `screenshots` artifact):
 
 | | |
 |---|---|
@@ -158,9 +158,10 @@ See [docs/BENCHMARKS.md](docs/BENCHMARKS.md). No performance figures are stated 
 ## Known limitations
 
 Condensed from [docs/PROGRESS.md](docs/PROGRESS.md):
-- The Phase 1–4 gates were proven on GitHub's Ubuntu runner; `make up` / `make demo` on the owner's Mac had not been run when Phase 4 closed.
+- Every gate was proven on GitHub's Ubuntu runner; `make up` / `make demo` have not yet been run on the owner's Mac (OrbStack not installed).
 - Log entries produced while the telemetry receiver is down are lost (counted, not re-delivered).
-- No gateway request-body size limit yet; only upstream limits apply (Phase 5 hardening item).
+- Request bodies are capped at 10 MiB gateway-wide; per-route limits are not configurable yet. A body without Content-Length is buffered (up to 10 MiB) before it is forwarded.
+- Behind Docker's port forwarding every browser shares one client IP, so per-IP login limits are shared by all local users (a per-email limit also applies).
 - Rate limiting uses fixed windows: up to twice the limit can pass across a window boundary.
 - Percentiles are histogram bucket estimates (24 fixed bounds from 0.25 ms to 30 s).
 - Health-check failover at runtime has local evidence only; no CI job stops an upstream yet.

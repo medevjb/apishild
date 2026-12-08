@@ -1,6 +1,67 @@
 # Progress
 
-## Current phase: 4 — protocols and observability (V1 feature-complete)
+## Current phase: 5 — hardening and portfolio release
+
+**Gate verdict: PASS in CI; awaiting owner review.** Every Phase 5 gate item is proven on GitHub's Ubuntu runner against the full Compose stack, the stand-alone gateway smoke stack and the new k6 benchmark job: run [48122041621](https://github.com/medevjb/apishild/actions/runs/48122041621) (commit bad6fd0), 19/19 jobs green including `ci-success`. The hardening code was first green in run 48119309124 (3c95c3a); bad6fd0 adds only a chart-label fix and docs. OrbStack is still not installed on the owner's Mac, so `make up` / `make demo` / `make bench` remain unrun locally. Nothing was deployed or published anywhere except the `origin` repository.
+
+Last updated: 2026-12-08. Owner decisions this phase (2026-12-06): keep the name "APIShield" with a Cloudflare non-affiliation note; license Apache-2.0 (ADR-0013 accepted); delete the Laravel Boost files.
+
+### Phase 5 gate (PRD §11)
+| Gate item | Evidence | Result |
+|---|---|---|
+| Lint, typecheck, build and tests all pass | Run 48122041621: Pint + Larastan level 8; Pest 611 passed, 3 skipped (the live-gateway group, which runs in `gateway-smoke`); dashboard ESLint, `tsc`, Vitest 365 passed, `next build`, `api:check`; Go vet/test for all five modules (policy, telemetry, the example upstream, the Envoy launcher, the probe), `govulncheck` "No vulnerabilities found" for policy and telemetry; gateway smoke 144 PASS lines (Phases 2–5); Playwright 35 passed, 29 skipped (28 in the mobile project, which skips the API-heavy specs as before, and the opt-in video spec) | Pass |
+| Integration and E2E suite | Playwright gate specs for Phases 1–4 plus `zz-screenshots.spec.ts` against the real stack; new smoke-p5 (body cap, timeouts, request smuggling, reserved headers); new Pest suites: real-TLS JWKS transport (`JwksTransportTest`), forked 20-process login race, list query-count, policy-update re-check, Horizon role matrix | Pass |
+| Static analysis and dependency audit | Larastan level 8, ESLint, `tsc`, `go vet`, `govulncheck`; `composer audit` and `npm audit`: no advisories; Envoy v1.40.2 / Go 1.27.4 / Go modules re-checked against upstream releases (docs/VERSIONS.md "Phase 5 re-check") | Pass |
+| Security review | `tests/security/REVIEW-phase5.md`: 9 findings (1 High, 2 Medium, 4 Low, 2 Info). Fixed and tested: P5-01 to P5-08 and the debug defaults of P5-09; image digest pinning (rest of P5-09) deferred. Decisions in ADR-0018 | Pass (1 deferred) |
+| Profile and benchmark | CI job `stack / k6 benchmark`, three runs, all correctness thresholds green; [docs/BENCHMARKS.md](BENCHMARKS.md) quotes only CI output: machine, versions, payload size, concurrency, gateway vs direct-upstream baseline, throughput, error rate, p50/p95/p99, `docker stats` peaks; rate limit exact (300 × 200, 701 × 429); 1000 req/s run as an experiment, not a promise | Pass |
+| README, diagrams, local installation | README rewritten (non-affiliation note, features with honest scope, Mermaid architecture, quick start, commands, limitations); new docs/ARCHITECTURE.md (component, network/volume and three sequence diagrams), docs/TESTING.md, docs/THIRD_PARTY_LICENSES.md; LOCAL_STARTUP.md rewritten for Phases 3–4; SECURITY.md updated; every path and `make` target in them was checked to exist | Pass |
+| Demo screenshots / GIF | 60 full-page screenshots (every page, dark and light, 1440 and 390 px; Overview and Analytics also 1280 and 768) from the real stack in the run's `screenshots` artifact; 7 are committed in `docs/screenshots/`. No secrets in any image (the spec reveals no key). **No GIF:** the opt-in video spec (`E2E_VIDEO=1`) has not been run in CI | Screenshots pass; GIF not produced |
+| ADRs and limitations | ADR-0013 accepted (license), ADR-0018 (Phase 5 hardening) added; GATEWAY_CONTRACT §15; API.md throttle table; openapi 429 responses; limitations below | Pass |
+| Reproducible test fixtures | Seeders (two tenants, demo issuer with a public-only key generated at seed time); `scripts/demo-traffic.sh` (`make demo`) and `tests/performance/setup.mjs` build state through the real API, never the database; CI demo step: 28 requests sent → 28 rows logged | Pass |
+| git diff reviewed | Each agent branch was reviewed before merge (security review, gateway, backend, dashboard, QA, docs); integration problems found in review were fixed (see below) | Pass |
+| No deployment or remote publishing | `deploy-ssh.yml` still not wired; only `git push` to `origin` | Pass |
+
+### Security checks proven in CI (new in Phase 5)
+- AUTH-10: six failed logins for one email, each with a different forged `X-Forwarded-For` / `X-Real-IP` / `Forwarded`, through the dashboard (`:3000`) and straight to the API (`:8000`): `422 422 422 422 422 429` on both.
+- Body cap (smoke P5-01..07): Content-Length over 10 MiB → 413 before any body is read, logged with status 413; at the cap forwarded; Content-Length bodies stream (the upstream's own 413 arrives first); chunked bodies over the cap → 413; a 64 KiB body arrives byte-identical both ways; a Content-Length beyond int64 → 400.
+- Timeouts: incomplete headers → 408 at 10 s; a drip-fed body → 408 at 120 s; a 5 s slow response still succeeds.
+- Request smuggling (GW-SMUG-01/02/03/05): CL+TE, conflicting Content-Length, unknown/stacked codings, bad chunk size, NUL in a header → answered by the gateway, never by an upstream.
+- No `x-envoy-*` header reaches an upstream (P5-08); Phase 2–4 reserved-header checks now strict.
+- The 22 negated CI checks (published ports, volume/network isolation, DB role separation, canary absence) now actually fail their step (`|| exit 1`; a bare `! cmd` never trips bash errexit). Only the scheduler joins the new `egress` network.
+- Canary absent from 301,167 bytes of database data and 561 log lines.
+
+### Problems found and fixed during Phase 5
+- The disk filled during the first agent launch; six merged Phase 3/4 worktrees (2.1 GB) were removed and the agents restarted.
+- 22 CI isolation assertions could never fail (bash `!` and errexit). Fixed; all hold.
+- `scripts/setup-secrets.sh` rotated the telemetry and Grafana passwords when upgrading a pre-Phase-3 `.env`. Fixed and tested in a scratch directory. `make demo` ignored `GATEWAY_PORT` from `.env`; fixed.
+- The scheduler could not reach the internet, so the 15-minute JWKS refresh always failed (P5-04); it now has its own `egress` network.
+- The backend trusted forwarding headers from the whole dashboard subnet, which included requests to the published `:8000`. Now only the dashboard's fixed address 172.30.1.250 is trusted (AUTH-10 proves both ports).
+- The screenshot spec hit the 300/min management API limit (run 48112444649); it now waits out the window instead of failing.
+- The analytics status-class chart hid some labels (seen in a CI screenshot); fixed and re-checked in the next run's screenshot.
+- `apps/backend/composer.json` declared MIT; now Apache-2.0.
+
+### Known limitations after Phase 5
+- No local `make up` / `make demo` / `make bench` evidence until OrbStack is installed on the owner's Mac.
+- No demo GIF: the video spec exists but has not been run.
+- Images are pinned by tag, not by digest (P5-09, T-SUP-01).
+- Behind Docker's userland port proxy every browser has the same client IP (the bridge gateway): it cannot be forged, but per-IP limits are shared by all local users. The per-email login limit (10 / 15 min) can lock a known account for up to 15 minutes.
+- Every dashboard page now renders per request (nonce CSP is incompatible with prerendered shells; ADR-0018). `style-src` still allows `'unsafe-inline'`. CSP was checked in Chromium only.
+- Gateway: concurrent chunked uploads can each hold up to 10 MiB (no overload-manager heap action); an oversized browser request gets a 413 without CORS headers; per-route body limits need a renderer change.
+- Possible flaky test: one `RbacMatrixTest` failure under heavy local load, not reproduced in later local runs or in CI. To be watched, not hidden.
+- Laravel's limiter can let one or two extra attempts through on a counter's first hits in a narrow race (test asserts "at most 5").
+- The `scheduler` container shows 26–31 % of a CPU in several benchmark snapshots regardless of load; not investigated yet.
+- Rare request-log filter combinations (e.g. method + duration over 7 days) do a full scan: about 60 ms at 1M rows, measured locally.
+- Licenses for owner review (docs/THIRD_PARTY_LICENSES.md): Grafana and k6 are AGPL-3.0 (optional profile / benchmark only, unmodified, separate containers); Redis 8 is RSALv2/SSPLv1/AGPLv3; sharp/libvips (LGPL) may be in the dashboard image.
+- Carried over from Phase 4: telemetry entries lost while the receiver is down (counted); bucketed percentiles; fixed-window bursts; GW-KEY-05, N-hop XFF and secret references deferred; observability profile not run in the full stack; dashboard gaps (no consumer name, path search or live tail; presets-only time ranges).
+
+### Next
+The project is V1-complete. Phase 6 (optional V2/V3 modules) starts only on owner instruction, one module at a time (PRD §11).
+
+---
+
+# Phase 4 record
+
+## Phase 4 — protocols and observability (V1 feature-complete)
 
 **Gate verdict: PASS in CI; local check pending.** Every Phase 4 gate item is proven against the full Compose stack (Envoy v1.40.2, the Go policy service and the new Go telemetry receiver, Postgres, Redis, Laravel, Next.js) and the stand-alone gateway smoke stack on GitHub's Ubuntu runner: run 47638625840 (commit e79e86c), 18/18 jobs green including `ci-success`. OrbStack is still not installed here, so `make up` / `make demo` on the owner's Mac remain unrun locally.
 
@@ -51,10 +112,8 @@ Last updated: 2026-12-06. Owner decision this phase: OpenAPI import (FR-15) stay
   - Phase 3 backend and dashboard gaps.
   - Envoy's own `x-envoy-external-address` reaching upstreams.
   - GATEWAY_CONTRACT amendments awaiting approval (bootstrap `.json`, uid 65532).
-  - The untracked Laravel Boost files.
+  - The Laravel Boost files (they had in fact been committed in cd6b678; removed in Phase 5, commit 036470a).
 
-### Next: Phase 5 — hardening and portfolio release (starts only on owner instruction)
-See PRD §11 for the Phase 5 scope and gate.
 
 ---
 
