@@ -25,7 +25,7 @@ const INGEST_DEADLINE_MS = 30_000;
 type Theme = "dark" | "light";
 type Shot = { name: string; path: string; heading: string; prepare?: (page: Page) => Promise<void> };
 
-test.describe.configure({ mode: "serial", timeout: 240_000 });
+test.describe.configure({ mode: "serial", timeout: 480_000 }); // room for rate-limit waits (gotoPaced)
 test.skip(({ isMobile }) => isMobile, "viewports are set per test; runs once, in the desktop project");
 
 const agent = new Agent({ keepAlive: true, maxSockets: 10 });
@@ -151,6 +151,29 @@ async function openContext(browser: Browser, theme: Theme, width: number): Promi
   return context;
 }
 
+/**
+ * The management API allows 300 requests per minute per user (API_RATE_LIMIT_PER_MINUTE), and
+ * every spec signs in as the same owner. A full page load makes many API calls, so a fast run
+ * of screenshots can hit 429. That is the product working as designed, not a page bug: wait
+ * out the one-minute window and load the page again (at most twice).
+ */
+async function gotoPaced(page: Page, path: string): Promise<void> {
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    let limited = false;
+    const onResponse = (res: { status(): number; url(): string }) => {
+      if (res.status() === 429 && new URL(res.url()).pathname.startsWith("/api/")) limited = true;
+    };
+    page.on("response", onResponse);
+    await page.goto(path);
+    await page.waitForLoadState("networkidle", { timeout: 10_000 }).catch(() => undefined);
+    page.off("response", onResponse);
+    if (!limited) return;
+    test.info().annotations.push({ type: "rate-limited", description: `${path}: 429 on attempt ${attempt}, waiting 61 s` });
+    await page.waitForTimeout(61_000);
+  }
+  throw new Error(`${path}: the management API still returned 429 after two one-minute waits`);
+}
+
 /** Waits for the page heading, then for skeletons and busy regions to clear and fonts to load. */
 async function settle(page: Page, heading: string): Promise<void> {
   await expect(page.getByRole("heading", { level: 1, name: heading, exact: true })).toBeVisible({ timeout: 20_000 });
@@ -241,7 +264,7 @@ for (const theme of ["dark", "light"] as const) {
       const context = await openContext(browser, theme, width);
       const page = await context.newPage();
       for (const shot of shots().filter((s) => pages === "all" || pages.includes(s.name))) {
-        await page.goto(shot.path);
+        await gotoPaced(page, shot.path);
         if (shot.heading) await settle(page, shot.heading);
         else {
           await expect(page.getByRole("heading", { level: 1, name: /^Configuration / })).toBeVisible({ timeout: 20_000 });
