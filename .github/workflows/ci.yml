@@ -252,8 +252,8 @@ jobs:
           curl -fsS http://127.0.0.1:8000/ready
           # Only loopback bindings are published; Postgres and Redis are not published at all.
           docker compose ps --format '{{.Service}} {{.Ports}}' | tee /tmp/ports.txt
-          ! grep -E '0\.0\.0\.0:|:::' /tmp/ports.txt
-          ! grep -E '^(postgres|redis) .*->' /tmp/ports.txt
+          ! grep -E '0\.0\.0\.0:|:::' /tmp/ports.txt || exit 1
+          ! grep -E '^(postgres|redis) .*->' /tmp/ports.txt || exit 1
           # Gateway: an unknown Host never reaches an upstream (generic JSON 404).
           test "$(curl -sS -o /dev/null -w '%{http_code}' -H 'Host: localhost' http://127.0.0.1:8080/)" = 404
 
@@ -265,25 +265,33 @@ jobs:
           echo "envoy networks: $nets"
           for n in $nets; do [[ "$n" =~ _(edge|upstreams|observability)$ ]] || { echo "::error::envoy on $n"; exit 1; }; done
           # Upstreams are reachable only through Envoy (internal network, nothing published).
-          ! docker compose ps --format '{{.Service}} {{.Ports}}' | grep -E '^upstream-.*->'
+          ! docker compose ps --format '{{.Service}} {{.Ports}}' | grep -E '^upstream-.*->' || exit 1
           # Gateway volumes: config/admin only in horizon, gateway-init and envoy;
           # the policy socket only in policy and envoy (PS-03).
           for id in $(docker compose ps -a -q); do
             docker inspect -f '{{index .Config.Labels "com.docker.compose.service"}} {{range .Mounts}}{{.Name}} {{end}}' "$id"
           done | tee /tmp/mounts.txt
-          ! grep -E '_envoy-(config|admin)' /tmp/mounts.txt | grep -vE '^(horizon|gateway-init|envoy) '
-          ! grep -E '_policy-socket' /tmp/mounts.txt | grep -vE '^(policy|envoy) '
-          ! grep -E '_telemetry-socket' /tmp/mounts.txt | grep -vE '^(telemetry|envoy) '
+          ! grep -E '_envoy-(config|admin)' /tmp/mounts.txt | grep -vE '^(horizon|gateway-init|envoy) ' || exit 1
+          ! grep -E '_policy-socket' /tmp/mounts.txt | grep -vE '^(policy|envoy) ' || exit 1
+          ! grep -E '_telemetry-socket' /tmp/mounts.txt | grep -vE '^(telemetry|envoy) ' || exit 1
           # The policy service publishes nothing and joins only the cache network.
-          ! docker compose ps --format '{{.Service}} {{.Ports}}' | grep -E '^policy .*->'
+          ! docker compose ps --format '{{.Service}} {{.Ports}}' | grep -E '^policy .*->' || exit 1
           pnets=$(docker inspect -f '{{range $k,$v := .NetworkSettings.Networks}}{{$k}} {{end}}' "$(docker compose ps -q policy)")
           echo "policy networks: $pnets"
           [[ "$pnets" =~ ^[a-z0-9_-]+_cache\ $ ]]
           # The telemetry receiver publishes nothing and joins only the db network (T-TEL-03).
-          ! docker compose ps --format '{{.Service}} {{.Ports}}' | grep -E '^telemetry .*->'
+          ! docker compose ps --format '{{.Service}} {{.Ports}}' | grep -E '^telemetry .*->' || exit 1
           tnets=$(docker inspect -f '{{range $k,$v := .NetworkSettings.Networks}}{{$k}} {{end}}' "$(docker compose ps -q telemetry)")
           echo "telemetry networks: $tnets"
           [[ "$tnets" =~ ^[a-z0-9_-]+_db\ $ ]]
+          # The scheduler has egress for JWKS refreshes (P5-04) but never joins frontend/edge.
+          snets=$(docker inspect -f '{{range $k,$v := .NetworkSettings.Networks}}{{$k}} {{end}}' "$(docker compose ps -q scheduler)")
+          echo "scheduler networks: $snets"
+          for n in $snets; do [[ "$n" =~ _(db|cache|egress)$ ]] || { echo "::error::scheduler on $n"; exit 1; }; done
+          # Only the scheduler joins egress.
+          for svc in backend horizon dashboard envoy policy telemetry; do
+            ! docker inspect -f '{{range $k,$v := .NetworkSettings.Networks}}{{$k}} {{end}}' "$(docker compose ps -q $svc)" | grep -q '_egress' || exit 1
+          done
           # horizon (uid 1000) reaches Envoy's admin socket.
           docker compose exec -T horizon php -r '$c=curl_init("http://envoy/server_info");curl_setopt_array($c,[CURLOPT_UNIX_SOCKET_PATH=>"/var/run/apishield/envoy-admin.sock",CURLOPT_RETURNTRANSFER=>true,CURLOPT_TIMEOUT=>2]);$b=curl_exec($c);exit(($b!==false && str_contains($b,"apishield-gateway-1"))?0:1);'
 
@@ -303,22 +311,22 @@ jobs:
           app_sql() { docker compose exec -T -e PGPASSWORD="$DB_PASSWORD" postgres \
             psql -h 127.0.0.1 -U apishield_app -d "$APISHIELD_DB" -v ON_ERROR_STOP=1 -c "$1"; }
           app_sql "SELECT count(*) FROM audit_logs;"
-          ! app_sql "DELETE FROM audit_logs;"
-          ! app_sql "DROP TRIGGER audit_logs_no_update_delete ON audit_logs;"
-          ! app_sql "CREATE TABLE should_fail (id int);"
+          ! app_sql "DELETE FROM audit_logs;" || exit 1
+          ! app_sql "DROP TRIGGER audit_logs_no_update_delete ON audit_logs;" || exit 1
+          ! app_sql "CREATE TABLE should_fail (id int);" || exit 1
           # Telemetry role (GATEWAY_CONTRACT §14.9, TEL-14): only what the receiver needs.
           tel_sql() { docker compose exec -T -e PGPASSWORD="$DB_TELEMETRY_PASSWORD" postgres \
             psql -h 127.0.0.1 -U apishield_telemetry -d "$APISHIELD_DB" -v ON_ERROR_STOP=1 -c "$1"; }
           tel_sql "SELECT id, environment_id, organization_id FROM routes LIMIT 1;"
           tel_sql "SELECT count(*) FROM metric_aggregates;"
-          ! tel_sql "SELECT path FROM routes LIMIT 1;"
-          ! tel_sql "SELECT count(*) FROM request_logs;"
-          ! tel_sql "DELETE FROM request_logs;"
-          ! tel_sql "DELETE FROM metric_aggregates;"
-          ! tel_sql "SELECT count(*) FROM users;"
-          ! tel_sql "SELECT count(*) FROM api_keys;"
-          ! tel_sql "SELECT count(*) FROM audit_logs;"
-          ! tel_sql "CREATE TABLE should_fail (id int);"
+          ! tel_sql "SELECT path FROM routes LIMIT 1;" || exit 1
+          ! tel_sql "SELECT count(*) FROM request_logs;" || exit 1
+          ! tel_sql "DELETE FROM request_logs;" || exit 1
+          ! tel_sql "DELETE FROM metric_aggregates;" || exit 1
+          ! tel_sql "SELECT count(*) FROM users;" || exit 1
+          ! tel_sql "SELECT count(*) FROM api_keys;" || exit 1
+          ! tel_sql "SELECT count(*) FROM audit_logs;" || exit 1
+          ! tel_sql "CREATE TABLE should_fail (id int);" || exit 1
 
       - name: Seed demo tenants
         run: docker compose exec -T backend php artisan db:seed --force
@@ -348,8 +356,8 @@ jobs:
           test -s /tmp/dump.sql
           docker compose logs --no-color > /tmp/all.log 2>&1
           test -s /tmp/all.log
-          ! grep -c "$canary" /tmp/dump.sql
-          ! grep -c "$canary" /tmp/all.log
+          ! grep -c "$canary" /tmp/dump.sql || exit 1
+          ! grep -c "$canary" /tmp/all.log || exit 1
           echo "canary absent from $(wc -c < /tmp/dump.sql) bytes of data and $(wc -l < /tmp/all.log) log lines"
 
       - name: Demo traffic through the gateway (make demo, FR-20)
