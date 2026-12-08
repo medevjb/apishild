@@ -231,6 +231,10 @@ done
 [[ "$(js "d['authorization_present']")" == True ]] || fail "authorization should pass through in Phase 2"
 pass "client x-apishield-*/x-envoy-* stripped; x-request-id regenerated"
 result "item5-suppress_envoy_headers: Envoy-added x-envoy-* names seen upstream = $(js "[n for n in d['reserved_header_names']]") (expect [])"
+# Phase 5: Envoy's own x-envoy-external-address (set by the HCM for edge requests, which
+# suppress_envoy_headers does not cover) is removed by the apishield.strip_envoy_headers filter.
+[[ "$(js "d['reserved_header_names']")" == "[]" ]] || fail "x-apishield-*/x-envoy-* headers reached the upstream: $(js "d['reserved_header_names']")"
+pass "no x-apishield-* or x-envoy-* header reaches the upstream (incl. Envoy's own x-envoy-external-address)"
 
 echo "== limits (GW-HDR-09, T-GW-06, §12 item 5)"
 expect_status 400 -H "Host: $H" -H 'x_bad: 1' "$GW/api/echo"
@@ -312,6 +316,9 @@ import json, sys
 b = json.load(open(sys.argv[1]))
 hcm = b["static_resources"]["listeners"][0]["filter_chains"][0]["filters"][0]["typed_config"]
 del hcm["early_header_mutation_extensions"]
+# Also drop the Phase 5 late x-envoy-* strip, so this variant still proves what the HCM itself
+# does with external x-envoy-* control headers.
+hcm["http_filters"] = [f for f in hcm["http_filters"] if f["name"] != "apishield.strip_envoy_headers"]
 json.dump(b, open(sys.argv[2], "w"), indent=2)
 PY
 chmod 0644 "$WORK/bootstrap-noearly.json"
@@ -345,6 +352,13 @@ source "$CI/smoke-p3.sh"
 # ============================================================================
 # shellcheck source=gateway/envoy/ci/smoke-p4.sh
 source "$CI/smoke-p4.sh"
+
+# ============================================================================
+# Phase 5 (hardening): request-body cap, request timeouts, no x-envoy-*
+# upstream. Same stack, same helpers (needs the Phase 4 environment P4).
+# ============================================================================
+# shellcheck source=gateway/envoy/ci/smoke-p5.sh
+source "$CI/smoke-p5.sh"
 
 echo
 echo "ALL GATEWAY SMOKE CHECKS PASSED"

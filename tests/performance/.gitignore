@@ -1,0 +1,4 @@
+# Secrets (API keys, signed JWT) for the benchmark fixture: never commit
+.state/
+# Raw k6 data points and docker stats snapshots (large); results/<run>.json is the curated output
+results/raw/

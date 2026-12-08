@@ -67,11 +67,19 @@
                   "max_request_headers_kb": 32,
                   "request_headers_timeout": "10s",
                   "stream_idle_timeout": "60s",
+                  "request_timeout": "120s",
                   "common_http_protocol_options": {
                     "headers_with_underscores_action": "REJECT_REQUEST",
                     "max_headers_count": 100,
-                    "idle_timeout": "300s"
+                    "idle_timeout": "300s",
+                    "max_stream_duration": "600s",
+                    "max_connection_duration": "3600s"
                   },
+                  "http1_safe_max_connection_duration": true,
+                  "http_protocol_options": {
+                    "allow_chunked_length": false
+                  },
+                  "stream_error_on_invalid_http_message": false,
                   "server_name": "apishield",
                   "server_header_transformation": "OVERWRITE",
                   "early_header_mutation_extensions": [
@@ -101,6 +109,39 @@
                     }
                   ],
                   "local_reply_config": {
+                    "mappers": [
+                      {
+                        "filter": {
+                          "and_filter": {
+                            "filters": [
+                              {
+                                "status_code_filter": {
+                                  "comparison": {
+                                    "op": "EQ",
+                                    "value": {
+                                      "default_value": 403,
+                                      "runtime_key": "apishield.local_reply.body_cap_status"
+                                    }
+                                  }
+                                }
+                              },
+                              {
+                                "header_filter": {
+                                  "header": {
+                                    "name": "content-length",
+                                    "range_match": {
+                                      "start": "10485761",
+                                      "end": "9223372036854775807"
+                                    }
+                                  }
+                                }
+                              }
+                            ]
+                          }
+                        },
+                        "status_code": 413
+                      }
+                    ],
                     "body_format": {
                       "json_format": {
                         "error": {
@@ -159,6 +200,36 @@
                             "skip_if_empty": true
                           }
                         ]
+                      }
+                    },
+                    {
+                      "name": "apishield.request_body_cap",
+                      "typed_config": {
+                        "@type": "type.googleapis.com/envoy.extensions.filters.http.rbac.v3.RBAC",
+                        "rules": {
+                          "action": "DENY",
+                          "policies": {
+                            "request_body_over_cap": {
+                              "permissions": [
+                                {
+                                  "any": true
+                                }
+                              ],
+                              "principals": [
+                                {
+                                  "header": {
+                                    "name": "content-length",
+                                    "range_match": {
+                                      "start": "10485761",
+                                      "end": "9223372036854775807"
+                                    }
+                                  }
+                                }
+                              ]
+                            }
+                          }
+                        },
+                        "rules_stat_prefix": "body_cap."
                       }
                     },
                     {
@@ -221,6 +292,70 @@
                         },
                         "include_peer_certificate": false,
                         "clear_route_cache": false
+                      }
+                    },
+                    {
+                      "name": "apishield.strip_envoy_headers",
+                      "typed_config": {
+                        "@type": "type.googleapis.com/envoy.extensions.filters.http.header_mutation.v3.HeaderMutation",
+                        "mutations": {
+                          "request_mutations": [
+                            {
+                              "remove_on_match": {
+                                "key_matcher": {
+                                  "prefix": "x-envoy-",
+                                  "ignore_case": true
+                                }
+                              }
+                            }
+                          ]
+                        }
+                      }
+                    },
+                    {
+                      "name": "apishield.chunked_body_cap",
+                      "typed_config": {
+                        "@type": "type.googleapis.com/envoy.extensions.common.matching.v3.ExtensionWithMatcher",
+                        "extension_config": {
+                          "name": "envoy.filters.http.buffer",
+                          "typed_config": {
+                            "@type": "type.googleapis.com/envoy.extensions.filters.http.buffer.v3.Buffer",
+                            "max_request_bytes": 10485760
+                          }
+                        },
+                        "xds_matcher": {
+                          "matcher_list": {
+                            "matchers": [
+                              {
+                                "predicate": {
+                                  "single_predicate": {
+                                    "input": {
+                                      "name": "content-length",
+                                      "typed_config": {
+                                        "@type": "type.googleapis.com/envoy.type.matcher.v3.HttpRequestHeaderMatchInput",
+                                        "header_name": "content-length"
+                                      }
+                                    },
+                                    "value_match": {
+                                      "safe_regex": {
+                                        "google_re2": {},
+                                        "regex": "^[0-9]+$"
+                                      }
+                                    }
+                                  }
+                                },
+                                "on_match": {
+                                  "action": {
+                                    "name": "skip",
+                                    "typed_config": {
+                                      "@type": "type.googleapis.com/envoy.extensions.filters.common.matcher.action.v3.SkipFilter"
+                                    }
+                                  }
+                                }
+                              }
+                            ]
+                          }
+                        }
                       }
                     },
                     {

@@ -23,8 +23,6 @@ if [[ -f .env ]]; then
   echo ".env exists; leaving existing values unchanged."
   if ! grep -q '^REDIS_POLICY_PASSWORD=.' .env; then
     set_var REDIS_POLICY_PASSWORD "$(rand)"
-  set_var DB_TELEMETRY_PASSWORD "$(rand)"
-  set_var GRAFANA_ADMIN_PASSWORD "$(rand)"
     echo "Added REDIS_POLICY_PASSWORD to .env."
   fi
   for var in DB_TELEMETRY_PASSWORD GRAFANA_ADMIN_PASSWORD; do

@@ -45,3 +45,6 @@ tests/e2e/.state/
 
 # Claude Code agent worktrees (local only)
 .claude/worktrees/
+
+# Portfolio screenshots and the demo video (CI artifact; chosen ones are copied to docs/screenshots/)
+tests/e2e/screenshots/

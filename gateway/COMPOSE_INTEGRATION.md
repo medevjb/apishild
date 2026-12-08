@@ -701,3 +701,127 @@ the real Compose wiring rather than on the smoke stack:
    when the codec rejects invalid UTF-8, before the handler sees the error. The handler still
    counts `messages_rejected` and logs `stream_rejected` (`undecodable_message`), but the
    client sees `Internal`, not `InvalidArgument`. The unit test now asserts exactly that.
+
+## 10. Phase 5: hardening (request-body cap, request timeouts, no `x-envoy-*` upstream)
+
+### 10.1 What changed (all in `gateway/envoy/bootstrap.json`, listener `apishield_http`)
+
+| Change | Where | Why |
+|---|---|---|
+| `apishield.request_body_cap`: an `envoy.filters.http.rbac` instance (2nd HTTP filter, after `set_filter_state`) with one DENY policy `request_body_over_cap`: principal `header content-length range_match [10485761, 2^63-1)`; `rules_stat_prefix: body_cap.` | `http_filters[1]` | PRD §10 "reject oversized requests" for bodies that declare their size: rejected at the headers, before auth, before any body byte is read or forwarded |
+| `local_reply_config.mappers[0]`: status 403 **and** request `content-length` in the same range → status 413 | HCM | RBAC always answers 403; the mapper turns exactly that deny into 413 (the body stays the generic `gateway_error` JSON, `%RESPONSE_CODE%` is the mapped code, and `stream_info` carries 413, so the access log and `request_logs` say 413) |
+| `apishield.chunked_body_cap`: `ExtensionWithMatcher` wrapping `envoy.filters.http.buffer` (`max_request_bytes: 10485760`); `SkipFilter` when the request has a `content-length` header | `http_filters`, just before the router | Bodies without a declared size (HTTP/1.1 chunked) are buffered and rejected with 413 once they exceed the cap. Bodies with `Content-Length` skip it and keep streaming |
+| `apishield.strip_envoy_headers`: `envoy.filters.http.header_mutation`, request `remove_on_match` prefix `x-envoy-` | just before the buffer filter | Removes Envoy's own `x-envoy-external-address` (and any other `x-envoy-*`) before the router forwards the request |
+| `request_timeout: 120s` | HCM | A request (headers + body) must be fully received within 120 s of its first byte; disarmed when the request ends or the response starts |
+| `common_http_protocol_options.max_stream_duration: 600s` | HCM | Backstop for the whole stream: ≥ `request_timeout` 120 s + the largest route timeout 300 s (`services.request_timeout_ms ≤ 300000`, DOMAIN_MODEL) + margin |
+| `common_http_protocol_options.max_connection_duration: 3600s` + `http1_safe_max_connection_duration: true` | HCM | Keep-alive connections are recycled hourly; HTTP/1 connections are closed only after the next response, with `connection: close` (never mid-request) |
+| `http_protocol_options.allow_chunked_length: false`, `stream_error_on_invalid_http_message: false` | HCM | Both are Envoy's defaults; written explicitly because THREAT_MODEL T-GW-05 relies on them |
+
+Unchanged: `request_headers_timeout: 10s` (slow headers; now proven by smoke P5-10 / GW-DOS-02),
+`stream_idle_timeout: 60s`, `per_connection_buffer_limit_bytes: 32768`, `max_request_headers_kb: 32`.
+
+Final `apishield_http` filter order: `set_filter_state` → `apishield.request_body_cap` → `rbac`
+→ `cors` → `jwt_authn` → `ext_authz` → `apishield.strip_envoy_headers` →
+`apishield.chunked_body_cap` → `router`. The per-route keys the renderer writes
+(`envoy.filters.http.rbac|cors|jwt_authn|ext_authz`) are unchanged; per-route config is looked
+up by the filter's configured name (v1.40.2 `filter_manager.cc`,
+`mostSpecificPerFilterConfig(filter_context_.config_name)`), so the renderer's
+`envoy.filters.http.rbac` entries never reach `apishield.request_body_cap`.
+
+### 10.2 Body-cap design and trade-offs (Envoy v1.40.2 source)
+
+- **No HCM body limit exists.** The HCM has `max_request_headers_kb` only; the only body limit is
+  the per-stream buffer limit, which matters only when a filter buffers.
+- **Buffer filter semantics** (`source/extensions/filters/http/buffer/buffer_filter.cc`):
+  `decodeHeaders` calls `setBufferLimit(max_request_bytes)` and stops iteration;
+  `decodeData` returns `StopIterationAndBuffer` until end of stream, then adds `content-length`.
+  The 413 comes from the filter manager (`filter_manager.cc`
+  `ActiveStreamDecoderFilter::requestDataTooLarge` → `sendLocalReply(PayloadTooLarge)`,
+  details `request_payload_too_large`, HCM counter `downstream_rq_too_large`). It does **not**
+  look at `Content-Length`: alone, it would read 10 MiB of an oversized body before answering,
+  and it would buffer every body, i.e. no streaming and up to 10 MiB per in-flight request.
+- **Chosen design:** declared sizes are checked at the headers (RBAC `range_match` on
+  `content-length`; the HTTP/1 codec already rejects invalid, conflicting or CL+TE framing, so the
+  header is a single integer), and only bodies of unknown size are buffered. Webhooks and
+  ordinary API clients send `Content-Length` and keep full streaming (smoke P5-03 proves the
+  upstream answers before the client has finished sending).
+- **Chunked cost:** a chunked request is held at the gateway until it ends (smoke P5-04), at most
+  10 MiB, then forwarded with `content-length` (Envoy's HTTP/1 encoder strips
+  `transfer-encoding`, `codec_impl.cc` `ASSERT(!headers.TransferEncoding())`). Worst-case memory
+  is 10 MiB × concurrent chunked uploads; the existing limits that bound it are
+  `request_timeout` 120 s, `stream_idle_timeout` 60 s and the 10,000-connection overload
+  monitor. No heap-based overload action is configured (follow-up below).
+- **Why 10 MiB (10,485,760 bytes):** 10× the demo upstreams' 1 MiB limit, so upstream-level
+  413s stay observable (GW-FWD-06); equal to the commonly used API-gateway payload limit (AWS API
+  Gateway REST: 10 MB); bounded enough that the chunked worst case stays a local-dev concern.
+- **CORS:** a browser request whose `Content-Length` exceeds the cap gets a 413 without CORS
+  headers (the cap runs before `cors`); the browser reports a CORS error. Acceptable: the request
+  could not succeed anyway.
+
+### 10.3 `x-envoy-external-address` (Phase 2 finding)
+
+Cause (v1.40.2 `source/common/http/conn_manager_utility.cc`, `mutateRequestHeaders`): for an
+*edge* request (`use_remote_address: true` and the peer is not internal; no address is internal
+since we leave `internal_address_config` unset) the HCM sets
+`x-envoy-external-address = final_remote_address` ("our first ingress point into the trusted
+network"). This runs in the HCM, not the router, so `suppress_envoy_headers` (router only) does
+not cover it. Content: with `xff_num_trusted_hops: 0`, the final remote address is the TCP peer,
+which is also the last entry Envoy appends to `x-forwarded-for`. It therefore leaks nothing that
+`x-forwarded-for` does not already carry; it is removed so that the documented reserved prefix
+`x-envoy-` never reaches an upstream. No gateway component reads it (ext_authz `allowed_headers`
+is `x-api-key`, `x-request-id`; rbac uses `remote_ip` from stream info). Upstreams that want the
+client address use the **last** `x-forwarded-for` entry (smoke P5-08; earlier entries are
+client-supplied).
+
+### 10.4 New and changed smoke checks
+
+`gateway/envoy/ci/smoke-p5.sh` (sourced after `smoke-p4.sh`, uses environment P4) and
+`gateway/envoy/ci/p5lib.py` (raw-socket client, stdlib only):
+
+| Check | Assertion |
+|---|---|
+| P5-01 | `Content-Length: 10485761`, no body sent → 413 `{gateway_error, 413, request_id}`, `x-request-id` = body id, no `x-upstream-instance`, one `request_logs` row (status 413, route `/webhooks`), `rbac.body_cap.denied` +1 |
+| P5-02 | `Content-Length: 10485760` (= cap) → not answered at the headers (forwarded) |
+| P5-03 | `Content-Length: 2 MiB`, 1.125 MiB sent, unfinished → 413 **from upstream-webhook** (streamed) |
+| P5-04 | chunked 1.125 MiB unfinished → no answer in 3 s (buffered); chunked 2 MiB finished → upstream-webhook 413 |
+| P5-05 | chunked 11 MiB → gateway 413 `gateway_error` with `x-request-id`, logged 413, `downstream_rq_too_large` +1; RESULT: bytes written when the 413 arrived |
+| P5-06 | `Content-Length: 99999999999999999999` → 400/413/closed, never forwarded (RESULT records which) |
+| P5-07 | 64 KiB webhook sha256-identical with `Content-Length` and chunked (GW-FWD-05 under the cap) |
+| P5-08 | no `x-envoy-*` upstream; `x-forwarded-for` = `<client value>, <peer>` |
+| P5-09 | `GET /v1/delay/5000` → 200 (request-phase limits do not cut slow responses) |
+| P5-10 | GW-DOS-02: incomplete headers → 408 or close at ~10 s (`request_headers_timeout`) |
+| P5-11 | chunked body dripped 1 byte / 10 s (under `stream_idle_timeout`) → 408 `gateway_error` at ~120 s, `downstream_rq_timeout` +1 |
+| GW-SMUG-01/02/03/05 | CL+TE, conflicting CL, `xchunked`, `chunked, identity`, bad chunk size, NUL in a header → 400/501/closed, never an upstream answer; bare LF and obs-fold recorded (RESULT) |
+| P5-12 | Envoy `/ready` and serving afterwards |
+
+Changed: `smoke.sh` now **asserts** `reserved_header_names == []` upstream (was a RESULT line) and
+its no-early-mutation variant also drops `apishield.strip_envoy_headers`; `smoke-p3.sh` asserts the
+full reserved list (`['x-apishield-consumer-id']`, `['x-apishield-jwt-sub']`); `smoke-p4.sh`
+check 10 no longer excepts `x-envoy-external-address`.
+
+### 10.5 Compose / CI / renderer changes for the lead
+
+- **Compose:** none. The Envoy image copies `bootstrap.json`, so the full stack and the smoke
+  stack pick the change up on rebuild.
+- **CI:** none required. The Phase 5 checks add about 2.5 minutes to `gateway-smoke` (the
+  request-timeout probe runs ~120 s in the background); raising its `timeout-minutes` from 40 to
+  45 is recommended for headroom.
+- **Renderer (follow-up, not needed for the default):** a per-route body limit *below* the
+  default can be rendered as `typed_per_filter_config["apishield.request_body_cap"]` =
+  `RBACPerRoute` with the same DENY policy and a smaller `range_match.start` (and the mapper's
+  range must then match, so a per-route limit also needs a second mapper keyed on the route, or
+  the mapper keyed on `rbac_access_denied_matched_policy[...]` once Envoy can filter on response
+  code details). Chunked bodies cannot get a per-route limit with this design: the buffer filter
+  sits inside `ExtensionWithMatcher`, whose per-route config (`ExtensionWithMatcherPerRoute`)
+  replaces only the matcher.
+
+### 10.6 Follow-ups and risks
+
+1. Worst-case memory from concurrent chunked uploads (10 MiB each). Mitigation if needed: an
+   overload-manager heap monitor with `envoy.overload_actions.reset_high_memory_stream`, or a
+   lower cap for unknown-length bodies.
+2. A `Content-Length` request dripped slowly reaches the upstream (streaming); the demo upstream's
+   own 30 s `ReadTimeout` ends it before the gateway's 120 s `request_timeout`, so P5-11 proves
+   the gateway timer with a chunked (buffered) body only.
+3. Whether Envoy answers 408 or just closes on `request_headers_timeout`, and how it treats a
+   `Content-Length` beyond int64, bare LF and obs-fold, are recorded as RESULT lines (CI only).
