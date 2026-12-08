@@ -1,5 +1,6 @@
 import type { NextConfig } from "next";
 import { resolveBackendUrl } from "./src/lib/backend-url";
+import { STATIC_SECURITY_HEADERS } from "./src/lib/security-headers";
 
 const backendUrl = resolveBackendUrl(process.env.BACKEND_INTERNAL_URL);
 
@@ -16,6 +17,10 @@ const nextConfig: NextConfig = {
         as: "*.css",
       },
     },
+  },
+  // Security headers on every response (P5-06). The nonce-based CSP is set per request in src/proxy.ts.
+  async headers() {
+    return [{ source: "/:path*", headers: [...STATIC_SECURITY_HEADERS] }];
   },
   // Same-origin proxy to the Laravel control plane (ADR-0006): Sanctum session
   // cookies and the XSRF-TOKEN stay first-party on the dashboard origin.

@@ -1,7 +1,7 @@
 "use client";
 
 import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
-import { RefreshCwIcon } from "lucide-react";
+import { ChevronDownIcon, RefreshCwIcon, SlidersHorizontalIcon } from "lucide-react";
 import { useSearchParams } from "next/navigation";
 import { useMemo, useState, type ReactNode } from "react";
 
@@ -37,6 +37,7 @@ import {
   type RequestLogFilters,
 } from "@/lib/request-log-filters";
 import { RANGE_PRESETS, STATUS_CLASSES, STATUS_CLASS_LABELS, formatDurationMs, resolveWindow } from "@/lib/telemetry";
+import { cn } from "@/lib/utils";
 
 import { RequestDetailSheet } from "./request-detail-sheet";
 
@@ -52,6 +53,7 @@ export function RequestInspectorView() {
 
 const helper = resourceColumnHelper<RequestLog>();
 const EMPTY: RequestLog[] = [];
+const FILTER_FIELDS_ID = "request-filter-fields";
 const RANGE_OPTIONS = RANGE_PRESETS.filter((preset) => REQUEST_LOG_RANGES.includes(preset.id));
 
 function RequestInspector({ environment }: { environment: Environment }) {
@@ -59,6 +61,7 @@ function RequestInspector({ environment }: { environment: Environment }) {
   const queryClient = useQueryClient();
   const searchParams = useSearchParams();
   const [filters, setFilters] = useState<RequestLogFilters>(() => filtersFromSearchParams(searchParams));
+  const [filtersOpen, setFiltersOpen] = useState(false);
   // The window end is fixed at the last filter change or refresh: request-log cursors are bound to
   // the resolved window (docs/API.md §15.2), so paging never drifts while new traffic arrives.
   const [anchor, setAnchor] = useState(() => Date.now());
@@ -185,6 +188,7 @@ function RequestInspector({ environment }: { environment: Environment }) {
 
   const rows = logs.data?.data ?? EMPTY;
   const filtered = activeFilterCount(debounced) > 0;
+  const activeCount = activeFilterCount(filters);
   const routeOptions = routes.data?.data ?? [];
   const consumerOptions = consumers.data?.data ?? [];
 
@@ -208,9 +212,32 @@ function RequestInspector({ environment }: { environment: Environment }) {
 
       <form
         aria-label="Request filters"
-        className="grid gap-3 rounded-lg border bg-surface-1 p-3 sm:grid-cols-2 lg:grid-cols-4"
+        className="space-y-3 rounded-lg border bg-surface-1 p-3"
         onSubmit={(event) => event.preventDefault()}
       >
+        {/* Below 640 px the fields collapse behind a disclosure so the results stay in view. */}
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          className="w-full justify-between sm:hidden"
+          aria-expanded={filtersOpen}
+          aria-controls={FILTER_FIELDS_ID}
+          onClick={() => setFiltersOpen((open) => !open)}
+        >
+          <span className="inline-flex items-center gap-2">
+            <SlidersHorizontalIcon aria-hidden />
+            Filters{activeCount > 0 ? ` (${activeCount} active)` : ""}
+          </span>
+          <ChevronDownIcon
+            aria-hidden
+            className={cn("transition-transform motion-reduce:transition-none", filtersOpen && "rotate-180")}
+          />
+        </Button>
+        <div
+          id={FILTER_FIELDS_ID}
+          className={cn("gap-3 sm:grid sm:grid-cols-2 lg:grid-cols-4", filtersOpen ? "grid" : "hidden")}
+        >
         <RangeSelect id="rl-range" value={filters.range} options={RANGE_OPTIONS} onChange={(range) => update({ range })} />
         <FilterSelect id="rl-route" label="Route" value={filters.routeId} onChange={(routeId) => update({ routeId })}>
           <option value="">All routes</option>
@@ -280,8 +307,9 @@ function RequestInspector({ environment }: { environment: Environment }) {
             onChange={(event) => update({ requestId: event.target.value })}
           />
         </CompactField>
-        <div className="flex flex-wrap items-center justify-between gap-2 sm:col-span-2 lg:col-span-4">
-          <WindowLabel from={timeWindow.from} to={timeWindow.to} suffix="UTC, end fixed until you refresh or change a filter" />
+        </div>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <WindowLabel from={timeWindow.from} to={timeWindow.to} suffix="end fixed until you refresh or change a filter" />
           {filtered ? (
             <Button type="button" variant="ghost" size="sm" onClick={clearFilters}>
               Clear filters

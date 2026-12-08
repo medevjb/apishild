@@ -69,6 +69,28 @@ describe("RequestInspectorView", () => {
     expect(Date.parse(query.to!) - Date.parse(query.from!)).toBe(3_600_000);
   });
 
+  it("collapses the filters behind a disclosure that counts active filters (narrow widths)", async () => {
+    searchParams = new URLSearchParams({ status_class: "5xx", method: "POST" });
+    const user = userEvent.setup();
+    renderWithWorkspace(<RequestInspectorView />);
+    await screen.findByRole("table");
+    const toggle = screen.getByRole("button", { name: "Filters (2 active)" });
+    const fields = document.getElementById(toggle.getAttribute("aria-controls")!)!;
+    expect(fields).toContainElement(screen.getByLabelText("Status class"));
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    expect(fields).toHaveClass("hidden", "sm:grid");
+
+    toggle.focus();
+    await user.keyboard("{Enter}");
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
+    expect(fields).not.toHaveClass("hidden");
+
+    await user.selectOptions(screen.getByLabelText("Method"), "");
+    expect(screen.getByRole("button", { name: "Filters (1 active)" })).toBe(toggle);
+    await user.click(toggle);
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+  });
+
   it("validates the request ID and does not send a malformed one", async () => {
     const user = userEvent.setup();
     renderWithWorkspace(<RequestInspectorView />);

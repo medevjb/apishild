@@ -20,6 +20,7 @@ import {
   BreadcrumbSeparator,
 } from "@/components/ui/breadcrumb";
 import { useSidebar } from "@/components/ui/sidebar";
+import { cn } from "@/lib/utils";
 import { buildBreadcrumbs } from "@/navigation/nav-items";
 
 import { CommandPalette } from "./command-palette";
@@ -65,22 +66,25 @@ function Breadcrumbs() {
       <BreadcrumbList className="flex-nowrap text-dense">
         {crumbs.map((crumb, index) => {
           const last = index === crumbs.length - 1;
+          // Organization and project crumbs (both link to "/") repeat the sidebar's workspace switcher,
+          // so they give way first; ancestors shrink before the current page does.
+          const hide = last ? "" : crumb.href === "/" ? "max-xl:hidden" : "max-md:hidden";
           return (
             <Fragment key={`${crumb.label}-${index}`}>
-              <BreadcrumbItem className={last ? "min-w-0" : "max-md:hidden"}>
+              <BreadcrumbItem className={cn("min-w-0", last ? "shrink" : "min-w-[4ch] shrink-[3]", hide)}>
                 {last || !crumb.href ? (
-                  <BreadcrumbPage className="max-w-[32ch] truncate" title={crumb.label}>
+                  <BreadcrumbPage className="block max-w-[32ch] truncate" title={crumb.label}>
                     {crumb.label}
                   </BreadcrumbPage>
                 ) : (
                   <BreadcrumbLink asChild>
-                    <Link href={crumb.href} className="max-w-[32ch] truncate" title={crumb.label}>
+                    <Link href={crumb.href} className="block max-w-[24ch] truncate" title={crumb.label}>
                       {crumb.label}
                     </Link>
                   </BreadcrumbLink>
                 )}
               </BreadcrumbItem>
-              {!last ? <BreadcrumbSeparator className="max-md:hidden" /> : null}
+              {!last ? <BreadcrumbSeparator className={hide} /> : null}
             </Fragment>
           );
         })}
