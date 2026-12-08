@@ -13,8 +13,9 @@ Checked on 2026-12-05 against the official package registries (Packagist, npm, D
 | Envoy | `envoyproxy/envoy:v1.40.2` (`distroless-v1.40.2` for the final image) | Latest supported release (v1.40 line, 2026-10-27) |
 | Node.js | 26 LTS "Lithium" (host: 26.13.1; image `node:26.14.0-trixie-slim`) | Current active LTS; Next.js 16.5 requires `>=20.9.0` |
 | Go (policy service, built in Docker) | `golang:1.27.4-trixie` | Latest stable Go |
-| k6 | `grafana/k6:2.4.0` | Latest k6 release |
-| Container runtime | OrbStack + Docker Compose | **Not installed yet**; see docs/PROGRESS.md |
+| k6 | `grafana/k6:2.4.0` | Latest k6 release; used by `scripts/benchmark.sh` (`make bench`, CI job `benchmark`) |
+| Composer build stage | `composer:2.11.1` | Copies the Composer binary into the backend image |
+| Container runtime | Docker Compose (OrbStack on macOS, ADR-0003) | Every stack check runs in CI (GitHub `ubuntu-24.04`, Docker 28.0.4, Compose 2.38.2); OrbStack is not installed on the development Mac yet |
 
 ## Policy service (Go module `gateway/policy`, Phase 3)
 
@@ -64,7 +65,7 @@ Backend addition for OpenAPI import: `symfony/yaml` ^8.2 (v8.2.0, a direct `requ
 | next | 16.5.0 |
 | react | 19.3.1 |
 | typescript | 7.0.2 latest; the scaffold uses the version `create-next-app` selects (see apps/dashboard/package.json) |
-| tailwindcss | 4.3.5 |
+| tailwindcss | 4.3.3 (resolved in package-lock.json) |
 | @tanstack/react-query | 5.108.4 (Phase 1) |
 | @tanstack/react-table | 9.3.1 (Phase 2) |
 | recharts | 3.11.3 (Phase 4) |
@@ -75,3 +76,11 @@ Backend addition for OpenAPI import: `symfony/yaml` ^8.2 (v8.2.0, a direct `requ
 | shadcn CLI | 4.24.1 (Phase 1) |
 
 Exact resolved versions are in `apps/backend/composer.lock` and `apps/dashboard/package-lock.json`, which are the source of truth.
+
+## Phase 5 re-check (2026-12-08)
+
+Envoy v1.40.2 is still the newest v1.40.x release, Go 1.27.4 the newest 1.27.x (it includes the toolchain fixes
+GO-2026-6853..6858 and stdlib GO-2026-6859), and grpc v1.85.0, protobuf v1.36.12, pgx v5.13.0, go-redis v9.24.1 and
+go-control-plane v1.40.0 are the latest module versions. `golang.org/x/net` v0.63.0 exists; the only newer advisories
+(GO-2026-6860, GO-2026-6866) are in `x/net/html`, which is not imported, and govulncheck passes. No pin changed.
+`composer audit` and `npm audit` report no advisories.
