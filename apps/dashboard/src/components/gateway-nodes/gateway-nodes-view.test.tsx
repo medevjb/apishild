@@ -33,6 +33,34 @@ function node(id: string, lastLossAt: string | null): GatewayNodeStatus {
   };
 }
 
+describe("GatewayNodesView layout", () => {
+  it("fits the table: long node IDs truncate but stay complete, focusable and copyable", async () => {
+    const longId = "apishield-gateway-production-eu-central-1a-7f9c8d6b5-x2k4p.envoy-dataplane.acme-logistics.svc.cluster.local";
+    vi.spyOn(api, "listGatewayNodes").mockResolvedValue({
+      data: [{ ...node(longId, null), status: "config_pending", environment: { ...node(longId, null).environment, in_sync: false } }],
+      meta: { limit: 100, next_cursor: null, prev_cursor: null },
+    });
+    renderWithWorkspace(<GatewayNodesView />, { role: "viewer" });
+    const table = within(await screen.findByRole("table", { name: "Gateway nodes for Staging" }));
+    expect(table.getAllByRole("columnheader").map((th) => th.textContent)).toEqual([
+      "Node",
+      "Status",
+      "Last seen",
+      "Configuration",
+      "Access log",
+      "Deployment",
+    ]);
+    const id = table.getByText(longId);
+    expect(id).toHaveClass("truncate");
+    expect(id).toHaveAttribute("tabindex", "0");
+    expect(table.getByRole("button", { name: "Copy node ID" })).toBeInTheDocument();
+    const row = id.closest("tr")!;
+    expect(row).toHaveTextContent("Not in sync");
+    // The status explanation stays available to screen readers when it is visually hidden.
+    expect(row).toHaveTextContent(/deployment is in progress/i);
+  });
+});
+
 describe("GatewayNodesView access-log telemetry", () => {
   it("shows whether Envoy dropped access-log entries and when", async () => {
     vi.spyOn(api, "listGatewayNodes").mockResolvedValue({

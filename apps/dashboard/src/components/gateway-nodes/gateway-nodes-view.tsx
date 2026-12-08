@@ -4,7 +4,9 @@ import { CircleCheckIcon, CircleAlertIcon, RefreshCwIcon } from "lucide-react";
 import { useMemo } from "react";
 
 import { ResourceTable, resourceColumnHelper, type ResourceColumn } from "@/components/data-table/resource-table";
+import { CopyButton } from "@/components/feedback/copy-button";
 import { PageHeader } from "@/components/feedback/page-header";
+import { TruncatedText } from "@/components/feedback/truncated-text";
 import { EmptyState, ErrorState } from "@/components/feedback/states";
 import { Digest } from "@/components/gateway/digest";
 import { EnvironmentGate, EnvironmentName } from "@/components/gateway/environment-gate";
@@ -25,25 +27,39 @@ export function GatewayNodesView() {
 }
 
 const helper = resourceColumnHelper<GatewayNodeStatus>();
+// Absolute UTC times are kept for screen readers and shown from 2xl; the relative time carries the
+// full value in its title.
+const TIGHT_ABSOLUTE = "md:max-2xl:sr-only";
 const EMPTY: GatewayNodeStatus[] = [];
 
 function Nodes({ environment }: { environment: Environment }) {
   const { role } = useWorkspace();
   const nodes = useGatewayNodes(environment.id, GATEWAY_NODES_REFRESH_MS);
 
+  // Fits 1280–1440 px beside the sidebar: the node column takes the remaining width and truncates
+  // (full value on hover/focus), sync state and digests share one column, and status descriptions
+  // show under the badge only where there is room (2xl); the legend below explains them everywhere.
   const columns = useMemo<ResourceColumn<GatewayNodeStatus>[]>(
     () => [
       helper.accessor("node_id", {
         header: "Node",
-        cell: (info) => (
-          <span className="flex flex-col">
-            <code className="font-mono text-dense">{info.getValue()}</code>
-            <span className="text-xs text-text-muted">
-              {info.row.original.envoy_version ? `Envoy ${info.row.original.envoy_version}` : "Envoy version unknown"}
-              {info.row.original.server_state ? ` · ${info.row.original.server_state}` : ""}
+        meta: { className: "w-full max-w-0 min-w-48" },
+        cell: (info) => {
+          const node = info.row.original;
+          const version = node.envoy_version ? `Envoy ${node.envoy_version}` : "Envoy version unknown";
+          return (
+            <span className="flex min-w-0 flex-col">
+              <span className="flex min-w-0 items-center gap-0.5">
+                <TruncatedText value={node.node_id} mono className="text-dense" />
+                <CopyButton value={node.node_id} label="Copy node ID" />
+              </span>
+              <TruncatedText
+                value={node.server_state ? `${version} · ${node.server_state}` : version}
+                className="text-xs text-text-muted"
+              />
             </span>
-          </span>
-        ),
+          );
+        },
       }),
       helper.accessor("status", {
         header: "Status",
@@ -52,7 +68,9 @@ function Nodes({ environment }: { environment: Environment }) {
           return (
             <span className="flex flex-col items-end gap-0.5 md:items-start">
               <StatusBadge status={presentation} />
-              <span className="max-w-56 text-xs whitespace-normal text-text-muted">{presentation.description}</span>
+              <span className="max-w-48 text-xs whitespace-normal text-text-muted md:sr-only 2xl:not-sr-only">
+                {presentation.description}
+              </span>
             </span>
           );
         },
@@ -61,7 +79,7 @@ function Nodes({ environment }: { environment: Environment }) {
         header: "Last seen",
         cell: (info) => (
           <span className="flex flex-col items-end md:items-start">
-            <RelativeTime iso={info.getValue()} showAbsolute />
+            <RelativeTime iso={info.getValue()} showAbsolute absoluteClassName={TIGHT_ABSOLUTE} />
             {info.row.original.stale ? (
               <span className="text-xs text-warning">No heartbeat within {info.row.original.stale_after_seconds} s</span>
             ) : null}
@@ -69,44 +87,28 @@ function Nodes({ environment }: { environment: Environment }) {
         ),
       }),
       helper.display({
-        id: "digests",
-        header: "Desired vs serving",
-        cell: (info) => {
-          const env = info.row.original.environment;
-          return (
-            <dl className="grid grid-cols-[auto_1fr] gap-x-2 text-xs">
-              <dt className="text-text-muted">Desired</dt>
-              <dd>
-                <Digest value={env.desired_digest} label="desired digest" />
-              </dd>
-              <dt className="text-text-muted">Serving</dt>
-              <dd>
-                <Digest value={env.serving_digest} label="serving digest" />
-              </dd>
-              <dt className="text-text-muted">Applied</dt>
-              <dd>
-                <Digest value={info.row.original.applied_composition_digest} label="applied composition digest" />
-              </dd>
-            </dl>
-          );
-        },
-      }),
-      helper.display({
-        id: "in_sync",
-        header: "In sync",
+        id: "configuration",
+        header: "Configuration",
         cell: (info) => {
           const node = info.row.original;
-          // Stale nodes are never presented as in sync: the observation is not fresh.
-          if (node.stale) {
-            return <span className="text-text-muted">Unknown (stale)</span>;
-          }
-          return node.environment.in_sync ? (
-            <span className="inline-flex items-center gap-1 text-success">
-              <CircleCheckIcon className="size-4" aria-hidden /> In sync
-            </span>
-          ) : (
-            <span className="inline-flex items-center gap-1 text-warning">
-              <CircleAlertIcon className="size-4" aria-hidden /> Not in sync
+          const env = node.environment;
+          return (
+            <span className="flex flex-col items-end gap-1 md:items-start">
+              <SyncState node={node} />
+              <dl className="grid grid-cols-[auto_auto] gap-x-2 text-xs">
+                <dt className="text-text-muted">Desired</dt>
+                <dd>
+                  <Digest value={env.desired_digest} label="desired digest" />
+                </dd>
+                <dt className="text-text-muted">Serving</dt>
+                <dd>
+                  <Digest value={env.serving_digest} label="serving digest" />
+                </dd>
+                <dt className="text-text-muted">Applied</dt>
+                <dd>
+                  <Digest value={node.applied_composition_digest} label="applied composition digest" />
+                </dd>
+              </dl>
             </span>
           );
         },
@@ -118,7 +120,7 @@ function Nodes({ environment }: { environment: Environment }) {
       }),
       helper.display({
         id: "deployment",
-        header: "Latest deployment",
+        header: "Deployment",
         cell: (info) => {
           const state = info.row.original.environment.latest_deployment_state;
           return state ? <StatusBadge status={deploymentStatePresentation(state)} /> : <span className="text-text-muted">None</span>;
@@ -183,6 +185,20 @@ function Nodes({ environment }: { environment: Environment }) {
   );
 }
 
+/** Whether the node serves the desired configuration. Stale nodes are never shown as in sync. */
+function SyncState({ node }: { node: GatewayNodeStatus }) {
+  if (node.stale) return <span className="text-text-muted">Unknown (stale)</span>;
+  return node.environment.in_sync ? (
+    <span className="inline-flex items-center gap-1 text-success">
+      <CircleCheckIcon className="size-4" aria-hidden /> In sync
+    </span>
+  ) : (
+    <span className="inline-flex items-center gap-1 text-warning">
+      <CircleAlertIcon className="size-4" aria-hidden /> Not in sync
+    </span>
+  );
+}
+
 /**
  * Envoy-side access-log loss (ADR-0017 item 28): when Envoy last dropped or failed to flush access-log
  * entries. Counts are gateway-wide and never shown to tenants.
@@ -200,8 +216,9 @@ export function AccessLogStatus({ lastLossAt }: { lastLossAt: string | null }) {
       <span className="inline-flex items-center gap-1 text-warning">
         <CircleAlertIcon className="size-4" aria-hidden /> Entries dropped
       </span>
-      <span className="text-xs text-text-muted">
-        Last loss <RelativeTime iso={lastLossAt} showAbsolute />
+      <span className="flex flex-col items-end text-xs text-text-muted md:items-start">
+        <span>Last loss</span>
+        <RelativeTime iso={lastLossAt} showAbsolute absoluteClassName={TIGHT_ABSOLUTE} />
       </span>
     </span>
   );
