@@ -89,8 +89,9 @@ All long-running services drop all capabilities and set `no-new-privileges`; the
 | `upstreams` | yes | envoy, upstream-* | Upstreams are reachable only through Envoy and have no egress |
 | `observability` | yes (fixed subnet `172.30.9.0/24`) | envoy (`172.30.9.2`), prometheus, grafana | Envoy's stats-only listener on port 9902 |
 | `observability-ui` | no | grafana | Only to publish Grafana on loopback (`GRAFANA_PORT`, default 3001) |
+| `egress` | no | scheduler | Outbound internet for the 15-minute `jwt-issuers:refresh` of URL-sourced JWKS; publishes nothing |
 
-Envoy never joins `db`, `cache` or `frontend`. The policy service joins only `cache`; the telemetry receiver joins only `db`. The backend containers never join `upstreams`; the upstream allowlist (`APISHIELD_UPSTREAM_ALLOWED_HOSTS`) is checked by name. CI asserts these memberships in the `stack` job ("Gateway isolation").
+Envoy never joins `db`, `cache` or `frontend`. The policy service joins only `cache`; the telemetry receiver joins only `db`; only the scheduler joins `egress`. The backend containers never join `upstreams`; the upstream allowlist (`APISHIELD_UPSTREAM_ALLOWED_HOSTS`) is checked by name. CI asserts these memberships in the `stack` job ("Gateway isolation").
 
 ### Volumes
 

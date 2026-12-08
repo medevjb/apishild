@@ -85,9 +85,9 @@ Prometheus scrapes Envoy's stats-only listener (`172.30.9.2:9902`, `/stats/prome
 |---|---|---|
 | `DASHBOARD_PORT` | 3000 | If changed, also set `APP_URL` and `SANCTUM_STATEFUL_DOMAINS` to the new origin, or sign-in fails |
 | `MANAGEMENT_API_PORT` | 8000 | |
-| `GATEWAY_PORT` | 8080 | `scripts/demo-traffic.sh` reads `GATEWAY_PORT` from the shell, not from `.env`: run `GATEWAY_PORT=8081 make demo` |
+| `GATEWAY_PORT` | 8080 | Also read by `scripts/demo-traffic.sh` (`make demo`) from `.env`; a value set in the shell wins |
 | `GRAFANA_PORT` | 3001 | Observability profile |
-| `ENVOY_LOG_LEVEL`, `APISHIELD_POLICY_LOG_LEVEL`, `APISHIELD_TELEMETRY_LOG_LEVEL`, `LOG_LEVEL` | info / info / info / debug | |
+| `ENVOY_LOG_LEVEL`, `APISHIELD_POLICY_LOG_LEVEL`, `APISHIELD_TELEMETRY_LOG_LEVEL`, `LOG_LEVEL` | info / info / info / info | `APP_DEBUG` defaults to `false`; set it to `true` only while debugging locally (debug pages show stack traces and config) |
 | `DEMO_USER_PASSWORD` | `password` | Local demo accounts only |
 
 Do not edit the generated secrets by hand. Re-running `make secrets` never rotates them.
