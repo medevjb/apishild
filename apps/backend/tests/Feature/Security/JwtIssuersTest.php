@@ -232,14 +232,10 @@ it('P5-03 issuer create and update share the per-user outbound-fetch budget (thr
     $client->patch("/api/v1/jwt-issuers/{$first}", ['name' => 'Renamed', 'version' => 1])->assertOk();
     expect($this->jwks->connections)->toHaveCount(2);
 
-    // 429 is outside the per-operation responses in docs/openapi.yaml (API.md §5 documents it
-    // globally); the contract check is off for the throttled calls only.
-    $client->validateContract = false;
     $create = $client->post(issuersUrl(), $url(3))->assertStatus(429)->assertJsonPath('error.code', 'rate_limited');
     expect((int) $create->headers->get('Retry-After'))->toBeGreaterThanOrEqual(1)->toBeLessThanOrEqual(60);
     $client->patch("/api/v1/jwt-issuers/{$first}", ['jwks_source' => 'url', 'jwks_url' => 'https://idp.example.com/other', 'version' => 2])
         ->assertStatus(429)->assertJsonPath('error.code', 'rate_limited');
-    $client->validateContract = true;
 
     // Refused before any DNS lookup or connection, and nothing was saved.
     expect($this->jwks->connections)->toHaveCount(2)

@@ -52,6 +52,17 @@ Related ADRs: [0005 IDs/time](adr/0005-identifiers-and-time.md),
 | 419 | CSRF token missing/mismatched (Laravel's status). Code `csrf_token_mismatch`. Client refetches `/sanctum/csrf-cookie` and retries once |
 | 422 | Validation failed (field errors) or semantic rule failed on input. Includes `invalid_credentials` on login |
 | 429 | Throttled. Always includes `Retry-After` (seconds) |
+
+**Throttles (Phase 5).** All are per user unless stated; every 429 carries `Retry-After`.
+
+| Budget | Limit | Applies to |
+|---|---|---|
+| `api` | 300 / min (`API_RATE_LIMIT_PER_MINUTE`); per client IP when not signed in | every `/api/v1` request |
+| `configurations` | 30 / min | validate, publish, rollback; JWT issuer create, update and refresh (outbound JWKS fetch; the 429 comes before any DNS lookup) |
+| `api-keys` | 60 / min | API key create and rotate |
+| `openapi-imports` | 10 / min | OpenAPI import preview + apply |
+| `login` | 30 / min per client IP | `POST /auth/login` |
+| login failures | 5 / 60 s per (email, client IP) **and** 10 / 900 s per email | `POST /auth/login`. Every attempt counts before the password check; a successful login clears both counters. The per-email bucket ignores the client IP, so a forged `X-Forwarded-For` cannot reset it (AUTH-10). Only the dashboard container is a trusted proxy |
 | 5xx | Server error; envelope with `code: "server_error"`, no internals |
 
 **Cross-tenant rule (anti-enumeration):** if the user is not a member of the organization that
@@ -268,7 +279,7 @@ Deployment failure `reason` codes (schema `DeploymentReason`, not HTTP errors):
 | `resource_in_use` | 409 | Deleting a policy or JWT issuer that a non-deleted route uses (extends Phase 2) | `details.route_ids[]` (sorted) |
 | `retries_require_safe_methods` | 422 | Route `retries` non-null while methods are not a subset of GET, HEAD, OPTIONS (including `*`) | `fields.retries` |
 | `rate_limit_requires_auth` | 422 | A `rate_limit` policy with `key_by: consumer` on a route with `auth = none` (route write or policy update) | `fields.policy_ids` or `fields["config.key_by"]`; `details.route_ids[]` |
-| `cors_requires_options` | 422 | A `cors` policy on a route whose methods include neither `OPTIONS` nor `*` | `fields.policy_ids` or `fields.methods`; `details.route_ids[]` |
+| `cors_requires_options` | 422 | A `cors` policy on a route whose methods include neither `OPTIONS` nor `*` (route write or policy update) | `fields.policy_ids` or `fields.methods` on a route write; no field on a policy update; `details.route_ids[]` |
 | `policy_type_conflict` | 422 | Two policies of the same type in one route's `policy_ids` | `fields.policy_ids`; `details.type` |
 | `cidr_not_canonical` | 422 | An ip policy CIDR is not canonical (host bits, IPv4-mapped IPv6, non-RFC 5952 text, missing prefix length) | `fields["config.allow.N"]`/`["config.deny.N"]`; `details.entries[] = {field, value, canonical}` (`canonical` null if none exists) |
 | `cors_credentials_wildcard` | 422 | Origin `*` together with `allow_credentials: true`, or `*` combined with other origins | `fields["config.allow_origins"]` |

@@ -171,6 +171,8 @@ export interface paths {
          *     is `synced`; `pending` means the runtime store will be updated by a retrying job. More than 10
          *     active keys on the consumer → 422 `limit_exceeded` (`details.limit = active_keys_per_consumer`).
          *     A deleted consumer is 404. Audited as `api_key.created` (prefix only).
+         *
+         *     Throttled: a per-user budget of 60 key issues (create + rotate) per minute.
          */
         post: operations["createApiKey"];
         delete?: never;
@@ -446,6 +448,8 @@ export interface paths {
          *     removed; docs/GATEWAY_CONTRACT.md §13.4.6.1); no usable key → 422 `jwks_invalid`. `issuer` is
          *     unique per environment. More than 20 issuers → 422 `limit_exceeded`. Audited as
          *     `jwt_issuer.created`.
+         *
+         *     Throttled with validate/publish: a per-user budget of 30 outbound-fetch calls per minute (429 before any DNS lookup or connection).
          */
         post: operations["createJwtIssuer"];
         delete?: never;
@@ -700,6 +704,8 @@ export interface paths {
          *     (422 `jwks_fetch_failed`, nothing saved); switching to `inline` requires `jwks`. Changes reach
          *     the gateway on the next publish (the applied version keeps its keys). Audited as
          *     `jwt_issuer.updated`.
+         *
+         *     Throttled with validate/publish: a per-user budget of 30 outbound-fetch calls per minute (429 before any DNS lookup or connection).
          */
         patch: operations["updateJwtIssuer"];
         trace?: never;
@@ -723,6 +729,8 @@ export interface paths {
          *     the stored keys are kept and `jwks_last_error` is set. An `inline` issuer → 409
          *     `jwks_source_inline`. New keys reach the gateway on the next publish. The scheduler runs the
          *     same refresh every 15 minutes.
+         *
+         *     Throttled with validate/publish: a per-user budget of 30 outbound-fetch calls per minute.
          */
         post: operations["refreshJwtIssuerKeys"];
         delete?: never;
@@ -796,6 +804,8 @@ export interface paths {
          *     absent) or shortens its expiry to `old_key_expires_at` (> now + 60 s, ≤ now + 7 days). Only an
          *     active key can be rotated (409 `key_not_active`), and only once (409 `key_already_rotated`).
          *     Audited as `api_key.rotated`.
+         *
+         *     Throttled: a per-user budget of 60 key issues (create + rotate) per minute. With `old_key_expires_at` set, the old key stays active, so the consumer limit applies: at 10 active keys the answer is 422 `limit_exceeded` (`details.limit` = `active_keys_per_consumer`). Immediate revocation is always allowed.
          */
         post: operations["rotateApiKey"];
         delete?: never;
@@ -3103,6 +3113,7 @@ export interface operations {
             404: components["responses"]["NotFound"];
             419: components["responses"]["CsrfTokenMismatch"];
             422: components["responses"]["UnprocessableEntity"];
+            429: components["responses"]["TooManyRequests"];
         };
     };
     getDeployment: {
@@ -3598,6 +3609,7 @@ export interface operations {
             409: components["responses"]["Conflict"];
             419: components["responses"]["CsrfTokenMismatch"];
             422: components["responses"]["UnprocessableEntity"];
+            429: components["responses"]["TooManyRequests"];
         };
     };
     getEnvironmentMetrics: {
@@ -4107,6 +4119,7 @@ export interface operations {
             409: components["responses"]["Conflict"];
             419: components["responses"]["CsrfTokenMismatch"];
             422: components["responses"]["UnprocessableEntity"];
+            429: components["responses"]["TooManyRequests"];
         };
     };
     refreshJwtIssuerKeys: {
@@ -4141,6 +4154,7 @@ export interface operations {
             409: components["responses"]["Conflict"];
             419: components["responses"]["CsrfTokenMismatch"];
             422: components["responses"]["UnprocessableEntity"];
+            429: components["responses"]["TooManyRequests"];
         };
     };
     getApiKey: {
@@ -4251,6 +4265,7 @@ export interface operations {
             409: components["responses"]["Conflict"];
             419: components["responses"]["CsrfTokenMismatch"];
             422: components["responses"]["UnprocessableEntity"];
+            429: components["responses"]["TooManyRequests"];
         };
     };
     getMe: {

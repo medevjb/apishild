@@ -401,12 +401,8 @@ it('key create and rotate share a per-user issue budget (throttle:api-keys)', fu
     issueKey($consumer, ['name' => 'b']);
     $client->post('/api/v1/keys/'.$first['id'].'/rotate', [])->assertCreated();
 
-    // 429 is outside the per-operation responses in docs/openapi.yaml (API.md §5 documents it
-    // globally); the contract check is off for the throttled calls only.
-    $client->validateContract = false;
     $limited = $client->post("/api/v1/consumers/{$consumer}/keys", ['name' => 'c'])->assertStatus(429)->assertJsonPath('error.code', 'rate_limited');
     expect((int) $limited->headers->get('Retry-After'))->toBeGreaterThanOrEqual(1)->toBeLessThanOrEqual(60);
-    $client->validateContract = true;
 
     expect(ApiKey::query()->where('consumer_id', $consumer)->count())->toBe(3);
     // Revoking is never throttled by this budget, and another user has their own.
