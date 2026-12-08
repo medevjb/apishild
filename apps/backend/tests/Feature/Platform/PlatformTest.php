@@ -29,24 +29,30 @@ it('readiness sets no session cookie', function () {
     expect($this->get('/ready')->headers->getCookies())->toBeEmpty();
 });
 
-it('OPS-03 Horizon is denied to guests and non-owners even with APP_ENV=local', function () {
+it('OPS-03 P5-02 Horizon is denied to guests and every tenant role, owners included, even with APP_ENV=local', function () {
     tenants();
     $this->app['env'] = 'local';
+    expect(config('apishield.horizon_operator_user_ids'))->toBe([]);
 
     $guest = api();
     $guest->get('/horizon')->assertForbidden();
     $guest->get('/horizon/api/stats')->assertForbidden();
 
-    foreach (['admin', 'editor', 'viewer'] as $role) {
-        as_('acme', $role)->get('/horizon/api/stats')->assertForbidden();
+    foreach ([['acme', 'owner'], ['globex', 'owner'], ['acme', 'admin'], ['acme', 'editor'], ['acme', 'viewer']] as [$tenant, $role]) {
+        $client = as_($tenant, $role);
+        $client->get('/horizon/api/stats')->assertForbidden();
+        $client->get('/horizon/api/jobs/failed')->assertForbidden();
     }
 });
 
-it('OPS-03 Horizon is available to an authenticated organization owner', function () {
+it('OPS-03 P5-02 Horizon is available only to an explicitly listed platform operator', function () {
     tenants();
-    $this->app['env'] = 'local';
+    config(['apishield.horizon_operator_user_ids' => [strtolower(Tenants::user('acme', 'viewer'))]]);
 
-    as_('acme', 'owner')->get('/horizon')->assertOk();
+    // Listed: allowed whatever the tenant role. Not listed: an owner is still refused.
+    as_('acme', 'viewer')->get('/horizon/api/stats')->assertOk();
+    as_('acme', 'owner')->get('/horizon/api/stats')->assertForbidden();
+    as_('globex', 'owner')->get('/horizon/api/stats')->assertForbidden();
 });
 
 it('AUTH-08 no GET/HEAD route maps to a mutating action', function () {
