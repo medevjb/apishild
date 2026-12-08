@@ -100,7 +100,7 @@ function Analytics({ environment }: { environment: Environment }) {
       />
 
       {metrics ? (
-        <WindowLabel from={metrics.from} to={metrics.to} suffix={`${granularityLabel(metrics.granularity)} · UTC`} />
+        <WindowLabel from={metrics.from} to={metrics.to} suffix={granularityLabel(metrics.granularity)} />
       ) : null}
       <TelemetryNotice status={overall.data?.meta.telemetry} />
 

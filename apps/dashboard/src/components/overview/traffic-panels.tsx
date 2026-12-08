@@ -130,14 +130,18 @@ export function TrafficPanels({ environment }: { environment: Environment }) {
               }
             />
           ) : (
-            <ul className="divide-y text-dense">
+            // In a narrow card the path gets its own full-width line instead of a sliver between the
+            // badges (container query: the card is narrow on phones and in the desktop grid alike).
+            <ul className="@container divide-y text-dense">
               {recent.data.data.map((log) => (
                 <li key={log.id} className="flex flex-wrap items-center gap-x-2 gap-y-1 py-2">
                   <MethodBadge method={log.method} />
-                  <LiteralText value={log.path} className="min-w-0 flex-1" />
+                  <LiteralText value={log.path} className="order-1 min-w-0 basis-full @md:order-none @md:basis-0 @md:flex-1" />
                   <HttpStatus status={log.status} statusClass={log.status_class} />
-                  <span className="w-16 text-right text-xs text-text-muted tabular-nums">{formatDurationMs(log.duration_ms)}</span>
-                  <span className="w-full text-xs text-text-muted">
+                  <span className="ml-auto w-16 text-right text-xs text-text-muted tabular-nums @md:ml-0">
+                    {formatDurationMs(log.duration_ms)}
+                  </span>
+                  <span className="order-2 w-full text-xs text-text-muted @md:order-none">
                     <RelativeTime iso={log.occurred_at} /> ·{" "}
                     <Link
                       href={`/requests?request_id=${encodeURIComponent(log.request_id)}`}

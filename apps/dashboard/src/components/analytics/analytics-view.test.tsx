@@ -60,7 +60,7 @@ describe("AnalyticsView", () => {
     expect(Date.parse(overall.to!) - Date.parse(overall.from!)).toBe(3_600_000);
     expect(byRoute.from).toBe(overall.from);
     expect(byRoute.to).toBe(overall.to);
-    expect(screen.getByText(/1 min buckets · UTC/)).toBeInTheDocument();
+    expect(screen.getByText(/· 1 min buckets$/)).toBeInTheDocument();
   });
 
   it("shows 'Not enough data' instead of 0 when percentiles are null", async () => {

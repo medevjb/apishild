@@ -17,6 +17,12 @@ import { DataGrid } from "./chart-panel";
 const AXIS = { fontSize: 12, fill: "var(--text-muted)" };
 const CHART_STYLE = { width: "100%", height: 224 } as const;
 
+/**
+ * Recharts colours legend labels with the series colour, which is below 4.5:1 for some series in the
+ * light theme. The swatch keeps the colour; the label uses the body text colour.
+ */
+const legendLabel = (value: ReactNode) => <span className="text-foreground">{value}</span>;
+
 function bucketLabel(payload: ReadonlyArray<{ payload?: unknown }>, granularitySeconds: number): ReactNode {
   const row = payload[0]?.payload as { t?: string } | undefined;
   if (!row?.t) return null;
@@ -52,7 +58,7 @@ export function TrafficChart({ rows, granularitySeconds }: { rows: TrafficRow[];
         labelFormatter={(_label, payload) => bucketLabel(payload, granularitySeconds)}
         formatter={(value, name) => [`${formatCount(Number(value))} requests`, name]}
       />
-      <Legend iconType="square" wrapperStyle={{ fontSize: 12 }} />
+      <Legend iconType="square" wrapperStyle={{ fontSize: 12 }} formatter={legendLabel} />
       {TRAFFIC_SERIES.map((s) => (
         <Bar key={s.key} dataKey={s.key} name={s.label} stackId="status" fill={s.color} isAnimationActive={false} />
       ))}
@@ -111,7 +117,7 @@ export function LatencyChart({ rows, granularitySeconds }: { rows: LatencyRow[];
         labelFormatter={(_label, payload) => bucketLabel(payload, granularitySeconds)}
         formatter={(value, name) => [value === null || value === undefined ? "Not enough data" : formatDurationMs(Number(value)), name]}
       />
-      <Legend iconType="plainline" wrapperStyle={{ fontSize: 12 }} />
+      <Legend iconType="plainline" wrapperStyle={{ fontSize: 12 }} formatter={legendLabel} />
       {LATENCY_SERIES.map((s) => (
         <Line
           key={s.key}
