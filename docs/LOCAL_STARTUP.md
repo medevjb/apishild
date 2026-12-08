@@ -123,7 +123,7 @@ There is no Make target that deletes volumes, and that is deliberate.
 ## 9. Host tooling (no containers)
 
 ```bash
-make check          # lint + typecheck + test + build (Pest uses apps/backend/.env)
+make check          # lint + typecheck + test + build
 ```
 
-See [TESTING.md](TESTING.md) for each test layer, including the gateway smoke suite (`gateway/envoy/ci/smoke.sh`, needs Docker) and the Go modules (`go` 1.27, or the `golang:1.27.4-trixie` image).
+`make test` / `make check` run Pest, which needs a separate, disposable PostgreSQL and Redis on `127.0.0.1` (database name ending in `_test`, see `apps/backend/phpunit.xml`); the Compose stack does not publish its own. See [TESTING.md](TESTING.md) for each test layer, including the gateway smoke suite (`gateway/envoy/ci/smoke.sh`, needs Docker) and the Go modules (`go` 1.27, or the `golang:1.27.4-trixie` image).
