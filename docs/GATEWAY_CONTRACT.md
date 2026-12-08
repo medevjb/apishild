@@ -2629,3 +2629,49 @@ and the backend, so `smoke-p4.sh` also runs in the CI stack job (`compose.ci.yam
 6. Proxying to Envoy's own admin pipe from a listener. (smoke 19)
 7. Raw non-UTF-8 bytes in the path: rejected by Envoy, or a rejected ALS message. (smoke 21)
 8. Grafana with `read_only` and no capabilities. (smoke 20)
+
+## 15. Phase 5 amendments (gateway, 2026-12-08)
+
+Implemented in `gateway/envoy/bootstrap.json`; checked by `gateway/envoy/ci/smoke-p5.sh`. Design notes and
+sources: `gateway/COMPOSE_INTEGRATION.md` §10.
+
+**15.1 Body cap** (amends §14.12 "Body size", ADR-0017 §32). The gateway rejects request bodies over
+10,485,760 bytes (10 MiB).
+- `apishield.request_body_cap` (`envoy.filters.http.rbac`, the second HTTP filter after `set_filter_state`)
+  denies a request whose `content-length` is in [10485761, 2^63−1) (policy `request_body_over_cap`,
+  `rules_stat_prefix: body_cap.`). `local_reply_config.mappers[0]` turns that 403 into 413.
+- Bodies without Content-Length pass `apishield.chunked_body_cap` (an `ExtensionWithMatcher` around
+  `envoy.filters.http.buffer` with `max_request_bytes: 10485760`, skipped when `content-length` is present,
+  placed immediately before the router). They are buffered, then forwarded with Content-Length; over the
+  cap the answer is 413 (`request_payload_too_large`).
+- Content-Length bodies keep streaming.
+- Oversized requests get the generic `gateway_error` 413 with `x-request-id` and are logged with status 413.
+  The 413 carries no CORS headers.
+- GW-DOS-03 is no longer N/A (smoke P5-01, P5-05). Per-route limits are a renderer follow-up
+  (`gateway/COMPOSE_INTEGRATION.md` §10.5).
+
+**15.2 No `x-envoy-*` upstream** (amends §3 Rules). `apishield.strip_envoy_headers`
+(`envoy.filters.http.header_mutation`, request `remove_on_match` prefix `x-envoy-`, ignore case) runs after
+ext_authz, before the buffer filter and the router. It removes the HCM-set `x-envoy-external-address` (the
+TCP peer, equal to the last `x-forwarded-for` entry). Upstreams take the client address from the **last**
+XFF entry; earlier entries are client-supplied. Smoke asserts that the reserved headers seen upstream are only
+the gateway-set `x-apishield-*` names.
+
+**15.3 Timeouts** (amends §3 limits; security review P5-07).
+- HCM `request_timeout: 120s` (disarmed when the request ends or the response starts, so slow responses
+  and route timeouts up to 300 s are unaffected).
+- `common_http_protocol_options.max_stream_duration: 600s`, `max_connection_duration: 3600s`,
+  `http1_safe_max_connection_duration: true`.
+- `http_protocol_options.allow_chunked_length: false` and `stream_error_on_invalid_http_message: false`
+  are written explicitly (Envoy defaults).
+- `request_headers_timeout: 10s` and `stream_idle_timeout: 60s` are unchanged.
+- Any increase of the 300 s route-timeout maximum must keep `max_stream_duration ≥ request_timeout +
+  max route timeout`.
+
+**15.4 HTTP filter order of `apishield_http`** (amends §13.2 and §14.6a): `set_filter_state`,
+`apishield.request_body_cap`, `rbac`, `cors`, `jwt_authn`, `ext_authz`, `apishield.strip_envoy_headers`,
+`apishield.chunked_body_cap`, `router`.
+
+**Residual risks.** Concurrent chunked uploads can each hold up to 10 MiB (no overload-manager heap action
+yet). A slowly sent Content-Length body streams to the upstream, so the gateway's 120 s timer is proven only
+for chunked bodies (P5-11). Clients uploading close to 10 MiB below about 0.7 Mbit/s get 408.

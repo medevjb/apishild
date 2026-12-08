@@ -222,7 +222,7 @@ jobs:
   gateway-smoke:
     name: gateway / envoy smoke (no backend)
     runs-on: ubuntu-24.04
-    timeout-minutes: 40             # Phase 4 adds ~31k requests, a Postgres pause, the pgtest image
+    timeout-minutes: 45             # Phase 4: ~31k requests, a Postgres pause; Phase 5: ~2.5 min body/timeout checks
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Envoy contract checks (GATEWAY_CONTRACT §12, §13, §14)
