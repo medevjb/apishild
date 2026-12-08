@@ -354,6 +354,45 @@ it('enforces 10 active keys per consumer (expired and revoked keys do not count)
     expect($listed->firstWhere('id', $consumer)['active_key_count'])->toBe(10);
 });
 
+it('a key kept in a rotation grace period is active and counts toward the 10-key limit (DOMAIN_MODEL §6.9)', function () {
+    $consumer = keyConsumer();
+    $client = as_('acme', 'editor');
+    $keys = [];
+    for ($i = 0; $i < 9; $i++) {
+        $keys[] = issueKey($consumer, ['name' => "k{$i}"])['id'];
+    }
+    $grace = fn (): string => CarbonImmutable::now()->addHour()->toIso8601ZuluString();
+    $active = fn (): int => ApiKey::query()->where('consumer_id', $consumer)->active()->count();
+
+    // Lower edge: 9 active, a grace rotation makes 10 (old key still active + new key).
+    $client->post('/api/v1/keys/'.$keys[0].'/rotate', ['old_key_expires_at' => $grace()])->assertCreated();
+    expect($active())->toBe(10);
+
+    // At 10: creating a key and a second grace rotation are both refused, and nothing changes.
+    $client->post("/api/v1/consumers/{$consumer}/keys", ['name' => 'eleventh'])
+        ->assertStatus(422)->assertJsonPath('error.code', 'limit_exceeded')
+        ->assertJsonPath('error.details.limit', 'active_keys_per_consumer')->assertJsonPath('error.details.max', 10);
+    $client->post('/api/v1/keys/'.$keys[1].'/rotate', ['old_key_expires_at' => $grace()])
+        ->assertStatus(422)->assertJsonPath('error.code', 'limit_exceeded')
+        ->assertJsonPath('error.details.limit', 'active_keys_per_consumer')->assertJsonPath('error.details.max', 10);
+    expect($active())->toBe(10)
+        ->and(ApiKey::query()->where('consumer_id', $consumer)->count())->toBe(10)
+        ->and(ApiKey::query()->findOrFail($keys[1])->expires_at)->toBeNull()
+        ->and(ApiKey::query()->where('rotated_from_key_id', $keys[1])->exists())->toBeFalse()
+        ->and(AuditLog::query()->where('action', 'api_key.rotated')->count())->toBe(1)
+        ->and(RuntimeRedis::keys())->toHaveCount(10);
+
+    // Immediate revocation does not grow the set, so it is allowed at the limit.
+    $client->post('/api/v1/keys/'.$keys[1].'/rotate', [])->assertCreated()->assertJsonPath('data.previous_key.status', 'revoked');
+    expect($active())->toBe(10);
+
+    // When the grace period ends the old key stops counting and the slot frees up.
+    ApiKey::query()->whereKey($keys[0])->update(['expires_at' => CarbonImmutable::now()->subSecond()]);
+    expect($active())->toBe(9);
+    issueKey($consumer, ['name' => 'tenth']);
+    expect($active())->toBe(10);
+});
+
 it('validates key expiry and keeps keys tenant-isolated', function () {
     $consumer = keyConsumer();
     $client = as_('acme', 'editor');
