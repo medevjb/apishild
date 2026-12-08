@@ -44,11 +44,11 @@ x-envoy-config-rw: &envoy-config-rw
 x-backend-env: &backend-env
   APP_NAME: APIShield
   APP_ENV: ${APP_ENV:-local}
-  APP_DEBUG: ${APP_DEBUG:-true}
+  APP_DEBUG: ${APP_DEBUG:-false}
   APP_KEY: ${APP_KEY:?run make setup}
   APP_URL: ${APP_URL:-http://localhost:3000}
   LOG_CHANNEL: stderr
-  LOG_LEVEL: ${LOG_LEVEL:-debug}
+  LOG_LEVEL: ${LOG_LEVEL:-info}
   DB_CONNECTION: pgsql
   DB_HOST: postgres
   DB_PORT: "5432"
@@ -184,6 +184,10 @@ services:
   scheduler:
     <<: *backend-service
     command: ["php", "artisan", "schedule:work"]
+    # jwt-issuers:refresh fetches url-sourced JWKS from the internet every 15 minutes
+    # (ADR-0016), so the scheduler needs egress. It gets its own non-internal network instead
+    # of frontend: frontend is the TRUSTED_PROXIES range, and egress publishes nothing.
+    networks: [db, cache, egress]
 
   gateway-init:
     <<: *backend-service
@@ -432,6 +436,7 @@ networks:
       config:
         - subnet: 172.30.9.0/24
   observability-ui: {}            # non-internal: only to publish Grafana on loopback
+  egress: {}                      # non-internal: outbound JWKS fetches by the scheduler only
 
 volumes:
   pgdata: {}
