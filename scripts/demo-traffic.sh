@@ -11,6 +11,11 @@ set -euo pipefail
 
 rounds="${1:-20}"
 [[ "$rounds" =~ ^[0-9]+$ && "$rounds" -ge 1 && "$rounds" -le 1000 ]] || { echo "rounds must be 1..1000" >&2; exit 2; }
+env_file="$(dirname "$0")/../.env"
+if [[ -z "${GATEWAY_PORT:-}" && -f "$env_file" ]]; then
+  # Same port compose publishes (GATEWAY_PORT in .env); the shell value wins if set.
+  GATEWAY_PORT=$(sed -n 's/^GATEWAY_PORT=\([0-9]*\)$/\1/p' "$env_file" | tail -n 1)
+fi
 gateway="http://127.0.0.1:${GATEWAY_PORT:-8080}"
 host="${DEMO_HOST:-dev.storefront.acme.localhost}"
 
