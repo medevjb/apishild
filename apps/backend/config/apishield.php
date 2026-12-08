@@ -99,4 +99,10 @@ return [
     */
     'openapi_import_rate_limit_per_minute' => (int) env('APISHIELD_OPENAPI_IMPORT_RATE_LIMIT_PER_MINUTE', 10),
 
+    /*
+    | Phase 5: per-user budget for issuing API keys (create + rotate). Each issue writes a key
+    | row and an audit row that are never deleted, plus a synchronous Redis write.
+    */
+    'api_key_issue_rate_limit_per_minute' => (int) env('APISHIELD_API_KEY_ISSUE_RATE_LIMIT_PER_MINUTE', 60),
+
 ];
