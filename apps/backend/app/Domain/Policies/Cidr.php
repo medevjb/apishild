@@ -42,7 +42,7 @@ final readonly class Cidr
         $address = $parts[0];
         $lengthText = $parts[1] ?? null;
 
-        if (preg_match('/^[0-9A-Fa-f:.]+$/', $address) !== 1) {
+        if (preg_match('/^[0-9A-Fa-f:.]+\z/', $address) !== 1) {
             return new self($input, null, false);
         }
 
@@ -58,7 +58,7 @@ final readonly class Cidr
 
         if ($lengthText === null) {
             $length = $bits;
-        } elseif (preg_match('/^[0-9]{1,3}$/', $lengthText) === 1 && (int) $lengthText <= $bits) {
+        } elseif (preg_match('/^[0-9]{1,3}\z/', $lengthText) === 1 && (int) $lengthText <= $bits) {
             $length = (int) $lengthText;
         } else {
             return new self($input, null, false);
@@ -97,7 +97,7 @@ final readonly class Cidr
         $bytes = '';
 
         foreach ($octets as $octet) {
-            if (preg_match('/^[0-9]{1,3}$/', $octet) !== 1 || (int) $octet > 255) {
+            if (preg_match('/^[0-9]{1,3}\z/', $octet) !== 1 || (int) $octet > 255) {
                 return null;
             }
 
@@ -149,7 +149,7 @@ final readonly class Cidr
         $bytes = '';
 
         foreach ($groups as $group) {
-            if (preg_match('/^[0-9A-Fa-f]{1,4}$/', $group) !== 1) {
+            if (preg_match('/^[0-9A-Fa-f]{1,4}\z/', $group) !== 1) {
                 return null;
             }
 

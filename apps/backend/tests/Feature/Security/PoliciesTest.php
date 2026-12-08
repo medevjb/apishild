@@ -1,5 +1,7 @@
 <?php
 
+use App\Domain\Policies\PolicyConfig;
+use App\Http\Errors\ApiException;
 use App\Models\AuditLog;
 use App\Models\GatewayPolicy;
 use Database\Seeders\DemoTenants;
@@ -166,6 +168,17 @@ it('re-checks every attached route on a policy update, in the update transaction
     DB::table('routes')->whereIn('id', [$webhooks, $graphql])->update(['methods' => DB::raw("ARRAY['OPTIONS','POST']::text[]")]);
     $client->patch('/api/v1/policies/'.$cors, ['name' => 'Renamed', 'version' => 2])->assertOk()->assertJsonPath('data.version', 3);
 });
+
+it('P5-08 policy configs reject a trailing newline even without the TrimStrings middleware', function (string $type, array $config, string $code) {
+    // Called directly: the HTTP path trims strings first, which would hide a `$` anchor.
+    expect(fn () => PolicyConfig::canonical($type, $config))
+        ->toThrow(fn (ApiException $e) => expect([$e->status, $e->errorCode])->toBe([422, $code]));
+})->with([
+    'cors origin' => ['cors', ['allow_origins' => ["https://app.example.com\n"]] + CORS, 'validation_failed'],
+    'cors allow header' => ['cors', ['allow_headers' => ["X-A\n"]] + CORS, 'validation_failed'],
+    'cors expose header' => ['cors', ['expose_headers' => ["X-A\n"]] + CORS, 'validation_failed'],
+    'ip cidr' => ['ip', ['allow' => ["10.0.0.0/8\n"], 'deny' => []], 'validation_failed'],
+]);
 
 it('treats policies of other environments and tenants like unknown IDs (T-API-02)', function () {
     $routes = DemoTenants::gateway('acme')['routes'];
