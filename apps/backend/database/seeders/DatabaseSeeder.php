@@ -2,11 +2,13 @@
 
 namespace Database\Seeders;
 
+use App\Domain\JwtIssuers\JwksNormalizer;
 use App\Domain\Policies\PolicyConfig;
 use App\Models\Consumer;
 use App\Models\Environment;
 use App\Models\GatewayPolicy;
 use App\Models\GatewayRoute;
+use App\Models\JwtIssuer;
 use App\Models\Membership;
 use App\Models\Organization;
 use App\Models\Project;
@@ -89,10 +91,10 @@ class DatabaseSeeder extends Seeder
     }
 
     /**
-     * Consumers (never keys) and unattached policies; configs go through the same
-     * canonicalisation as the API.
+     * Consumers (never keys), unattached policies and unattached JWT issuers; configs and
+     * JWKS go through the same canonicalisation as the API.
      *
-     * @param  array{consumers: list<array{id: string, name: string, description: string}>, policies: list<array{id: string, type: string, name: string, description: string, config: array<string, mixed>}>}  $security
+     * @param  array{consumers: list<array{id: string, name: string, description: string}>, policies: list<array{id: string, type: string, name: string, description: string, config: array<string, mixed>}>, jwt_issuers: list<array{id: string, name: string, description: string, issuer: string, audiences: list<string>, algorithms: list<string>, kid: string}>}  $security
      */
     private function seedSecurity(string $organizationId, string $environmentId, array $security): void
     {
@@ -117,6 +119,66 @@ class DatabaseSeeder extends Seeder
                 ],
             );
         }
+
+        foreach ($security['jwt_issuers'] as $issuer) {
+            $existing = JwtIssuer::withTrashed()->find($issuer['id']);
+            $attributes = [
+                'organization_id' => $organizationId,
+                'environment_id' => $environmentId,
+                'name' => $issuer['name'],
+                'description' => $issuer['description'],
+                'issuer' => $issuer['issuer'],
+                'audiences' => $issuer['audiences'],
+                'algorithms' => $issuer['algorithms'],
+                'clock_skew_seconds' => 60,
+                'jwks_source' => 'inline',
+                'jwks_url' => null,
+                'deleted_at' => null,
+            ];
+
+            if ($existing !== null) {
+                // Re-seeding keeps the stored key: a new key would silently change the draft.
+                $existing->forceFill($attributes)->save();
+
+                continue;
+            }
+
+            $keys = JwksNormalizer::normalize(['keys' => [self::discardedEs256PublicJwk($issuer['kid'])]]);
+            JwtIssuer::query()->create(['id' => $issuer['id']] + $attributes + [
+                'jwks' => $keys['jwks'],
+                'jwks_digest' => $keys['digest'],
+                'jwks_key_count' => $keys['count'],
+            ]);
+        }
+    }
+
+    /**
+     * A fresh P-256 public JWK whose private key exists only inside this call: it is never
+     * exported, written or printed, and is freed on return. Nobody can sign for it.
+     *
+     * @return array<string, string>
+     */
+    private static function discardedEs256PublicJwk(string $kid): array
+    {
+        $key = openssl_pkey_new(['private_key_type' => OPENSSL_KEYTYPE_EC, 'curve_name' => 'prime256v1']);
+        $details = $key === false ? false : openssl_pkey_get_details($key);
+        unset($key);
+
+        if (! is_array($details) || ! isset($details['ec']['x'], $details['ec']['y'])) {
+            throw new RuntimeException('Could not generate the demo issuer key (OpenSSL EC support is required).');
+        }
+
+        $coordinate = static fn (string $bytes): string => rtrim(strtr(base64_encode(str_pad($bytes, 32, "\0", STR_PAD_LEFT)), '+/', '-_'), '=');
+
+        return [
+            'kty' => 'EC',
+            'crv' => 'P-256',
+            'x' => $coordinate((string) $details['ec']['x']),
+            'y' => $coordinate((string) $details['ec']['y']),
+            'kid' => $kid,
+            'alg' => 'ES256',
+            'use' => 'sig',
+        ];
     }
 
     /**

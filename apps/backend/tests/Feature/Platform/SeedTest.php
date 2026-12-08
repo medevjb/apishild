@@ -1,13 +1,16 @@
 <?php
 
 use App\Domain\Gateway\Publishing\ValidateConfiguration;
+use App\Domain\JwtIssuers\JwksNormalizer;
 use App\Models\ApiKey;
+use App\Models\AuditLog;
 use App\Models\ConfigurationDeployment;
 use App\Models\ConfigurationVersion;
 use App\Models\Consumer;
 use App\Models\Environment;
 use App\Models\GatewayPolicy;
 use App\Models\GatewayRoute;
+use App\Models\JwtIssuer;
 use App\Models\Membership;
 use App\Models\Organization;
 use App\Models\Project;
@@ -147,6 +150,42 @@ it('DEMO-02 acme dev gets a demo consumer without keys and unattached, unpublish
 
     as_('acme', 'viewer')->get("/api/v1/environments/{$env}/consumers")->assertOk()->assertJsonPath('data.0.active_key_count', 0);
     as_('globex', 'owner')->get('/api/v1/consumers/'.DemoTenants::security('acme')['consumers'][0]['id'])->assertNotFound();
+});
+
+it('FR-20 acme dev gets one unattached demo JWT issuer whose inline JWKS is public-only and generated at seed time', function () {
+    $this->seed();
+    $seeded = DemoTenants::security('acme')['jwt_issuers'][0];
+    $env = Tenants::environment('acme', 'dev');
+
+    $issuer = JwtIssuer::query()->sole();
+    $key = $issuer->jwks['keys'][0];
+    expect([$issuer->id, $issuer->environment_id, $issuer->jwks_source, $issuer->jwks_url, $issuer->algorithms, $issuer->jwks_key_count])
+        ->toBe([$seeded['id'], $env, 'inline', null, ['ES256'], 1])
+        ->and(collect(array_keys($key))->sort()->values()->all())->toBe(['alg', 'crv', 'kid', 'kty', 'use', 'x', 'y']) // no `d`: the private key is never stored
+        ->and($issuer->jwks_digest)->toBe(JwksNormalizer::normalize($issuer->jwks)['digest'])
+        ->and(GatewayRoute::query()->where('jwt_issuer_id', $issuer->id)->exists())->toBeFalse()
+        ->and(AuditLog::query()->count())->toBe(0);
+
+    // The public key is a real P-256 point (OpenSSL loads it), so the JWKS is not fake data.
+    $b64 = fn (string $v): string => base64_decode(strtr($v, '-_', '+/'));
+    $spki = hex2bin('3059301306072a8648ce3d020106082a8648ce3d030107034200').chr(4).$b64($key['x']).$b64($key['y']);
+    $pem = "-----BEGIN PUBLIC KEY-----\n".chunk_split(base64_encode($spki), 64, "\n")."-----END PUBLIC KEY-----\n";
+    expect(openssl_pkey_get_public($pem))->not->toBeFalse();
+
+    // Re-seeding keeps the key (the draft does not change); a missing row gets a new key,
+    // so no key material is fixed in the repository.
+    $this->seed();
+    expect(JwtIssuer::query()->sole()->jwks_digest)->toBe($issuer->jwks_digest);
+    JwtIssuer::query()->whereKey($issuer->id)->forceDelete();
+    $this->seed();
+    expect(JwtIssuer::query()->sole()->jwks_digest)->not->toBe($issuer->jwks_digest);
+
+    // Readable through the API, tenant-isolated, and absent from the published spec.
+    as_('acme', 'viewer')->get("/api/v1/environments/{$env}/jwt-issuers")->assertOk()
+        ->assertJsonPath('data.0.name', 'Demo IdP (no signing key)')->assertJsonPath('data.0.route_count', 0);
+    as_('globex', 'owner')->get('/api/v1/jwt-issuers/'.$seeded['id'])->assertNotFound();
+    expect(JwtIssuer::query()->where('environment_id', '!=', $env)->exists())->toBeFalse()
+        ->and(ConfigurationVersion::query()->findOrFail(publishDraft()->configuration_version_id)->spec['jwt_issuers'])->toBe([]);
 });
 
 it('FR-20 the GraphQL passthrough route accepts GET and POST, and an existing seed is updated on re-seed', function () {

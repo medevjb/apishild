@@ -107,18 +107,24 @@ final class DemoTenants
 
     /**
      * Phase 3 demo security objects for acme dev: one consumer without keys (a key's secret is
-     * shown once at creation, so keys are created through the API, never seeded) and
-     * unattached, unpublished policies. Globex gets none, so the tenants stay distinguishable.
+     * shown once at creation, so keys are created through the API, never seeded),
+     * unattached, unpublished policies, and one unattached JWT issuer (FR-20). Globex gets
+     * none, so the tenants stay distinguishable.
+     *
+     * The issuer's inline JWKS holds one ES256 public key generated at seed time; its private
+     * key is discarded in the same call and never written, printed or committed, so no token
+     * can ever validate against this issuer. It shows the issuer model, not a working login.
      *
      * @return array{
      *     consumers: list<array{id: string, name: string, description: string}>,
-     *     policies: list<array{id: string, type: string, name: string, description: string, config: array<string, mixed>}>
+     *     policies: list<array{id: string, type: string, name: string, description: string, config: array<string, mixed>}>,
+     *     jwt_issuers: list<array{id: string, name: string, description: string, issuer: string, audiences: list<string>, algorithms: list<string>, kid: string}>
      * }
      */
     public static function security(string $tenant): array
     {
         if ($tenant !== 'acme') {
-            return ['consumers' => [], 'policies' => []];
+            return ['consumers' => [], 'policies' => [], 'jwt_issuers' => []];
         }
 
         return [
@@ -128,6 +134,17 @@ final class DemoTenants
             'policies' => [
                 ['id' => self::id('a', 10, 1), 'type' => 'rate_limit', 'name' => 'Demo limit per consumer', 'description' => 'Demo policy: 60 requests per minute per consumer.', 'config' => ['key_by' => 'consumer', 'requests' => 60, 'window_seconds' => 60]],
                 ['id' => self::id('a', 10, 2), 'type' => 'rate_limit', 'name' => 'Demo limit per client IP', 'description' => 'Demo policy: 10 requests per second per client IP.', 'config' => ['key_by' => 'ip', 'requests' => 10, 'window_seconds' => 1]],
+            ],
+            'jwt_issuers' => [
+                [
+                    'id' => self::id('a', 11, 1),
+                    'name' => 'Demo IdP (no signing key)',
+                    'description' => 'Demo issuer, not attached to any route. Its public key was generated at seed time and the private key was discarded, so no token can validate against it. Add your own issuer and JWKS to try JWT routes.',
+                    'issuer' => 'https://idp.acme.example/',
+                    'audiences' => ['storefront-api'],
+                    'algorithms' => ['ES256'],
+                    'kid' => 'demo-seed-es256',
+                ],
             ],
         ];
     }

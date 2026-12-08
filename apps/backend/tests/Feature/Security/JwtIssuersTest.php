@@ -116,7 +116,7 @@ it('SSRF-08 refuses redirects, denied addresses and bad URLs; nothing is saved',
         ->assertJsonPath('error.details.reason', $reason)
         ->assertJsonStructure(['error' => ['fields' => ['jwks_url']]]);
 
-    expect(JwtIssuer::query()->count())->toBe(0);
+    expect(JwtIssuer::query()->pluck('id')->all())->toBe([DemoTenants::security('acme')['jwt_issuers'][0]['id']]); // only the seeded demo issuer
 
     if (in_array($reason, ['not_https', 'port_not_allowed', 'internal_name', 'ip_denied_range', 'resolves_to_denied_range', 'unresolvable'], true)) {
         expect($this->jwks->connections)->toBe([]);
