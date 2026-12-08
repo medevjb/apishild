@@ -7,6 +7,7 @@ namespace App\Domain\Policies;
 use App\Domain\Audit\AuditLogger;
 use App\Domain\Audit\Snapshot;
 use App\Domain\Gateway\Spec\Limits;
+use App\Domain\Gateway\Spec\Spec;
 use App\Http\Errors\ApiException;
 use App\Models\Environment;
 use App\Models\GatewayPolicy;
@@ -102,9 +103,9 @@ final class PolicyWriter
                         UniqueName::assertAvailable(GatewayPolicy::class, $locked->environment_id, $changes['name'], $locked->id, self::DUPLICATE);
                     }
 
-                    if (isset($changes['config'])) {
-                        self::assertAttachable($locked, $changes['config']);
-                    }
+                    // Every attached route is re-checked on every update, against the config
+                    // that will be stored (openapi updatePolicy).
+                    self::assertAttachable($locked, $changes['config'] ?? $locked->config);
                 }
 
                 // jsonb goes through the model cast (the update is a raw builder call).
@@ -174,27 +175,43 @@ final class PolicyWriter
     }
 
     /**
-     * Re-checks the attachment rules against every attached route (API.md §14): a
-     * rate_limit keyed by consumer needs `auth` ≠ none on each of them.
+     * Re-checks the route attachment rules against every non-deleted attached route, in the
+     * caller's transaction and under the environment routes lock (openapi updatePolicy):
+     * a rate_limit keyed by consumer needs `auth` ≠ none, and a cors policy needs routes
+     * that accept OPTIONS (or `*`). The rules mirror RouteRules and the publish-time
+     * ConfigurationValidator, so a policy update never leaves a draft that validate rejects.
+     * Each error lists every route that breaks the rule.
      *
-     * @param  array<string, mixed>  $config
+     * @param  array<string, mixed>  $config  the config that will be stored
      */
     private static function assertAttachable(GatewayPolicy $policy, array $config): void
     {
-        if ($policy->type !== 'rate_limit' || ($config['key_by'] ?? null) !== 'consumer') {
+        if ($policy->type === 'ip') {
             return;
         }
 
-        /** @var list<string> $routeIds */
-        $routeIds = GatewayRoute::query()
+        $routes = GatewayRoute::query()
             ->whereIn('routes.id', static fn ($q) => $q->select('route_id')->from('route_policies')->where('policy_id', $policy->id))
-            ->where('routes.auth', 'none')
             ->orderBy('routes.id')
-            ->pluck('routes.id')
-            ->all();
+            ->get(['routes.id', 'routes.auth', 'routes.methods']);
 
-        if ($routeIds !== []) {
-            throw ApiException::rule(422, 'rate_limit_requires_auth', 'config.key_by', ['route_ids' => $routeIds]);
+        if ($policy->type === 'rate_limit' && ($config['key_by'] ?? null) === 'consumer') {
+            /** @var list<string> $routeIds */
+            $routeIds = $routes->filter(static fn (GatewayRoute $route): bool => $route->auth === 'none')->pluck('id')->values()->all();
+
+            if ($routeIds !== []) {
+                throw ApiException::rule(422, 'rate_limit_requires_auth', 'config.key_by', ['route_ids' => $routeIds]);
+            }
+        }
+
+        if ($policy->type === 'cors') {
+            /** @var list<string> $routeIds */
+            $routeIds = $routes->reject(static fn (GatewayRoute $route): bool => Spec::acceptsPreflight($route->methods))->pluck('id')->values()->all();
+
+            if ($routeIds !== []) {
+                // The routes, not the config, are at fault: no field; the routes are in details.
+                throw ApiException::rule(422, 'cors_requires_options', null, ['route_ids' => $routeIds]);
+            }
         }
     }
 }

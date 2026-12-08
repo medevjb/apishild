@@ -3,6 +3,7 @@
 use App\Models\AuditLog;
 use App\Models\GatewayPolicy;
 use Database\Seeders\DemoTenants;
+use Illuminate\Support\Facades\DB;
 use Tests\Support\Tenants;
 
 /*
@@ -120,6 +121,50 @@ it('enforces the route attachment rules: type conflict, auth for consumer limits
     $client->delete('/api/v1/policies/'.$cors)->assertNoContent();
     expect(GatewayPolicy::withTrashed()->findOrFail($cors)->deleted_at)->not->toBeNull()
         ->and(AuditLog::query()->where('action', 'policy.deleted')->count())->toBe(1);
+});
+
+it('re-checks every attached route on a policy update, in the update transaction (cors and rate_limit)', function () {
+    $routes = DemoTenants::gateway('acme')['routes'];
+    [$rest, $graphql, $webhooks] = [$routes[0]['id'], $routes[1]['id'], $routes[2]['id']]; // *, GET+POST, POST; all auth none
+    $client = as_('acme', 'editor');
+    $cors = makePolicy('cors', CORS, 'Browser');
+    $ipLimit = makePolicy('rate_limit', RATE_IP, 'IP limit');
+
+    $client->patch('/api/v1/routes/'.$rest, ['policy_ids' => [$cors, $ipLimit], 'version' => 1])->assertOk();
+    $client->patch('/api/v1/routes/'.$graphql, ['methods' => ['GET', 'POST', 'OPTIONS'], 'policy_ids' => [$cors, $ipLimit], 'version' => 1])->assertOk();
+    $client->patch('/api/v1/routes/'.$webhooks, ['methods' => ['POST', 'OPTIONS'], 'policy_ids' => [$cors, $ipLimit], 'version' => 1])->assertOk();
+
+    // All three routes accept preflights: a config change and a rename both succeed.
+    $client->patch('/api/v1/policies/'.$cors, ['config' => ['max_age_seconds' => 60] + CORS, 'version' => 1])->assertOk()->assertJsonPath('data.version', 2);
+
+    // Two routes lose OPTIONS outside the API (rows written before the rule, a manual fix, a
+    // future code path): the next policy update must not accept that state.
+    DB::table('routes')->whereIn('id', [$webhooks, $graphql])->update(['methods' => DB::raw("ARRAY['POST']::text[]")]);
+    $audits = AuditLog::query()->where('action', 'policy.updated')->count();
+
+    foreach ([['config' => ['max_age_seconds' => 120] + CORS, 'version' => 2], ['name' => 'Renamed', 'version' => 2]] as $body) {
+        $response = $client->patch('/api/v1/policies/'.$cors, $body)
+            ->assertStatus(422)->assertJsonPath('error.code', 'cors_requires_options')
+            ->assertJsonPath('error.details.route_ids', collect([$graphql, $webhooks])->sort()->values()->all());
+        expect($response->json('error.fields'))->toBeNull();
+    }
+
+    $stored = GatewayPolicy::query()->findOrFail($cors);
+    expect($stored->version)->toBe(2)
+        ->and($stored->name)->toBe('Browser')
+        ->and($stored->config['max_age_seconds'])->toBe(60)
+        ->and(AuditLog::query()->where('action', 'policy.updated')->count())->toBe($audits);
+
+    // rate_limit: switching to consumer keying lists every auth-none route, not only the first.
+    $client->patch('/api/v1/policies/'.$ipLimit, ['config' => RATE_CONSUMER, 'version' => 1])
+        ->assertStatus(422)->assertJsonPath('error.code', 'rate_limit_requires_auth')
+        ->assertJsonStructure(['error' => ['fields' => ['config.key_by']]])
+        ->assertJsonPath('error.details.route_ids', collect([$rest, $graphql, $webhooks])->sort()->values()->all());
+
+    // An ip policy has no route rule; and once the routes are repaired the cors update goes through.
+    $client->patch('/api/v1/policies/'.$ipLimit, ['config' => ['requests' => 5] + RATE_IP, 'version' => 1])->assertOk();
+    DB::table('routes')->whereIn('id', [$webhooks, $graphql])->update(['methods' => DB::raw("ARRAY['OPTIONS','POST']::text[]")]);
+    $client->patch('/api/v1/policies/'.$cors, ['name' => 'Renamed', 'version' => 2])->assertOk()->assertJsonPath('data.version', 3);
 });
 
 it('treats policies of other environments and tenants like unknown IDs (T-API-02)', function () {
