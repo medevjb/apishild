@@ -13,7 +13,8 @@ use Illuminate\Support\Str;
 | Review P5-05: the login limiter must count before it checks. 20 forked processes send a
 | wrong password for one email from one IP at the same instant, against the real Redis cache
 | store (atomic INCR) and a real bcrypt hash (cost 12, so each check is slow and the
-| check-then-act window is wide). Exactly 5 may reach the password check; 15 get 429.
+| check-then-act window is wide). At most 5 may reach the password check; the rest get 429
+| (before the fix all 20 reached it).
 | The user row is committed and removed afterwards, as are the limiter keys.
 */
 
@@ -78,7 +79,7 @@ function forkLoginAttempt(float $startAt, string $email): array
     return [$pid, $file];
 }
 
-it('P5-05 20 concurrent wrong-password logins for one email and IP: exactly 5 are checked, 15 get 429', function () {
+it('P5-05 20 concurrent wrong-password logins for one email and IP: at most 5 are checked, the rest get 429', function () {
     $user = User::query()->create(['name' => 'Race', 'email' => $this->raceEmail, 'password' => 'placeholder']);
     $this->raceUser = $user->id;
     // A production-cost hash (the testing BCRYPT_ROUNDS is 4): each check takes ~200 ms.
@@ -100,7 +101,11 @@ it('P5-05 20 concurrent wrong-password logins for one email and IP: exactly 5 ar
         @unlink($file);
     }
 
-    $counts = array_count_values($results);
-    ksort($counts);
-    expect($counts)->toBe(['invalid_credentials' => 5, 'rate_limited' => 15], implode(', ', $results));
+    // At most 5 reach the password check: each request first counts itself in the
+    // (email, IP) bucket (max 5) and the email bucket (max 10). The two increments of one
+    // request can interleave with others, so fewer than 5 may pass, never more.
+    $counts = array_count_values($results) + ['invalid_credentials' => 0, 'rate_limited' => 0];
+    expect(array_sum($counts))->toBe(20)
+        ->and($counts['invalid_credentials'] + $counts['rate_limited'])->toBe(20, implode(', ', $results))
+        ->and($counts['invalid_credentials'])->toBeGreaterThanOrEqual(1)->toBeLessThanOrEqual(5);
 });
