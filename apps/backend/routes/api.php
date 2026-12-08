@@ -101,9 +101,13 @@ Route::prefix('v1')->name('api.v1.')->group(function (): void {
         Route::delete('consumers/{consumer}', [ConsumerController::class, 'destroy'])->name('consumers.destroy');
 
         Route::get('consumers/{consumer}/keys', [ApiKeyController::class, 'index'])->name('keys.index');
-        Route::post('consumers/{consumer}/keys', [ApiKeyController::class, 'store'])->name('keys.store');
+        Route::post('consumers/{consumer}/keys', [ApiKeyController::class, 'store'])
+            ->middleware('throttle:api-keys')
+            ->name('keys.store');
         Route::get('keys/{key}', [ApiKeyController::class, 'show'])->name('keys.show');
-        Route::post('keys/{key}/rotate', [ApiKeyController::class, 'rotate'])->name('keys.rotate');
+        Route::post('keys/{key}/rotate', [ApiKeyController::class, 'rotate'])
+            ->middleware('throttle:api-keys')
+            ->name('keys.rotate');
         Route::post('keys/{key}/revoke', [ApiKeyController::class, 'revoke'])->name('keys.revoke');
 
         Route::get('environments/{environment}/policies', [PolicyController::class, 'index'])->name('policies.index');
@@ -113,9 +117,13 @@ Route::prefix('v1')->name('api.v1.')->group(function (): void {
         Route::delete('policies/{policy}', [PolicyController::class, 'destroy'])->name('policies.destroy');
 
         Route::get('environments/{environment}/jwt-issuers', [JwtIssuerController::class, 'index'])->name('jwt-issuers.index');
-        Route::post('environments/{environment}/jwt-issuers', [JwtIssuerController::class, 'store'])->name('jwt-issuers.store');
+        Route::post('environments/{environment}/jwt-issuers', [JwtIssuerController::class, 'store'])
+            ->middleware('throttle:configurations') // may fetch jwks_url synchronously (review P5-03)
+            ->name('jwt-issuers.store');
         Route::get('jwt-issuers/{issuer}', [JwtIssuerController::class, 'show'])->name('jwt-issuers.show');
-        Route::patch('jwt-issuers/{issuer}', [JwtIssuerController::class, 'update'])->name('jwt-issuers.update');
+        Route::patch('jwt-issuers/{issuer}', [JwtIssuerController::class, 'update'])
+            ->middleware('throttle:configurations') // may fetch jwks_url synchronously (review P5-03)
+            ->name('jwt-issuers.update');
         Route::delete('jwt-issuers/{issuer}', [JwtIssuerController::class, 'destroy'])->name('jwt-issuers.destroy');
         // Outbound fetch: shares the per-user budget of validate/publish (DNS + network).
         Route::post('jwt-issuers/{issuer}/refresh-keys', [JwtIssuerController::class, 'refreshKeys'])

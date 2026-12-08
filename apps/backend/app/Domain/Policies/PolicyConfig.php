@@ -22,9 +22,9 @@ final class PolicyConfig
 
     public const CORS_METHODS = ['DELETE', 'GET', 'HEAD', 'OPTIONS', 'PATCH', 'POST', 'PUT'];
 
-    private const ORIGIN = '/^(\*|https?:\/\/[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*(:[1-9][0-9]{0,4})?)$/';
+    private const ORIGIN = '/^(\*|https?:\/\/[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*(:[1-9][0-9]{0,4})?)\z/';
 
-    private const HEADER = '/^[A-Za-z0-9-]{1,64}$/';
+    private const HEADER = '/^[A-Za-z0-9-]{1,64}\z/';
 
     /**
      * @return array<string, mixed>
@@ -230,7 +230,7 @@ final class PolicyConfig
         }
 
         // A host made of digits and dots must be a canonical IPv4 address.
-        if (preg_match('/^[0-9.]+$/', $rest) === 1) {
+        if (preg_match('/^[0-9.]+\z/', $rest) === 1) {
             $octets = explode('.', $rest);
 
             if (count($octets) !== 4) {

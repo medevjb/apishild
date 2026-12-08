@@ -13,10 +13,24 @@ return [
         explode(',', (string) env('APP_TRUSTED_HOSTS', 'localhost,127.0.0.1,[::1],backend')),
     ))),
 
+    /*
+    | Platform operators allowed to open Horizon (review P5-02): explicit user ids
+    | (UUIDs, immutable), comma-separated. Horizon shows every tenant's jobs, so no tenant
+    | role grants it. Empty (the default) = nobody, in every environment.
+    */
+    'horizon_operator_user_ids' => array_values(array_filter(array_map(
+        static fn (string $id): string => strtolower(trim($id)),
+        explode(',', (string) env('APISHIELD_HORIZON_OPERATOR_USER_IDS', '')),
+    ), static fn (string $id): bool => $id !== '')),
+
     'auth' => [
         // Failed logins allowed per (normalised email, client IP) within the decay window.
         'login_max_attempts' => (int) env('AUTH_LOGIN_MAX_ATTEMPTS', 5),
         'login_decay_seconds' => (int) env('AUTH_LOGIN_DECAY_SECONDS', 60),
+        // Login attempts per normalised email regardless of client IP (the client IP can be
+        // forged through a proxy; THREAT_MODEL R-06). A successful login clears it.
+        'login_per_email_max_attempts' => (int) env('AUTH_LOGIN_PER_EMAIL_MAX_ATTEMPTS', 10),
+        'login_per_email_decay_seconds' => (int) env('AUTH_LOGIN_PER_EMAIL_DECAY_SECONDS', 900),
         // Login requests allowed per client IP per minute (credential stuffing across emails).
         'login_per_ip_per_minute' => (int) env('AUTH_LOGIN_PER_IP_PER_MINUTE', 30),
     ],
@@ -84,5 +98,11 @@ return [
     | Phase 4 OpenAPI import (API.md §15.6): per-user budget for preview + apply.
     */
     'openapi_import_rate_limit_per_minute' => (int) env('APISHIELD_OPENAPI_IMPORT_RATE_LIMIT_PER_MINUTE', 10),
+
+    /*
+    | Phase 5: per-user budget for issuing API keys (create + rotate). Each issue writes a key
+    | row and an audit row that are never deleted, plus a synchronous Redis write.
+    */
+    'api_key_issue_rate_limit_per_minute' => (int) env('APISHIELD_API_KEY_ISSUE_RATE_LIMIT_PER_MINUTE', 60),
 
 ];

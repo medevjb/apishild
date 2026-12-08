@@ -88,7 +88,51 @@ it('AUTH-03 a successful login clears the failure counter', function () {
     $client->login('owner@acme.test')->assertOk();
 
     $key = LoginUser::throttleKey('owner@acme.test', '127.0.0.1');
-    expect(app(RateLimiter::class)->attempts($key))->toBe(0);
+    expect(app(RateLimiter::class)->attempts($key))->toBe(0)
+        ->and(app(RateLimiter::class)->attempts(LoginUser::emailThrottleKey('owner@acme.test')))->toBe(0);
+});
+
+it('AUTH-10 a browser-sent X-Forwarded-For from an untrusted peer changes neither the client IP nor the throttle key', function () {
+    $client = api();
+    $client->csrf();
+
+    foreach (range(1, 5) as $i) {
+        $client->post('/api/v1/auth/login', ['email' => 'owner@acme.test', 'password' => 'wrong'], ['X-Forwarded-For' => "203.0.113.{$i}"])
+            ->assertStatus(422);
+    }
+
+    // Same (email, 127.0.0.1) bucket despite five different forged addresses.
+    $client->post('/api/v1/auth/login', ['email' => 'owner@acme.test', 'password' => 'password'], ['X-Forwarded-For' => '203.0.113.99'])
+        ->assertStatus(429)->assertJsonPath('error.code', 'rate_limited');
+
+    $other = api();
+    $other->csrf();
+    $other->post('/api/v1/auth/login', ['email' => 'admin@acme.test', 'password' => 'password'], ['X-Forwarded-For' => '203.0.113.7'])->assertOk();
+    expect(AuditLog::query()->where('action', 'auth.login_succeeded')->where('actor_user_id', Tenants::user('acme', 'admin'))->sole()->ip_address)->toBe('127.0.0.1');
+});
+
+it('AUTH-10 P5-01 a forged X-Forwarded-For through a trusted proxy cannot reset the per-email login limit', function () {
+    // The Compose setting: the dashboard network is trusted, and its proxy forwards a
+    // browser-sent X-Forwarded-For (review P5-01). Laravel then uses the forged address.
+    config(['trustedproxy.proxies' => ['172.30.1.0/24']]);
+    $client = api();
+    $client->ip = '172.30.1.10';
+    $client->csrf();
+
+    foreach (range(1, 10) as $i) {
+        $client->post('/api/v1/auth/login', ['email' => 'Owner@Acme.test', 'password' => "wrong-{$i}"], ['X-Forwarded-For' => "198.51.100.{$i}"])
+            ->assertStatus(422)->assertJsonPath('error.code', 'invalid_credentials');
+    }
+
+    // Each attempt had a fresh (email, IP) bucket; the per-email bucket still stops the 11th,
+    // even with the right password and yet another forged address.
+    $throttled = $client->post('/api/v1/auth/login', ['email' => 'owner@acme.test', 'password' => 'password'], ['X-Forwarded-For' => '198.51.100.200'])
+        ->assertStatus(429)->assertJsonPath('error.code', 'rate_limited');
+    expect((int) $throttled->headers->get('Retry-After'))->toBeGreaterThan(60)->toBeLessThanOrEqual(900);
+
+    // The premise holds: the forged address really became the client IP (audit of another user).
+    $client->post('/api/v1/auth/login', ['email' => 'admin@acme.test', 'password' => 'password'], ['X-Forwarded-For' => '198.51.100.201'])->assertOk();
+    expect(AuditLog::query()->where('action', 'auth.login_succeeded')->sole()->ip_address)->toBe('198.51.100.201');
 });
 
 it('AUTH-04 unknown email and wrong password produce byte-identical responses apart from the request id', function () {

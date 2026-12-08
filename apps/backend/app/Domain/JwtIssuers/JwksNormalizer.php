@@ -27,9 +27,9 @@ final class JwksNormalizer
         'P-384' => ['ES384'],
     ];
 
-    private const B64URL = '/^[A-Za-z0-9_-]+$/';
+    private const B64URL = '/^[A-Za-z0-9_-]+\z/';
 
-    private const KID = '/^[\x21-\x7E]{1,128}$/';
+    private const KID = '/^[\x21-\x7E]{1,128}\z/';
 
     /**
      * @return array{jwks: array{keys: list<array<string, string>>}, digest: string, count: int, dropped: int}

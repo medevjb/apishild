@@ -116,7 +116,7 @@ it('SSRF-08 refuses redirects, denied addresses and bad URLs; nothing is saved',
         ->assertJsonPath('error.details.reason', $reason)
         ->assertJsonStructure(['error' => ['fields' => ['jwks_url']]]);
 
-    expect(JwtIssuer::query()->count())->toBe(0);
+    expect(JwtIssuer::query()->pluck('id')->all())->toBe([DemoTenants::security('acme')['jwt_issuers'][0]['id']]); // only the seeded demo issuer
 
     if (in_array($reason, ['not_https', 'port_not_allowed', 'internal_name', 'ip_denied_range', 'resolves_to_denied_range', 'unresolvable'], true)) {
         expect($this->jwks->connections)->toBe([]);
@@ -209,6 +209,44 @@ it('switches sources on update and blocks deleting an issuer that routes use', f
 
     $client->patch('/api/v1/routes/'.$route, ['auth' => 'none', 'jwt_issuer_id' => null, 'version' => 2])->assertOk();
     $client->delete("/api/v1/jwt-issuers/{$id}")->assertNoContent();
+});
+
+it('P5-08 a fetched JWKS key whose kid ends in a newline is dropped (regexes anchored with \z)', function () {
+    // A fetched body is not trimmed by the request middleware, so the anchor is the only guard.
+    $this->jwks->dns('idp.example.com', ['93.184.215.14'])->respondJson(['keys' => [rsaKey('good'), rsaKey("bad\n")]]);
+
+    $response = as_('acme', 'editor')->post(issuersUrl(), issuerBody(['jwks_source' => 'url', 'jwks_url' => 'https://idp.example.com/jwks']))
+        ->assertCreated()->assertJsonPath('data.jwks_key_count', 1);
+
+    expect(array_column($response->json('data.jwks.keys'), 'kid'))->toBe(['good']);
+});
+
+it('P5-03 issuer create and update share the per-user outbound-fetch budget (throttle:configurations)', function () {
+    config(['apishield.gateway.configuration_rate_limit_per_minute' => 3]);
+    $this->jwks->dns('idp.example.com', ['93.184.215.14'])->respondJson(['keys' => [rsaKey('url-1')]]);
+    $client = as_('acme', 'editor');
+    $url = fn (int $i): array => issuerBody(['name' => "IdP {$i}", 'issuer' => "https://idp.example.com/{$i}", 'jwks_source' => 'url', 'jwks_url' => 'https://idp.example.com/jwks']);
+
+    $first = $client->post(issuersUrl(), $url(1))->assertCreated()->json('data.id');
+    $client->post(issuersUrl(), $url(2))->assertCreated();
+    $client->patch("/api/v1/jwt-issuers/{$first}", ['name' => 'Renamed', 'version' => 1])->assertOk();
+    expect($this->jwks->connections)->toHaveCount(2);
+
+    // 429 is outside the per-operation responses in docs/openapi.yaml (API.md §5 documents it
+    // globally); the contract check is off for the throttled calls only.
+    $client->validateContract = false;
+    $create = $client->post(issuersUrl(), $url(3))->assertStatus(429)->assertJsonPath('error.code', 'rate_limited');
+    expect((int) $create->headers->get('Retry-After'))->toBeGreaterThanOrEqual(1)->toBeLessThanOrEqual(60);
+    $client->patch("/api/v1/jwt-issuers/{$first}", ['jwks_source' => 'url', 'jwks_url' => 'https://idp.example.com/other', 'version' => 2])
+        ->assertStatus(429)->assertJsonPath('error.code', 'rate_limited');
+    $client->validateContract = true;
+
+    // Refused before any DNS lookup or connection, and nothing was saved.
+    expect($this->jwks->connections)->toHaveCount(2)
+        ->and(JwtIssuer::query()->where('issuer', 'https://idp.example.com/3')->exists())->toBeFalse();
+
+    // The budget is per user: another editor-level user is unaffected.
+    as_('acme', 'admin')->post(issuersUrl(), $url(4))->assertCreated();
 });
 
 it('route auth: jwt needs an issuer of the same environment; other tenants get the unknown-ID message', function () {

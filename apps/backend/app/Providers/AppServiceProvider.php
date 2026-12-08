@@ -95,6 +95,16 @@ class AppServiceProvider extends ServiceProvider
             return Limit::perMinute($perMinute)->by('configurations:'.($user instanceof User ? $user->id : $request->ip()));
         });
 
+        // API key create + rotate: rows and audit entries that are never deleted, and a
+        // Redis write each; a revoke/create loop is otherwise bounded only by the API limit.
+        RateLimiter::for('api-keys', static function (Request $request): Limit {
+            /** @var int $perMinute */
+            $perMinute = config('apishield.api_key_issue_rate_limit_per_minute', 60);
+            $user = $request->user();
+
+            return Limit::perMinute($perMinute)->by('api-keys:'.($user instanceof User ? $user->id : $request->ip()));
+        });
+
         // OpenAPI import parses up to 1 MiB in the request (ADR-0017 §35): preview + apply
         // share 10 requests per minute per user.
         RateLimiter::for('openapi-imports', static function (Request $request): Limit {

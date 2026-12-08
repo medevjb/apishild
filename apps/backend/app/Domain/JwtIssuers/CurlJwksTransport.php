@@ -15,9 +15,17 @@ final class CurlJwksTransport implements JwksTransport
     /** libcurl CURLE_SSL_ISSUER_ERROR; PHP defines no constant for it. */
     private const CURLE_SSL_ISSUER_ERROR = 83;
 
+    /**
+     * @param  int  $port  the port pinned with CURLOPT_RESOLVE: always 443 in production (the
+     *                     fetcher refuses any other URL port); tests use a local TLS server
+     * @param  non-empty-string|null  $caFile  extra trust anchors (CURLOPT_CAINFO); null = the system
+     *                                         store, as in production. Verification is never disabled.
+     */
     public function __construct(
         private readonly int $connectTimeoutSeconds = 2,
         private readonly int $timeoutSeconds = 5,
+        private readonly int $port = 443,
+        private readonly ?string $caFile = null,
     ) {}
 
     public function get(string $url, string $host, string $address, int $maxBytes): JwksResponse
@@ -28,12 +36,16 @@ final class CurlJwksTransport implements JwksTransport
 
         $handle = curl_init($url);
 
+        if ($this->caFile !== null) {
+            curl_setopt($handle, CURLOPT_CAINFO, $this->caFile);
+        }
+
         curl_setopt_array($handle, [
             CURLOPT_PROTOCOLS => CURLPROTO_HTTPS,
             CURLOPT_REDIR_PROTOCOLS => CURLPROTO_HTTPS,
             CURLOPT_FOLLOWLOCATION => false,
             CURLOPT_MAXREDIRS => 0,
-            CURLOPT_RESOLVE => [$host.':443:'.$pinned],
+            CURLOPT_RESOLVE => [$host.':'.$this->port.':'.$pinned],
             CURLOPT_PROXY => '',
             CURLOPT_NOPROXY => '*',
             CURLOPT_HTTPGET => true,
