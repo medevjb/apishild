@@ -264,7 +264,7 @@ want 200 "$HS" /s/key -H "X-API-Key: $K_S1" -H "X-APIShield-Consumer-Id: $(cid 9
   -H "Cookie: c=CANARYCOOKIE" -H "Authorization: Bearer CANARYAUTH" -H "X-Foo: CANARYFOO" -H "X-Request-Id: client-supplied-0001"
 [[ "$(js "d['headers'].get('x-apishield-consumer-id')")" == "$C_S1" ]] || fail "consumer id header: $(js "d['headers']")"
 [[ "$(js "d['api_key_present']")" == False ]] || fail "x-api-key reached the upstream"
-[[ "$(js "[n for n in d['reserved_header_names'] if n.startswith('x-apishield-')]")" == "['x-apishield-consumer-id']" ]] || fail "reserved headers upstream: $(js "d['reserved_header_names']")"
+[[ "$(js "d['reserved_header_names']")" == "['x-apishield-consumer-id']" ]] || fail "reserved headers upstream: $(js "d['reserved_header_names']")"
 RID=$(js "d['headers']['x-request-id']")
 [[ "$RID" != client-supplied-0001 ]] || fail "client x-request-id preserved"
 pass "GW-KEY-01/GW-KEY-10/§13.13 item 12: 200; x-apishield-consumer-id = verified consumer (client copy replaced); no x-api-key upstream"
@@ -364,7 +364,7 @@ echo "== GW-JWT-01..11, 14 (runtime RSA key, issuer $(python3 -c 'import sys; sy
 want 200 "$HS" /s/jwt -H "Authorization: Bearer $VTOK" -H "X-APIShield-Jwt-Sub: forged"
 [[ "$(js "d['headers'].get('x-apishield-jwt-sub')")" == user-1 ]] || fail "x-apishield-jwt-sub: $(js "d['headers']")"
 [[ "$(js "d['authorization_present']")" == False ]] || fail "Authorization forwarded after verification (forward: false)"
-[[ "$(js "[n for n in d['reserved_header_names'] if n.startswith('x-apishield-')]")" == "['x-apishield-jwt-sub']" ]] || fail "reserved headers: $(js "d['reserved_header_names']")"
+[[ "$(js "d['reserved_header_names']")" == "['x-apishield-jwt-sub']" ]] || fail "reserved headers: $(js "d['reserved_header_names']")"
 pass "GW-JWT-11: valid RS256 token -> 200; upstream sees only gateway-set x-apishield-jwt-sub=user-1 (forged copy replaced), no Authorization"
 want 401 "$HS" /s/jwt; local_reply 401 jwt-no-token
 pass "GW-JWT-01: no token -> 401"
