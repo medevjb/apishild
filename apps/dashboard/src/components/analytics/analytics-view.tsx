@@ -1,22 +1,64 @@
 "use client";
 
-import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ActivityIcon, GaugeIcon, RefreshCwIcon, TimerIcon, TriangleAlertIcon, UserXIcon } from "lucide-react";
+import {
+  keepPreviousData,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
+import {
+  ActivityIcon,
+  GaugeIcon,
+  RefreshCwIcon,
+  TimerIcon,
+  TriangleAlertIcon,
+  UserXIcon,
+} from "lucide-react";
 import Link from "next/link";
 import { useMemo, useState } from "react";
-import { Bar, BarChart, CartesianGrid, Cell, Tooltip, XAxis, YAxis } from "recharts";
+import {
+  Bar,
+  BarChart,
+  CartesianGrid,
+  Cell,
+  Tooltip,
+  XAxis,
+  YAxis,
+} from "recharts";
 
-import { ResourceTable, resourceColumnHelper, type ResourceColumn } from "@/components/data-table/resource-table";
+import {
+  ResourceTable,
+  resourceColumnHelper,
+  type ResourceColumn,
+} from "@/components/data-table/resource-table";
 import { PageHeader } from "@/components/feedback/page-header";
 import { EmptyState, ErrorState } from "@/components/feedback/states";
-import { EnvironmentGate, EnvironmentName } from "@/components/gateway/environment-gate";
+import {
+  EnvironmentGate,
+  EnvironmentName,
+} from "@/components/gateway/environment-gate";
 import { LiteralText } from "@/components/telemetry/literal-text";
-import { RangeSelect, TelemetryNotice, WindowLabel } from "@/components/telemetry/telemetry-parts";
+import {
+  RangeSelect,
+  TelemetryNotice,
+  WindowLabel,
+} from "@/components/telemetry/telemetry-parts";
 import { useWorkspace } from "@/components/workspace-provider";
 import { Button } from "@/components/ui/button";
 import { api } from "@/lib/api/endpoints";
-import type { Environment, EnvironmentMetrics, MetricGroup, StatusClass } from "@/lib/api/types";
-import { latencyRows, latencySummary, mainSeries, metricsQuery, trafficRows, trafficSummary } from "@/lib/metrics";
+import type {
+  Environment,
+  EnvironmentMetrics,
+  MetricGroup,
+  StatusClass,
+} from "@/lib/api/types";
+import {
+  latencyRows,
+  latencySummary,
+  mainSeries,
+  metricsQuery,
+  trafficRows,
+  trafficSummary,
+} from "@/lib/metrics";
 import { queryKeys } from "@/lib/queries";
 import {
   STATUS_CLASSES,
@@ -32,12 +74,21 @@ import {
 
 import { ChartPanel, DataGrid } from "./chart-panel";
 import { KpiTile, PercentileTile } from "./kpi";
-import { LatencyChart, LatencyTable, TrafficChart, TrafficTable } from "./metric-charts";
+import {
+  LatencyChart,
+  LatencyTable,
+  TrafficChart,
+  TrafficTable,
+} from "./metric-charts";
 
 export function AnalyticsView() {
   return (
     <div className="space-y-4">
-      <EnvironmentGate>{(environment) => <Analytics key={environment.id} environment={environment} />}</EnvironmentGate>
+      <EnvironmentGate>
+        {(environment) => (
+          <Analytics key={environment.id} environment={environment} />
+        )}
+      </EnvironmentGate>
     </div>
   );
 }
@@ -54,18 +105,22 @@ function Analytics({ environment }: { environment: Environment }) {
 
   const overall = useQuery({
     queryKey: queryKeys.metrics(environment.id, overallQuery),
-    queryFn: ({ signal }) => api.getEnvironmentMetrics(environment.id, overallQuery, signal),
+    queryFn: ({ signal }) =>
+      api.getEnvironmentMetrics(environment.id, overallQuery, signal),
     placeholderData: keepPreviousData,
   });
   const byRoute = useQuery({
     queryKey: queryKeys.metrics(environment.id, routesQuery),
-    queryFn: ({ signal }) => api.getEnvironmentMetrics(environment.id, routesQuery, signal),
+    queryFn: ({ signal }) =>
+      api.getEnvironmentMetrics(environment.id, routesQuery, signal),
     placeholderData: keepPreviousData,
   });
 
   const refresh = () => {
     setAnchor(Date.now());
-    void queryClient.invalidateQueries({ queryKey: ["environments", environment.id, "metrics"] });
+    void queryClient.invalidateQueries({
+      queryKey: ["environments", environment.id, "metrics"],
+    });
   };
 
   const metrics = overall.data?.data;
@@ -77,7 +132,8 @@ function Analytics({ environment }: { environment: Environment }) {
         title="Analytics"
         description={
           <>
-            Counts, error rates and latency from real gateway traffic in <EnvironmentName environment={environment} />.
+            Counts, error rates and latency from real gateway traffic in{" "}
+            <EnvironmentName environment={environment} />.
           </>
         }
         actions={
@@ -91,8 +147,21 @@ function Analytics({ environment }: { environment: Environment }) {
               }}
               className="w-44"
             />
-            <Button type="button" variant="outline" onClick={refresh} disabled={fetching} aria-label="Refresh analytics">
-              <RefreshCwIcon className={fetching ? "animate-spin motion-reduce:animate-none" : undefined} aria-hidden />
+            <Button
+              type="button"
+              variant="outline"
+              onClick={refresh}
+              disabled={fetching}
+              aria-label="Refresh analytics"
+            >
+              <RefreshCwIcon
+                className={
+                  fetching
+                    ? "animate-spin motion-reduce:animate-none"
+                    : undefined
+                }
+                aria-hidden
+              />
               <span className="hidden sm:inline">Refresh</span>
             </Button>
           </div>
@@ -100,14 +169,27 @@ function Analytics({ environment }: { environment: Environment }) {
       />
 
       {metrics ? (
-        <WindowLabel from={metrics.from} to={metrics.to} suffix={granularityLabel(metrics.granularity)} />
+        <WindowLabel
+          from={metrics.from}
+          to={metrics.to}
+          suffix={granularityLabel(metrics.granularity)}
+        />
       ) : null}
       <TelemetryNotice status={overall.data?.meta.telemetry} />
 
       {overall.isError ? (
-        <ErrorState error={overall.error} onRetry={() => void overall.refetch()} role={role} title="Could not load metrics" />
+        <ErrorState
+          error={overall.error}
+          onRetry={() => void overall.refetch()}
+          role={role}
+          title="Could not load metrics"
+        />
       ) : (
-        <AnalyticsBody environment={environment} metrics={metrics} loading={overall.isPending} />
+        <AnalyticsBody
+          environment={environment}
+          metrics={metrics}
+          loading={overall.isPending}
+        />
       )}
 
       {overall.isError ? null : (
@@ -150,28 +232,49 @@ function AnalyticsBody({
           title="No traffic in this time range."
           description={
             <>
-              Analytics count only real requests through the gateway; nothing is seeded. Publish a configuration and send
-              requests to <code className="font-mono">http://{environment.gateway_hostname}:8080</code>, then refresh.
+              Analytics count only real requests through the gateway; nothing is
+              seeded. Publish a configuration and send requests to{" "}
+              <code className="font-mono">
+                http://{environment.gateway_hostname}:8080
+              </code>
+              , then refresh.
             </>
           }
         />
       ) : null}
 
-      <ul aria-label="Totals for the time range" className="grid grid-cols-2 gap-3 xl:grid-cols-4">
-        <KpiTile label="Requests" icon={ActivityIcon} loading={loading} value={formatCount(totals?.requests)} sub="Including gateway denials (401, 403, 429)" />
+      <ul
+        aria-label="Totals for the time range"
+        className="grid grid-cols-2 gap-3 xl:grid-cols-4"
+      >
+        <KpiTile
+          label="Requests"
+          icon={ActivityIcon}
+          loading={loading}
+          value={formatCount(totals?.requests)}
+          sub="Including gateway denials (401, 403, 429)"
+        />
         <KpiTile
           label="Error rate"
           icon={TriangleAlertIcon}
           loading={loading}
           value={formatPercent(totals?.error_rate)}
-          sub={totals ? `${formatCount(totals.errors)} with 5xx or no response` : undefined}
+          sub={
+            totals
+              ? `${formatCount(totals.errors)} with 5xx or no response`
+              : undefined
+          }
         />
         <KpiTile
           label="4xx rate"
           icon={UserXIcon}
           loading={loading}
           value={formatPercent(totals?.client_error_rate)}
-          sub={totals ? `${formatCount(totals.client_errors)} client errors, not counted as errors` : undefined}
+          sub={
+            totals
+              ? `${formatCount(totals.client_errors)} client errors, not counted as errors`
+              : undefined
+          }
         />
         <KpiTile
           label="Mean latency"
@@ -180,9 +283,27 @@ function AnalyticsBody({
           value={formatDurationMs(totals?.mean_ms)}
           sub="Exact mean of logged durations"
         />
-        <PercentileTile label="p50 latency" icon={GaugeIcon} loading={loading} percentile={totals?.latency.p50} minSamples={minSamples} />
-        <PercentileTile label="p95 latency" icon={GaugeIcon} loading={loading} percentile={totals?.latency.p95} minSamples={minSamples} />
-        <PercentileTile label="p99 latency" icon={GaugeIcon} loading={loading} percentile={totals?.latency.p99} minSamples={minSamples} />
+        <PercentileTile
+          label="p50 latency"
+          icon={GaugeIcon}
+          loading={loading}
+          percentile={totals?.latency.p50}
+          minSamples={minSamples}
+        />
+        <PercentileTile
+          label="p95 latency"
+          icon={GaugeIcon}
+          loading={loading}
+          percentile={totals?.latency.p95}
+          minSamples={minSamples}
+        />
+        <PercentileTile
+          label="p99 latency"
+          icon={GaugeIcon}
+          loading={loading}
+          percentile={totals?.latency.p99}
+          minSamples={minSamples}
+        />
       </ul>
 
       <div className="grid gap-3 xl:grid-cols-2">
@@ -192,8 +313,18 @@ function AnalyticsBody({
           summary={trafficSummary(traffic)}
           loading={loading}
           empty={noTraffic}
-          chart={<TrafficChart rows={traffic} granularitySeconds={granularitySeconds} />}
-          table={<TrafficTable rows={traffic} granularitySeconds={granularitySeconds} />}
+          chart={
+            <TrafficChart
+              rows={traffic}
+              granularitySeconds={granularitySeconds}
+            />
+          }
+          table={
+            <TrafficTable
+              rows={traffic}
+              granularitySeconds={granularitySeconds}
+            />
+          }
         />
         <ChartPanel
           title="Latency percentiles"
@@ -201,7 +332,12 @@ function AnalyticsBody({
           summary={latencySummary(latency, minSamples)}
           loading={loading}
           empty={noTraffic}
-          chart={<LatencyChart rows={latency} granularitySeconds={granularitySeconds} />}
+          chart={
+            <LatencyChart
+              rows={latency}
+              granularitySeconds={granularitySeconds}
+            />
+          }
           table={<LatencyTable rows={latency} minSamples={minSamples} />}
         />
       </div>
@@ -211,41 +347,85 @@ function AnalyticsBody({
   );
 }
 
-function StatusClassPanel({ metrics, loading }: { metrics: EnvironmentMetrics | undefined; loading: boolean }) {
+function StatusClassPanel({
+  metrics,
+  loading,
+}: {
+  metrics: EnvironmentMetrics | undefined;
+  loading: boolean;
+}) {
   const totals = metrics?.totals;
   const rows = STATUS_CLASSES.map((statusClass) => ({
     statusClass,
     label: STATUS_CLASS_LABELS[statusClass],
     count: totals?.by_status_class[statusClass] ?? 0,
-    share: totals && totals.requests > 0 ? (totals.by_status_class[statusClass] ?? 0) / totals.requests : null,
+    share:
+      totals && totals.requests > 0
+        ? (totals.by_status_class[statusClass] ?? 0) / totals.requests
+        : null,
   }));
-  const top = rows.reduce((best, r) => (r.count > best.count ? r : best), rows[0]);
+  const top = rows.reduce(
+    (best, r) => (r.count > best.count ? r : best),
+    rows[0],
+  );
   return (
     <ChartPanel
       title="Status classes"
       unit="Exact request counts per status class"
-      summary={totals && totals.requests > 0 ? `Most requests were ${top.label} (${formatPercent(top.share)}).` : undefined}
+      summary={
+        totals && totals.requests > 0
+          ? `Most requests were ${top.label} (${formatPercent(top.share)}).`
+          : undefined
+      }
       loading={loading}
       empty={totals?.requests === 0}
       chart={
         <BarChart
           responsive
           layout="vertical"
-          style={{ width: "100%", height: 200 }}
+          style={{ width: "100%", height: Math.max(200, rows.length * 36) }}
           data={rows}
           margin={{ top: 0, right: 16, bottom: 0, left: 0 }}
         >
           <CartesianGrid horizontal={false} stroke="var(--border)" />
-          <XAxis type="number" allowDecimals={false} tick={{ fontSize: 12, fill: "var(--text-muted)" }} domain={[0, "auto"]} />
-          <YAxis type="category" dataKey="label" width={128} tick={{ fontSize: 12, fill: "var(--text-muted)" }} tickLine={false} />
+          <XAxis
+            type="number"
+            allowDecimals={false}
+            tick={{ fontSize: 12, fill: "var(--text-muted)" }}
+            domain={[0, "auto"]}
+          />
+          <YAxis
+            type="category"
+            dataKey="label"
+            width={128}
+            interval={0} // every status class keeps its label; Recharts would otherwise skip some
+            tick={{ fontSize: 12, fill: "var(--text-muted)" }}
+            tickLine={false}
+          />
           <Tooltip
             cursor={{ fill: "var(--surface-3)", opacity: 0.5 }}
-            contentStyle={{ background: "var(--popover)", border: "1px solid var(--border)", borderRadius: 6, fontSize: 12 }}
-            formatter={(value) => [`${formatCount(Number(value))} requests`, "Count"]}
+            contentStyle={{
+              background: "var(--popover)",
+              border: "1px solid var(--border)",
+              borderRadius: 6,
+              fontSize: 12,
+            }}
+            formatter={(value) => [
+              `${formatCount(Number(value))} requests`,
+              "Count",
+            ]}
           />
-          <Bar dataKey="count" name="Requests" isAnimationActive={false} radius={[0, 2, 2, 0]}>
+          <Bar
+            dataKey="count"
+            name="Requests"
+            isAnimationActive={false}
+            radius={[0, 2, 2, 0]}
+          >
             {rows.map((r) => (
-              <Cell key={r.statusClass} fill={STATUS_CLASS_COLORS[r.statusClass as StatusClass]} />
+              <Cell
+                key={r.statusClass}
+                fill={STATUS_CLASS_COLORS[r.statusClass as StatusClass]}
+              />
             ))}
           </Bar>
         </BarChart>
@@ -253,8 +433,15 @@ function StatusClassPanel({ metrics, loading }: { metrics: EnvironmentMetrics | 
       table={
         <DataGrid
           caption="Requests by status class"
-          headers={[{ label: "Status class" }, { label: "Requests", numeric: true }, { label: "Share", numeric: true }]}
-          rows={rows.map((r) => ({ key: r.statusClass, cells: [r.label, formatCount(r.count), formatPercent(r.share)] }))}
+          headers={[
+            { label: "Status class" },
+            { label: "Requests", numeric: true },
+            { label: "Share", numeric: true },
+          ]}
+          rows={rows.map((r) => ({
+            key: r.statusClass,
+            cells: [r.label, formatCount(r.count), formatPercent(r.share)],
+          }))}
         />
       }
     />
@@ -290,14 +477,21 @@ function RouteBreakdown({
             <span className="flex min-w-0 flex-col items-end md:items-start">
               {route.deleted ? (
                 <span>
-                  {route.name} <span className="text-xs text-text-muted">(deleted)</span>
+                  {route.name}{" "}
+                  <span className="text-xs text-text-muted">(deleted)</span>
                 </span>
               ) : (
-                <Link href={`/requests?route_id=${encodeURIComponent(route.id)}`} className="underline-offset-4 hover:underline">
+                <Link
+                  href={`/requests?route_id=${encodeURIComponent(route.id)}`}
+                  className="underline-offset-4 hover:underline"
+                >
                   {route.name}
                 </Link>
               )}
-              <LiteralText value={route.path} className="text-xs text-text-muted" />
+              <LiteralText
+                value={route.path}
+                className="text-xs text-text-muted"
+              />
             </span>
           );
         },
@@ -306,19 +500,31 @@ function RouteBreakdown({
         id: "requests",
         header: "Requests",
         meta: { align: "right" },
-        cell: (info) => <span className="tabular-nums">{formatCount(info.row.original.totals.requests)}</span>,
+        cell: (info) => (
+          <span className="tabular-nums">
+            {formatCount(info.row.original.totals.requests)}
+          </span>
+        ),
       }),
       routeHelper.display({
         id: "error_rate",
         header: "Error rate",
         meta: { align: "right" },
-        cell: (info) => <span className="tabular-nums">{formatPercent(info.row.original.totals.error_rate)}</span>,
+        cell: (info) => (
+          <span className="tabular-nums">
+            {formatPercent(info.row.original.totals.error_rate)}
+          </span>
+        ),
       }),
       routeHelper.display({
         id: "client_error_rate",
         header: "4xx rate",
         meta: { align: "right" },
-        cell: (info) => <span className="tabular-nums">{formatPercent(info.row.original.totals.client_error_rate)}</span>,
+        cell: (info) => (
+          <span className="tabular-nums">
+            {formatPercent(info.row.original.totals.client_error_rate)}
+          </span>
+        ),
       }),
       routeHelper.display({
         id: "p95",
@@ -327,9 +533,13 @@ function RouteBreakdown({
         cell: (info) => {
           const p95 = info.row.original.totals.latency.p95;
           return p95.value_ms === null ? (
-            <span className="text-xs text-text-muted">{notEnoughDataText(minSamples)}</span>
+            <span className="text-xs text-text-muted">
+              {notEnoughDataText(minSamples)}
+            </span>
           ) : (
-            <span className="tabular-nums">{formatDurationMs(p95.value_ms)}</span>
+            <span className="tabular-nums">
+              {formatDurationMs(p95.value_ms)}
+            </span>
           );
         },
       }),
@@ -343,10 +553,17 @@ function RouteBreakdown({
         <h2 id="route-breakdown-heading" className="text-base font-medium">
           Routes
         </h2>
-        <p className="text-xs text-text-muted">Routes with traffic in this window, most requests first. Select a route to inspect its requests.</p>
+        <p className="text-xs text-text-muted">
+          Routes with traffic in this window, most requests first. Select a
+          route to inspect its requests.
+        </p>
       </div>
       {error ? (
-        <ErrorState error={error} onRetry={onRetry} title="Could not load the route breakdown" />
+        <ErrorState
+          error={error}
+          onRetry={onRetry}
+          title="Could not load the route breakdown"
+        />
       ) : groups && groups.length === 0 ? (
         <EmptyState title="No route had traffic in this time range." />
       ) : (
@@ -367,18 +584,28 @@ function BucketNote({ metrics }: { metrics: EnvironmentMetrics }) {
   const bounds = metrics.boundary_set.upper_bounds_ms;
   return (
     <details className="rounded-lg border bg-surface-1 p-3 text-sm">
-      <summary className="cursor-pointer font-medium">How percentiles are estimated</summary>
+      <summary className="cursor-pointer font-medium">
+        How percentiles are estimated
+      </summary>
       <div className="mt-2 space-y-2 text-text-muted">
         <p>
-          Latency is counted in fixed histogram buckets (boundary set v{metrics.boundary_set.version}). Percentiles are
-          interpolated inside the bucket that holds the rank, so an estimate is only as precise as that bucket&apos;s width;
-          the tiles above show the bucket each estimate came from. Below {metrics.min_samples} requests no percentile is shown.
-          Durations above {formatDurationMs(bounds[bounds.length - 1])} fall in an overflow bucket with no upper bound.
+          Latency is counted in fixed histogram buckets (boundary set v
+          {metrics.boundary_set.version}). Percentiles are interpolated inside
+          the bucket that holds the rank, so an estimate is only as precise as
+          that bucket&apos;s width; the tiles above show the bucket each
+          estimate came from. Below {metrics.min_samples} requests no percentile
+          is shown. Durations above{" "}
+          {formatDurationMs(bounds[bounds.length - 1])} fall in an overflow
+          bucket with no upper bound.
         </p>
         <p className="font-mono text-xs break-words">
-          Bucket upper bounds: {bounds.map((b) => formatDurationMs(b)).join(", ")}
+          Bucket upper bounds:{" "}
+          {bounds.map((b) => formatDurationMs(b)).join(", ")}
         </p>
-        <p>The mean is exact. Error rate counts 5xx responses and requests without a response; 4xx is reported separately.</p>
+        <p>
+          The mean is exact. Error rate counts 5xx responses and requests
+          without a response; 4xx is reported separately.
+        </p>
       </div>
     </details>
   );
