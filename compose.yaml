@@ -71,7 +71,9 @@ x-backend-env: &backend-env
   # The Next.js proxy reaches Laravel with Host "backend"; forwarding headers are
   # trusted only from the dashboard network (fixed subnet below).
   APP_TRUSTED_HOSTS: localhost,127.0.0.1,[::1],backend
-  TRUSTED_PROXIES: 172.30.1.0/24
+  # Only the dashboard container (fixed address below). Requests to the published :8000 arrive
+  # from the bridge gateway and are not trusted, so their X-Forwarded-For is ignored (P5-01).
+  TRUSTED_PROXIES: 172.30.1.250
   APISHIELD_API_KEY_PEPPER: ${APISHIELD_API_KEY_PEPPER:?run make setup}
   DEMO_USER_PASSWORD: ${DEMO_USER_PASSWORD:-password}
   # Exact-hostname upstream allowlist (GATEWAY_CONTRACT §9). Allowlisted names skip
@@ -186,7 +188,7 @@ services:
     command: ["php", "artisan", "schedule:work"]
     # jwt-issuers:refresh fetches url-sourced JWKS from the internet every 15 minutes
     # (ADR-0016), so the scheduler needs egress. It gets its own non-internal network instead
-    # of frontend: frontend is the TRUSTED_PROXIES range, and egress publishes nothing.
+    # of frontend: frontend carries the trusted dashboard proxy, and egress publishes nothing.
     networks: [db, cache, egress]
 
   gateway-init:
@@ -408,7 +410,9 @@ services:
     security_opt: ["no-new-privileges:true"]
     read_only: true
     tmpfs: [/tmp, /app/.next/cache]
-    networks: [frontend]
+    networks:
+      frontend:
+        ipv4_address: 172.30.1.250   # TRUSTED_PROXIES; outside the dynamic ip_range
     ports:
       - "${APISHIELD_BIND_ADDRESS:-127.0.0.1}:${DASHBOARD_PORT:-3000}:3000"
     depends_on:
@@ -423,6 +427,7 @@ networks:
     ipam:
       config:
         - subnet: 172.30.1.0/24
+          ip_range: 172.30.1.0/25     # dynamic addresses; .250 is reserved for the dashboard
   db:
     internal: true
   cache:

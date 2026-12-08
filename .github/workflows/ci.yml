@@ -438,6 +438,28 @@ jobs:
           docker compose start horizon scheduler
           ./scripts/wait-healthy.sh 120
 
+      - name: Forged X-Forwarded-For does not reset the login limit (AUTH-10, P5-01)
+        run: |
+          # Runs last: it spends login attempts. A fresh, nonexistent email per entry point; every
+          # attempt claims a different client IP. Attempt 6 must be 429 whether the request goes
+          # through the dashboard proxy (:3000) or straight to the published API port (:8000).
+          for base in http://127.0.0.1:3000 http://127.0.0.1:8000; do
+            jar=$(mktemp); email="auth10-$(openssl rand -hex 4)@example.test"
+            curl -fsS -c "$jar" -b "$jar" -o /dev/null -H 'Origin: http://localhost:3000' -H 'Referer: http://localhost:3000/' "$base/sanctum/csrf-cookie"
+            xsrf=$(awk '$6=="XSRF-TOKEN"{print $7}' "$jar" | python3 -c 'import sys,urllib.parse;print(urllib.parse.unquote(sys.stdin.read().strip()))')
+            codes=""
+            for i in 1 2 3 4 5 6; do
+              code=$(curl -sS -c "$jar" -b "$jar" -o /dev/null -w '%{http_code}' -X POST "$base/api/v1/auth/login" \
+                -H 'Accept: application/json' -H 'Content-Type: application/json' \
+                -H 'Origin: http://localhost:3000' -H 'Referer: http://localhost:3000/' -H "X-XSRF-TOKEN: $xsrf" \
+                -H "X-Forwarded-For: 203.0.113.$i" -H "X-Real-IP: 203.0.113.$i" -H "Forwarded: for=203.0.113.$i" \
+                --data "{\"email\":\"$email\",\"password\":\"wrong-password-$i\"}")
+              codes="$codes $code"
+            done
+            echo "$base:$codes"
+            [[ "$codes" == " 422 422 422 422 422 429" ]] || { echo "::error::$base: expected 5 x 422 then 429, got$codes"; exit 1; }
+          done
+
       - name: Service logs on failure
         if: failure()
         run: docker compose logs --no-color --tail=300
