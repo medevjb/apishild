@@ -22,6 +22,7 @@ final class RuntimeRolePrivileges
         'configuration_versions' => ['UPDATE', 'DELETE', 'TRUNCATE'],
         'configuration_deployments' => ['DELETE', 'TRUNCATE'],
         'api_keys' => ['DELETE', 'TRUNCATE'],
+        'webhook_secrets' => ['DELETE', 'TRUNCATE'],
     ];
 
     public static function revokeIfRoleExists(ConnectionInterface $db, string $role, string $table): void

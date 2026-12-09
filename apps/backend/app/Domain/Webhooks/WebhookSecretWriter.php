@@ -83,6 +83,9 @@ final class WebhookSecretWriter
                 'created_by' => $actor->id,
             ]);
             $new->refresh();
+            // DOMAIN_MODEL audit table: the previous current secret is named only when this
+            // rotation keeps it valid for a grace period; otherwise both are null.
+            $kept = $current !== null && $previousExpiresAt !== null ? $current : null;
 
             $this->audit->record(
                 action: 'webhook_secret.created',
@@ -97,6 +100,8 @@ final class WebhookSecretWriter
                     'fingerprint' => $new->fingerprint,
                     'source' => $new->source,
                     'expires_at' => Timestamp::format($new->expires_at),
+                    'previous_secret_id' => $kept?->id,
+                    'previous_expires_at' => $kept !== null ? Timestamp::format($previousExpiresAt) : null,
                 ],
             );
 

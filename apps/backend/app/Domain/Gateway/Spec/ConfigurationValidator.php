@@ -275,8 +275,8 @@ final class ConfigurationValidator
             $problems[] = ['validation_failed', 'jwt_issuer_id must be null unless auth is jwt.', 'jwt_issuer_id'];
         }
 
-        if (count($route['policy_ids']) !== count(array_unique($route['policy_ids'])) || count($route['policy_ids']) > 3) {
-            $problems[] = ['validation_failed', 'policy_ids must be at most 3 distinct policies.', 'policy_ids'];
+        if (count($route['policy_ids']) !== count(array_unique($route['policy_ids'])) || count($route['policy_ids']) > 4) {
+            $problems[] = ['validation_failed', 'policy_ids must be at most 4 distinct policies.', 'policy_ids'];
         }
 
         $types = [];

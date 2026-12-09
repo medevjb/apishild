@@ -31,6 +31,9 @@ final class EnvoyFragmentRenderer implements FragmentRenderer
 
     public const EXT_AUTHZ = 'envoy.filters.http.ext_authz';
 
+    /** The dedicated, default-disabled webhook signature filter (§16.1). */
+    public const WEBHOOK_AUTHZ = 'apishield.webhook_authz';
+
     public const JWT_AUTHN = 'envoy.filters.http.jwt_authn';
 
     public const RBAC = 'envoy.filters.http.rbac';
@@ -274,9 +277,9 @@ final class EnvoyFragmentRenderer implements FragmentRenderer
     }
 
     /**
-     * §13.4.4 (amended by §16.2): ext_authz always (enabled for api_key, a rate limit or a
-     * webhook signature policy); jwt_authn for auth=jwt; rbac for an ip policy; cors for a
-     * cors policy.
+     * §13.4.4: ext_authz always (enabled for api_key or a rate limit); jwt_authn for
+     * auth=jwt; rbac for an ip policy; cors for a cors policy. §16.2: a webhook_signature
+     * policy adds the separate `apishield.webhook_authz` entry and changes nothing else.
      *
      * @param  RouteArray  $route
      * @param  array<string, PolicyArray>  $policies
@@ -292,9 +295,8 @@ final class EnvoyFragmentRenderer implements FragmentRenderer
         }
 
         $rateLimit = $byType['rate_limit'] ?? null;
-        $webhook = $byType['webhook_signature'] ?? null;
 
-        if ($route['auth'] === 'api_key' || $rateLimit !== null || $webhook !== null) {
+        if ($route['auth'] === 'api_key' || $rateLimit !== null) {
             $context = [
                 'auth' => $route['auth'],
                 'env' => strtolower($environmentId),
@@ -309,32 +311,16 @@ final class EnvoyFragmentRenderer implements FragmentRenderer
                 $context['rl_window_s'] = (string) self::scalar($config['window_seconds'] ?? null);
             }
 
-            $checkSettings = ['context_extensions' => $context];
-
-            // §16.2: a webhook_signature policy always enables ext_authz (any auth) and
-            // buffers exactly this route's body, sent as raw bytes.
-            if ($webhook !== null) {
-                $config = $webhook['config'];
-                $provider = (string) self::scalar($config['provider'] ?? null);
-                $checkSettings['context_extensions']['wh_policy'] = strtolower($webhook['id']);
-                $checkSettings['context_extensions']['wh_provider'] = $provider;
-
-                if ($provider !== 'github') {
-                    $checkSettings['context_extensions']['wh_tolerance_s'] = (string) self::scalar($config['tolerance_seconds'] ?? null);
-                }
-
-                $checkSettings['with_request_body'] = [
-                    'max_request_bytes' => self::integer($config['max_body_bytes'] ?? null),
-                    'pack_as_bytes' => true,
-                ];
-            }
-
-            $extAuthz = ['@type' => self::EXT_AUTHZ_PER_ROUTE, 'check_settings' => $checkSettings];
+            $extAuthz = ['@type' => self::EXT_AUTHZ_PER_ROUTE, 'check_settings' => ['context_extensions' => $context]];
         } else {
             $extAuthz = ['@type' => self::EXT_AUTHZ_PER_ROUTE, 'disabled' => true];
         }
 
         $config = [self::EXT_AUTHZ => $extAuthz];
+
+        if (isset($byType['webhook_signature'])) {
+            $config[self::WEBHOOK_AUTHZ] = self::webhookAuthz($byType['webhook_signature'], $route, $environmentId);
+        }
 
         if ($route['auth'] === 'jwt') {
             $config[self::JWT_AUTHN] = [
@@ -352,6 +338,40 @@ final class EnvoyFragmentRenderer implements FragmentRenderer
         }
 
         return $config;
+    }
+
+    /**
+     * §16.2: the dedicated webhook ext_authz filter (disabled at listener level, enabled by
+     * this entry). Its context is disjoint from the main filter's (`auth` is always none);
+     * `with_request_body` only lowers the size limit (pack_as_bytes is set at filter level).
+     *
+     * @param  PolicyArray  $policy
+     * @param  RouteArray  $route
+     * @return array<string, mixed>
+     */
+    private static function webhookAuthz(array $policy, array $route, string $environmentId): array
+    {
+        $config = $policy['config'];
+        $provider = (string) self::scalar($config['provider'] ?? null);
+        $context = [
+            'auth' => 'none',
+            'env' => strtolower($environmentId),
+            'route' => strtolower($route['id']),
+            'wh_policy' => strtolower($policy['id']),
+            'wh_provider' => $provider,
+        ];
+
+        if ($provider !== 'github') {
+            $context['wh_tolerance_s'] = (string) self::scalar($config['tolerance_seconds'] ?? null);
+        }
+
+        return [
+            '@type' => self::EXT_AUTHZ_PER_ROUTE,
+            'check_settings' => [
+                'context_extensions' => $context,
+                'with_request_body' => ['max_request_bytes' => self::integer($config['max_body_bytes'] ?? null)],
+            ],
+        ];
     }
 
     /**
@@ -479,9 +499,14 @@ final class EnvoyFragmentRenderer implements FragmentRenderer
     {
         $environmentId = strtolower($spec['environment']['id']);
         $routes = [];
+        $policies = [];
 
         foreach ($spec['routes'] as $route) {
             $routes[ResourceNames::route($route['id'])] = $route;
+        }
+
+        foreach ($spec['policies'] as $policy) {
+            $policies[$policy['id']] = $policy;
         }
 
         $providerNames = array_column($fragment['jwt_providers'] ?? [], 'name');
@@ -508,8 +533,8 @@ final class EnvoyFragmentRenderer implements FragmentRenderer
                 throw new RendererInvariantViolated('A jwt route and its provider do not match.');
             }
 
-            // 6 and 7 (§16.2): body buffering ⇔ a webhook policy, with a valid provider context.
-            self::assertWebhookInvariants($extAuthz);
+            // 6 and 7 (§16.2): the webhook filter entry ⇔ a webhook policy; the main entry clean.
+            self::assertWebhookInvariants($route, $extAuthz, $config[self::WEBHOOK_AUTHZ] ?? null, $environmentId, $policies);
 
             // 4. Retries only on safe methods.
             if (isset($rendered['route']['retry_policy']) && ! Spec::safeMethods(Spec::canonicalMethods($route['methods']))) {
@@ -522,49 +547,75 @@ final class EnvoyFragmentRenderer implements FragmentRenderer
     }
 
     /**
-     * §16.2 invariants 6 and 7 for one route's ext_authz entry.
+     * §16.2 invariants 6 and 7 for one route.
      *
+     * @param  RouteArray  $route
      * @param  array<string, mixed>  $extAuthz
+     * @param  array<string, PolicyArray>  $policies
      */
-    private static function assertWebhookInvariants(array $extAuthz): void
+    private static function assertWebhookInvariants(array $route, array $extAuthz, mixed $webhook, string $environmentId, array $policies): void
     {
-        $settings = is_array($extAuthz['check_settings'] ?? null) ? $extAuthz['check_settings'] : [];
-        $context = is_array($settings['context_extensions'] ?? null) ? $settings['context_extensions'] : [];
-        $body = $settings['with_request_body'] ?? null;
-        $hasPolicy = array_key_exists('wh_policy', $context);
+        // The main ext_authz entry never carries webhook context or body buffering.
+        $main = is_array($extAuthz['check_settings'] ?? null) ? $extAuthz['check_settings'] : [];
+        $mainContext = is_array($main['context_extensions'] ?? null) ? $main['context_extensions'] : [];
 
-        // 6. with_request_body ⇔ wh_policy; pack_as_bytes, a bounded limit, never partial.
-        if (($body !== null) !== $hasPolicy) {
-            throw new RendererInvariantViolated('Request body buffering and the webhook policy context do not match.');
+        if (array_key_exists('with_request_body', $main)
+            || array_filter(array_keys($mainContext), static fn (string|int $key): bool => str_starts_with((string) $key, 'wh_')) !== []) {
+            throw new RendererInvariantViolated('The main ext_authz entry carries webhook context or body buffering.');
         }
 
-        if ($body !== null) {
-            $max = is_array($body) ? ($body['max_request_bytes'] ?? null) : null;
+        $attached = null;
 
-            if (! is_array($body) || ($body['pack_as_bytes'] ?? null) !== true || array_key_exists('allow_partial_message', $body)
-                || ! is_int($max) || $max < 1024 || $max > 4194304 || count($body) !== 2) {
-                throw new RendererInvariantViolated('A webhook route buffers its body outside the contract.');
+        foreach ($route['policy_ids'] as $policyId) {
+            if (($policies[$policyId]['type'] ?? null) === 'webhook_signature') {
+                $attached = $policies[$policyId];
             }
         }
 
-        $whKeys = array_filter(array_keys($context), static fn (string|int $key): bool => is_string($key) && str_starts_with($key, 'wh_'));
+        // 6. the entry ⇔ an attached webhook_signature policy.
+        if (($webhook !== null) !== ($attached !== null)) {
+            throw new RendererInvariantViolated('The webhook filter entry and the attached webhook policy do not match.');
+        }
 
-        if (! $hasPolicy) {
-            if ($whKeys !== []) {
-                throw new RendererInvariantViolated('A route has webhook context keys without a webhook policy.');
-            }
-
+        if ($webhook === null || $attached === null) {
             return;
         }
 
-        // 7. provider in the fixed set; tolerance present iff provider ≠ github, 30..3600.
+        $settings = is_array($webhook) && is_array($webhook['check_settings'] ?? null) ? $webhook['check_settings'] : null;
+        $context = is_array($settings['context_extensions'] ?? null) ? $settings['context_extensions'] : null;
+        $body = is_array($settings['with_request_body'] ?? null) ? $settings['with_request_body'] : null;
+
+        if (! is_array($webhook) || $settings === null || $context === null || $body === null
+            || array_keys($webhook) !== ['@type', 'check_settings'] || ($webhook['@type'] ?? null) !== self::EXT_AUTHZ_PER_ROUTE) {
+            throw new RendererInvariantViolated('The webhook filter entry is outside the contract.');
+        }
+
+        $settingKeys = array_keys($settings);
+        sort($settingKeys, SORT_STRING);
+        $max = $body['max_request_bytes'] ?? null;
+
+        if ($settingKeys !== ['context_extensions', 'with_request_body'] || array_keys($body) !== ['max_request_bytes']
+            || ! is_int($max) || $max < 1024 || $max > 4194304) {
+            throw new RendererInvariantViolated('A webhook route buffers its body outside the contract.');
+        }
+
+        // 7. exact context: auth none, this env and route, provider in the fixed set,
+        // tolerance present iff provider ≠ github, 30..3600.
         $provider = $context['wh_provider'] ?? null;
         $tolerance = $context['wh_tolerance_s'] ?? null;
-        $expected = $provider === 'github' ? ['wh_policy', 'wh_provider'] : ['wh_policy', 'wh_provider', 'wh_tolerance_s'];
-        sort($whKeys, SORT_STRING);
+        $expected = ['auth', 'env', 'route', 'wh_policy', 'wh_provider'];
 
-        if (! in_array($provider, self::WEBHOOK_PROVIDERS, true) || $whKeys !== $expected
-            || preg_match('/\A[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\z/', (string) self::scalar($context['wh_policy'])) !== 1
+        if ($provider !== 'github') {
+            $expected[] = 'wh_tolerance_s';
+        }
+
+        $keys = array_map('strval', array_keys($context));
+        sort($keys, SORT_STRING);
+
+        if ($keys !== $expected || ($context['auth'] ?? null) !== 'none'
+            || ($context['env'] ?? null) !== $environmentId || ($context['route'] ?? null) !== strtolower($route['id'])
+            || ($context['wh_policy'] ?? null) !== strtolower($attached['id'])
+            || ! in_array($provider, self::WEBHOOK_PROVIDERS, true)
             || ($provider !== 'github' && (! is_string($tolerance) || preg_match(self::DECIMAL, $tolerance) !== 1 || (int) $tolerance < 30 || (int) $tolerance > 3600))) {
             throw new RendererInvariantViolated('A webhook policy context is outside the contract.');
         }
