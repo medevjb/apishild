@@ -2771,6 +2771,20 @@ the replay identity.
   base64 `key` of 29..1024 decoded bytes and `not_after` null or integer. Anything else →
   `wh_record_invalid` (401).
 
+Cross-language test vector (normative; the backend's PHP sealer test and the policy service's Go opener
+test both assert it, with the nonce injected):
+
+| Input | Value |
+|---|---|
+| `APISHIELD_WEBHOOK_SECRET_KEY` | `000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f` |
+| env / policy / secret id | `0190a1b2-0000-7000-8000-000000000001` / `…0002` / `…0003` (same prefix) |
+| nonce | `a0a1a2a3a4a5a6a7a8a9aaab` |
+| plaintext (GitHub's documented example secret) | `It's a Secret to Everybody` |
+| AAD | `apishield:whsec:v1:0190a1b2-0000-7000-8000-000000000001:0190a1b2-0000-7000-8000-000000000002:0190a1b2-0000-7000-8000-000000000003` |
+| `key` | `oKGio6Slpqeoqaqrr2xbXmWqIuwHBvW2c1q0sVDpL3XgziAD+Hc4ZCAh+t3G8vXr6Yok56g9` |
+| fingerprint (DOMAIN_MODEL §8.2) | `98f9487c` |
+| GitHub signature of body `Hello, World!` with that secret (GitHub's published vector) | `sha256=757107ea0eb2509fc211221cce984b8a37570b6d7586c22c46f4379c8b043e17` |
+
 Write paths (backend; same shape as §13.5.4): create, rotate, revoke, policy delete and environment
 delete rebuild the record from the DB after commit (`SET` or `DEL`), synchronously with a 500 ms timeout,
 falling back to `SyncWebhookSecretRecord` (`afterCommit`, tries 10, the §13.5.4 backoff) and
