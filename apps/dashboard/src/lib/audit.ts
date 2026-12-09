@@ -31,6 +31,7 @@ export const KNOWN_RESOURCE_TYPES = [
   "api_key",
   "policy",
   "jwt_issuer",
+  "webhook_secret",
 ] as const;
 
 export const KNOWN_ACTIONS = [
@@ -55,6 +56,8 @@ export const KNOWN_ACTIONS = [
   "jwt_issuer.created",
   "jwt_issuer.keys_refreshed",
   "openapi_import.applied",
+  "webhook_secret.created",
+  "webhook_secret.revoked",
 ] as const;
 
 export interface AuditFilters {

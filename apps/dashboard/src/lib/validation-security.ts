@@ -1,7 +1,15 @@
 import { z } from "zod";
 
-import type { CorsMethod } from "@/lib/api/types";
-import { keyExpiryProblem, localInputToIso, splitLines } from "@/lib/security";
+import type { CorsMethod, WebhookProvider } from "@/lib/api/types";
+import {
+  KEY_EXPIRY_MIN_LEAD_MS,
+  keyExpiryProblem,
+  localInputToIso,
+  providerSignsTimestamp,
+  ROTATION_GRACE_MAX_MS,
+  splitLines,
+  WEBHOOK_PROVIDERS,
+} from "@/lib/security";
 import { intRangeProblem } from "@/lib/validation";
 
 /**
@@ -177,6 +185,64 @@ export const corsPolicySchema = z
     }
   });
 export type CorsPolicyFormValues = z.infer<typeof corsPolicySchema>;
+
+// ------------------------------------------------------------------ signed webhooks (Phase 6, ADR-0019)
+
+/** docs/openapi.yaml 0.5.0 `WebhookSignatureConfig`. */
+export const WEBHOOK_LIMITS = {
+  tolerance: { min: 30, max: 3600, default: 300 },
+  maxBody: { min: 1024, max: 4 * 1024 * 1024, default: 1024 * 1024 },
+};
+
+export const webhookPolicySchema = z
+  .object({
+    name,
+    description,
+    provider: z.enum(WEBHOOK_PROVIDERS as [WebhookProvider, ...WebhookProvider[]]),
+    tolerance_seconds: numberish,
+    max_body_bytes: numberish,
+  })
+  .superRefine((value, ctx) => {
+    if (providerSignsTimestamp(value.provider)) {
+      const t = intRangeProblem(value.tolerance_seconds, WEBHOOK_LIMITS.tolerance.min, WEBHOOK_LIMITS.tolerance.max);
+      if (t) ctx.addIssue({ code: "custom", path: ["tolerance_seconds"], message: t });
+    }
+    const b = intRangeProblem(value.max_body_bytes, WEBHOOK_LIMITS.maxBody.min, WEBHOOK_LIMITS.maxBody.max);
+    if (b) ctx.addIssue({ code: "custom", path: ["max_body_bytes"], message: b });
+  });
+export type WebhookPolicyFormValues = z.infer<typeof webhookPolicySchema>;
+
+const STANDARD_BASE64 = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
+
+/**
+ * Format problem with a pasted signing secret, or null (docs/openapi.yaml `createWebhookSecret`).
+ * The message never contains the value itself.
+ */
+export function webhookSecretProblem(provider: WebhookProvider, secret: string): string | null {
+  if (secret.length === 0) return "Paste the signing secret.";
+  if (provider === "standard_webhooks") {
+    if (!secret.startsWith("whsec_")) return "A Standard Webhooks secret starts with whsec_.";
+    const encoded = secret.slice("whsec_".length);
+    if (encoded.length === 0 || !STANDARD_BASE64.test(encoded)) return "After whsec_ the secret must be standard base64.";
+    const bytes = (encoded.length / 4) * 3 - (encoded.endsWith("==") ? 2 : encoded.endsWith("=") ? 1 : 0);
+    if (bytes < 24 || bytes > 64) return "The base64 part must decode to 24–64 bytes.";
+    return null;
+  }
+  if (/\s/.test(secret)) return "The secret must not contain spaces or line breaks.";
+  if (!/^[\x21-\x7E]+$/.test(secret)) return "The secret must use printable ASCII characters only.";
+  if (secret.length < 16 || secret.length > 512) return "The secret must be 16–512 characters long.";
+  if (provider === "stripe" && !secret.startsWith("whsec_")) return "A Stripe signing secret starts with whsec_.";
+  return null;
+}
+
+/** Problem with the grace end of the current secret (`previous_expires_at`), or null. */
+export function webhookGraceProblem(iso: string | null, now = Date.now()): string | null {
+  if (iso === null) return "Choose when the current secret stops working.";
+  const at = new Date(iso).getTime();
+  if (at <= now + KEY_EXPIRY_MIN_LEAD_MS) return "The grace period must end more than 1 minute from now.";
+  if (at > now + ROTATION_GRACE_MAX_MS) return "The grace period can be at most 7 days.";
+  return null;
+}
 
 // ------------------------------------------------------------------ JWT issuers
 

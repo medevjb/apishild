@@ -5,7 +5,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ApiError } from "@/lib/api/errors";
 import { api } from "@/lib/api/endpoints";
-import { corsPolicy, ENV_ID, ipPolicy, page, rateLimitPolicy, renderWithWorkspace, route } from "@/test/harness";
+import { corsPolicy, ENV_ID, ipPolicy, page, rateLimitPolicy, renderWithWorkspace, route, webhookPolicy } from "@/test/harness";
 
 import { PoliciesView } from "./policies-view";
 
@@ -30,6 +30,23 @@ describe("PoliciesView", () => {
     expect(table.getByText("1 origin, GET POST")).toBeInTheDocument();
     expect(table.getByText("IP allow/deny")).toBeInTheDocument();
     expect(table.getAllByText("Not attached")).toHaveLength(2);
+  });
+
+  it("shows active signing secrets of signed-webhook policies and warns at zero", async () => {
+    vi.spyOn(api, "listPolicies").mockResolvedValue(
+      page([
+        webhookPolicy({ active_secret_count: 2 }),
+        webhookPolicy({ id: "p-wh-2", name: "stripe-hooks", active_secret_count: 0, config: { provider: "stripe", tolerance_seconds: 300, max_body_bytes: 1024 } }),
+      ]),
+    );
+    renderWithWorkspace(<PoliciesView />);
+    const table = within(await screen.findByRole("table", { name: "Policies in Staging" }));
+    expect(table.getAllByText("Signed webhooks")).toHaveLength(2);
+    expect(table.getByText("GitHub, no replay protection, body up to 1 MiB")).toBeInTheDocument();
+    expect(table.getByText("2 active signing secrets")).toBeInTheDocument();
+    expect(table.getByTestId("policy-no-secret-warning")).toHaveTextContent(
+      "No active signing secret: every delivery to attached routes is rejected.",
+    );
   });
 
   it("filters by type through the API", async () => {

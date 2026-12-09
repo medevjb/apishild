@@ -1,4 +1,4 @@
-import { GlobeLockIcon, KeyRoundIcon, LockOpenIcon, NetworkIcon, RepeatIcon, ShieldCheckIcon, TimerIcon } from "lucide-react";
+import { GlobeLockIcon, KeyRoundIcon, LockOpenIcon, NetworkIcon, RepeatIcon, ShieldCheckIcon, SignatureIcon, TimerIcon } from "lucide-react";
 
 import type { Policy, PolicyType, RouteAuth } from "@/lib/api/types";
 import { POLICY_TYPE_LABELS, ROUTE_AUTH_LABELS } from "@/lib/security";
@@ -25,6 +25,7 @@ const POLICY_ICONS: Record<PolicyType, typeof TimerIcon> = {
   rate_limit: TimerIcon,
   ip: NetworkIcon,
   cors: GlobeLockIcon,
+  webhook_signature: SignatureIcon,
 };
 
 export function PolicyTypeBadge({ type, name }: { type: PolicyType; name?: string }) {

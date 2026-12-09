@@ -234,6 +234,7 @@ export const routeSchema = z
     policy_rate_limit: z.string(),
     policy_ip: z.string(),
     policy_cors: z.string(),
+    policy_webhook: z.string(),
     retries_enabled: z.boolean(),
     num_retries: optionalNumber,
     per_try_timeout_ms: optionalNumber,
