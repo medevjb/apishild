@@ -115,14 +115,14 @@ test("setup: a fresh environment with two webhook routes is published", async ({
   host = env.data.gateway_hostname;
   const base = `/api/v1/environments/${environmentId}`;
   const service = (await send<{ data: { id: string } }>(page, context, "POST", `${base}/services`, { name: "Webhooks", targets: [{ host: "upstream-webhook", port: 8080, weight: 100 }] }, 201)).data.id;
-  githubRouteId = (await send<{ data: { id: string } }>(page, context, "POST", `${base}/routes`, { name: "github", service_id: service, methods: ["POST"], path_match: "prefix", path: "/hooks/github" }, 201)).data.id;
-  stdRouteId = (await send<{ data: { id: string } }>(page, context, "POST", `${base}/routes`, { name: "std", service_id: service, methods: ["POST"], path_match: "prefix", path: "/hooks/std" }, 201)).data.id;
+  githubRouteId = (await send<{ data: { id: string } }>(page, context, "POST", `${base}/routes`, { name: "github", service_id: service, methods: ["POST"], path_match: "prefix", path: "/webhooks/github" }, 201)).data.id;
+  stdRouteId = (await send<{ data: { id: string } }>(page, context, "POST", `${base}/routes`, { name: "std", service_id: service, methods: ["POST"], path_match: "prefix", path: "/webhooks/std" }, 201)).data.id;
 
   const deployment = await publish(page, context);
   expect(deployment.state, `${deployment.reason}: ${deployment.message}`).toBe("applied");
 
   // DOC-01: before a policy is attached the route is plain routing and accepts unsigned posts.
-  expect((await gateway("/hooks/github", host, "{}", {})).status).toBe(202);
+  expect((await gateway("/webhooks/github", host, "{}", {})).status).toBe(202);
 });
 
 test("the dashboard creates a GitHub signed-webhook policy and shows a generated secret exactly once", async ({ page, context }) => {
@@ -180,10 +180,10 @@ test("signed deliveries pass, unsigned, tampered, stale and replayed ones get 40
   const body = `{"action":"opened","number":${Date.now()},"note":"exact bytes, two  spaces"}`;
   const good = { "X-Hub-Signature-256": `sha256=${hex(githubSecret, body)}` };
 
-  expect((await gateway("/hooks/github", host, body, good)).status).toBe(202);
-  expect((await gateway("/hooks/github", host, body, {})).status).toBe(401);
-  expect((await gateway("/hooks/github", host, `${body} `, good)).status).toBe(401);
-  const unsigned = await gateway("/hooks/github", host, body, { "X-Hub-Signature-256": `sha256=${"0".repeat(64)}` });
+  expect((await gateway("/webhooks/github", host, body, good)).status).toBe(202);
+  expect((await gateway("/webhooks/github", host, body, {})).status).toBe(401);
+  expect((await gateway("/webhooks/github", host, `${body} `, good)).status).toBe(401);
+  const unsigned = await gateway("/webhooks/github", host, body, { "X-Hub-Signature-256": `sha256=${"0".repeat(64)}` });
   expect(unsigned.status).toBe(401);
   expect(JSON.parse(unsigned.body)).toMatchObject({ error: { code: expect.any(String) } });
 
@@ -192,10 +192,10 @@ test("signed deliveries pass, unsigned, tampered, stale and replayed ones get 40
   const now = Math.floor(Date.now() / 1000);
   const std = (ts: number) => ({ "webhook-id": id, "webhook-timestamp": String(ts), "webhook-signature": `v1,${b64(key, `${id}.${ts}.${body}`)}` });
 
-  expect((await gateway("/hooks/std", host, body, std(now))).status).toBe(202);
-  expect((await gateway("/hooks/std", host, body, std(now))).status).toBe(401); // exact resend → replay
-  expect((await gateway("/hooks/std", host, body, std(now + 1))).status).toBe(202); // re-signed retry, same id
-  expect((await gateway("/hooks/std", host, body, std(now - 3600))).status).toBe(401); // outside the tolerance
+  expect((await gateway("/webhooks/std", host, body, std(now))).status).toBe(202);
+  expect((await gateway("/webhooks/std", host, body, std(now))).status).toBe(401); // exact resend → replay
+  expect((await gateway("/webhooks/std", host, body, std(now + 1))).status).toBe(202); // re-signed retry, same id
+  expect((await gateway("/webhooks/std", host, body, std(now - 3600))).status).toBe(401); // outside the tolerance
 });
 
 test("the request log shows exactly the accepted and rejected deliveries, and no secret", async ({ page }) => {
