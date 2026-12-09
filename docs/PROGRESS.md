@@ -1,13 +1,13 @@
 # Progress
 
-## Current phase: 6 — optional modules (module 1: webhook signature verification, at its gate)
+## Current phase: 6 — optional modules (module 1: webhook signature verification, gate approved 2026-12-09)
 
 The owner started Phase 6 on 2026-12-09 and chose webhook signature verification (FR-14, V2) as the first
 module; each further module needs its own approval (PRD §11). Design: [ADR-0019](adr/0019-webhook-signature-verification.md),
 [GATEWAY_CONTRACT.md](GATEWAY_CONTRACT.md) §16, [openapi.yaml](openapi.yaml) 0.5.0, [API.md](API.md) §16,
 [DOMAIN_MODEL.md](DOMAIN_MODEL.md) §8, tests WH-01..14 ([TEST_MATRIX.md](TEST_MATRIX.md) §4.17).
 
-**Gate verdict: PASS in CI; awaiting owner review.** Run [48242500818](https://github.com/medevjb/apishild/actions/runs/48242500818)
+**Gate verdict: PASS — approved by the owner on 2026-12-09.** Run [48242500818](https://github.com/medevjb/apishild/actions/runs/48242500818)
 (commit 16ed531), 20/20 jobs green including `ci-success`. OrbStack is still not installed on the owner's
 Mac, so nothing was run locally against the full stack. Nothing was deployed or published except to `origin`.
 
