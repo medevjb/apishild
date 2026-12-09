@@ -2686,54 +2686,101 @@ Status: **locked before implementation** ([ADR-0019](adr/0019-webhook-signature-
 `EnvoyFragmentRenderer::VERSION` stays **2**: a fragment without a `webhook_signature` policy is
 byte-identical to before (WH-11 asserts the §13.11 golden fixture and its digest are unchanged).
 
-### 16.1 Bootstrap: `allowed_headers` (amends §13.2)
-`ext_authz.allowed_headers.patterns` becomes exactly these `exact` matchers, in this order:
-`x-api-key`, `x-request-id`, `x-hub-signature-256`, `stripe-signature`, `x-slack-signature`,
-`x-slack-request-timestamp`, `webhook-id`, `webhook-timestamp`, `webhook-signature`.
-GW-KEY-09 is updated: the Check's header map is exactly the subset of these the client sent, plus
-`x-request-id`. `Authorization`, `Cookie` and every other header stay absent. The filter-level
-`with_request_body` stays **unset**. The policy service's gRPC server sets
-`MaxRecvMsgSize = 4 259 840` (4 MiB + 64 KiB).
+### 16.1 Bootstrap: a second, dedicated ext_authz filter (amends §13.2 and §15.4)
+
+> **Amendment (lead, 2026-12-09, from CI run 48232355390).** The first version of this section put the
+> webhook check into the existing `envoy.filters.http.ext_authz` with a per-route
+> `with_request_body {…, pack_as_bytes: true}`. Envoy v1.40.2 honours `pack_as_bytes` only at filter
+> level: `ext_authz.cc` sets `pack_as_bytes_` from `config.with_request_body().pack_as_bytes()` and the
+> per-route `check_settings.with_request_body` only switches buffering on and sets the size limit, so the
+> body arrived in the UTF-8-sanitised `body` field and `raw_body` stayed empty (every delivery →
+> `wh_signature_mismatch`). The filter-level fallback would have buffered every ext_authz route unless each
+> route opted out. This version uses a separate filter that is disabled by default instead: nothing else
+> buffers, and fragments without a webhook policy stay byte-identical.
+
+The listener's `http_filters` gain one filter, **immediately before** `envoy.filters.http.ext_authz`
+(§15.4 order becomes: `set_filter_state`, `apishield.request_body_cap`, `rbac`, `cors`, `jwt_authn`,
+`apishield.webhook_authz`, `ext_authz`, `apishield.strip_envoy_headers`, `apishield.chunked_body_cap`,
+`router`):
+```json
+{"name": "apishield.webhook_authz",
+ "disabled": true,
+ "typed_config": {
+   "@type": "type.googleapis.com/envoy.extensions.filters.http.ext_authz.v3.ExtAuthz",
+   "grpc_service": {"envoy_grpc": {"cluster_name": "apishield_policy"}, "timeout": "0.250s"},
+   "transport_api_version": "V3",
+   "failure_mode_allow": false,
+   "status_on_error": {"code": "ServiceUnavailable"},
+   "allowed_headers": {"patterns": [
+     {"exact": "x-request-id"}, {"exact": "x-hub-signature-256"}, {"exact": "stripe-signature"},
+     {"exact": "x-slack-signature"}, {"exact": "x-slack-request-timestamp"},
+     {"exact": "webhook-id"}, {"exact": "webhook-timestamp"}, {"exact": "webhook-signature"}]},
+   "with_request_body": {"max_request_bytes": 4194304, "pack_as_bytes": true},
+   "include_peer_certificate": false,
+   "clear_route_cache": false
+ }}
+```
+- `disabled: true`: "the filter is disabled by default and must be explicitly enabled by setting per
+  filter configuration in the route configuration"; a route-specific config is "a valid way to enable" it
+  **[V]** (HCM `HttpFilter.disabled`; arch overview "Route based filter chain"). A route without the key
+  never runs it, never buffers and makes no Check.
+- `pack_as_bytes: true` at filter level fills `attributes.request.http.raw_body` with the exact bytes
+  **[V, source]**. The filter-level `max_request_bytes` is the 4 MiB ceiling; each route lowers it.
+- The main `envoy.filters.http.ext_authz` is **unchanged** from §13.2: `allowed_headers` stays exactly
+  `x-api-key`, `x-request-id`, no `with_request_body`. GW-KEY-09 is unchanged for it.
+- GW-KEY-09 for the webhook filter: the Check's header map is exactly the subset of its
+  `allowed_headers` the client sent, plus `x-request-id`, plus `x-envoy-auth-partial-body` (added by Envoy
+  on buffered checks **[V, source]**; the policy service ignores it). `x-api-key`, `Authorization`,
+  `Cookie` and every other header are absent.
+- The policy service's gRPC server sets `MaxRecvMsgSize = 4 259 840` (4 MiB + 64 KiB).
+- Order rationale: the signature is checked before the API key and the rate limit, so a bad signature
+  never consumes a rate-limit bucket and needs no Redis key lookup (ADR-0019 §9).
 
 ### 16.2 Rendering (amends §13.4.4 and §13.4.5)
-A route with an attached `webhook_signature` policy `P` (config `provider`, `tolerance_seconds`,
-`max_body_bytes`, DOMAIN_MODEL §6.4) always has ext_authz **enabled**, whatever its `auth`:
+`EnvoyFragmentRenderer::VERSION` stays 2. The main `envoy.filters.http.ext_authz` entry is rendered
+exactly as in §13.4.4 (a webhook policy does not enable it and adds nothing to it). A route with an
+attached `webhook_signature` policy `P` additionally gets this `typed_per_filter_config` entry (keys sorted
+per §5.1, so it comes first):
 ```json
-"envoy.filters.http.ext_authz": {
+"apishield.webhook_authz": {
   "@type": "type.googleapis.com/envoy.extensions.filters.http.ext_authz.v3.ExtAuthzPerRoute",
   "check_settings": {
-    "context_extensions": { …§13.7.2…, "wh_policy": "<P id>", "wh_provider": "<provider>", "wh_tolerance_s": "<n>" },
-    "with_request_body": {"max_request_bytes": <max_body_bytes>, "pack_as_bytes": true}
+    "context_extensions": {"auth": "none", "env": "<env id>", "route": "<route id>",
+                           "wh_policy": "<P id>", "wh_provider": "<provider>", "wh_tolerance_s": "<n>"},
+    "with_request_body": {"max_request_bytes": <max_body_bytes>}
   }
 }
 ```
-- `wh_tolerance_s` is present iff `provider` ≠ `github`.
-- `with_request_body` per route is **[V]** ("Enable or override request body buffering … for a specific
-  route"). That it enables buffering when the filter-level field is unset is **[CI]** (WH-01; fallback:
-  filter-level `with_request_body` with the 4 MiB maximum plus per-route
-  `disable_request_body_buffering: true` on every non-webhook route, which bumps `renderer_version`).
-- `allow_partial_message` is never rendered (default false **[V]**): over the limit, Envoy answers 413
-  and never calls the policy service **[V]**. Which body the §3 local reply produces for that 413 is
-  **[CI]** (WH-05; tests accept the `gateway_error` envelope with status 413).
+- `wh_tolerance_s` is present iff `provider` ≠ `github`. `auth` is always `"none"` in this context: the
+  route's real auth mode is enforced by the main ext_authz / `jwt_authn` as before.
+- Per-route `with_request_body` overrides the size (and keeps `allow_partial_message` false) **[V]**;
+  `pack_as_bytes` is not rendered per route (ignored there **[V, source]**).
+- Over `max_body_bytes` Envoy answers 413 and never calls the policy service **[V]**. Which body the §3
+  local reply produces for that 413 is **[CI]** (WH-05; tests accept the `gateway_error` envelope with
+  status 413).
 
 New invariants (CFG-16, renderer self-check):
-6. `with_request_body` present ⇔ `wh_policy` present; then `pack_as_bytes` is `true`,
-   `max_request_bytes` is an integer in 1024..4194304, and `allow_partial_message` is absent.
-7. `wh_provider` ∈ {`github`, `stripe`, `slack`, `standard_webhooks`}; `wh_tolerance_s` present iff
-   `wh_provider` ≠ `github`, decimal 30..3600.
+6. `apishield.webhook_authz` present ⇔ a `webhook_signature` policy is attached. Its value has exactly
+   `@type` and `check_settings`; `check_settings` has exactly `context_extensions` (exactly `auth` =
+   `none`, `env`, `route`, `wh_policy`, `wh_provider` and, iff provider ≠ github, `wh_tolerance_s`) and
+   `with_request_body` (exactly `max_request_bytes`, integer 1024..4194304). The main ext_authz entry never
+   contains a `wh_*` key or `with_request_body`.
+7. `wh_provider` ∈ {`github`, `stripe`, `slack`, `standard_webhooks`}; `wh_tolerance_s` decimal 30..3600.
 8. No webhook secret, ciphertext, fingerprint or secret id anywhere in the fragment (WH-07 canary).
 
 ### 16.3 Context additions (amends §13.7.2)
 | Key | Present | Grammar |
 |---|---|---|
-| `wh_policy` | iff a webhook_signature policy is attached | UUID grammar |
+| `wh_policy` | in the webhook filter's context only | UUID grammar |
 | `wh_provider` | same | `github` \| `stripe` \| `slack` \| `standard_webhooks` |
 | `wh_tolerance_s` | iff `wh_policy` present and `wh_provider` ≠ `github` | decimal, no leading zero, `30..3600` |
 
 Invalid (→ 503 `context_invalid`) additionally if: only some `wh_*` keys are present;
-`wh_tolerance_s` presence does not match the provider; `auth=none` comes with neither `rl_*` nor `wh_*`.
-The policy service reads one more Check field: `attributes.request.http.raw_body` (bytes, set because of
-`pack_as_bytes` **[V]**). It is read only when `wh_policy` is present, and it is never logged.
+`wh_tolerance_s` presence does not match the provider; `auth=none` comes with neither `rl_*` nor `wh_*`;
+`wh_*` comes together with `rl_*` or with `auth` ≠ `none` (the renderer never produces that: the two
+filters' contexts are disjoint).
+The policy service reads one more Check field, `attributes.request.http.raw_body` (bytes), only when
+`wh_policy` is present, and never logs it.
 
 ### 16.4 Signature schemes (normative; all names lower-case as they arrive in the Check)
 Common rules: a header value longer than 4096 bytes is malformed. `ts` is a decimal integer of 1–10
@@ -2745,7 +2792,7 @@ All MACs are HMAC-SHA256 over the bytes below, where `body` is `raw_body` exactl
 | `github` | `x-hub-signature-256` | the value must be `sha256=` + hex (one value; a comma-joined duplicate is malformed) | `body` | the secret string's bytes |
 | `stripe` | `stripe-signature` | split on `,`; each element split at its first `=`; exactly one `t` (= `ts`); every `v1` must be hex; other keys (`v0`, `secret`, `destination`, `payload`, …) ignored; ≥ 1 `v1`, ≤ 8 | `ts` + `.` + `body` | the secret string's bytes (the whole `whsec_…`) |
 | `slack` | `x-slack-request-timestamp` (= `ts`), `x-slack-signature` | the value must be `v0=` + hex | `v0:` + `ts` + `:` + `body` | the secret string's bytes |
-| `standard_webhooks` | `webhook-id` (1–256 bytes, printable ASCII, no space, no `.`), `webhook-timestamp` (= `ts`), `webhook-signature` | split on single spaces; elements `v1,<base64>` (std alphabet, padded, decodes to 32 bytes) are candidates; other versions ignored; ≥ 1 `v1`, ≤ 8 | `id` + `.` + `ts` + `.` + `body` | base64-decode of the secret after `whsec_` (24..64 bytes) |
+| `standard_webhooks` | `webhook-id` (1–256 bytes, printable ASCII, no space, no `.`), `webhook-timestamp` (= `ts`), `webhook-signature` | split on single spaces; an empty element (double space, leading/trailing space) or an element without a comma is malformed; elements `v1,<base64>` (std alphabet, padded, decodes to 32 bytes) are candidates; other versions ignored; ≥ 1 `v1`, ≤ 8 | `id` + `.` + `ts` + `.` + `body` | base64-decode of the secret after `whsec_` (24..64 bytes) |
 
 Missing required header or empty value → `wh_signature_missing`. Any other grammar failure →
 `wh_signature_malformed`. Comparison: for every (usable secret, candidate) pair compute the MAC and
@@ -2798,15 +2845,19 @@ falling back to `SyncWebhookSecretRecord` (`afterCommit`, tries 10, the §13.5.4
   policy service refuse to start without a valid value. Never in the DB, snapshots, logs, Redis or API.
 - ACL line for `apishield_policy` becomes:
 ```
-user apishield_policy on #<sha256> resetkeys %R~apikey:* %R~whsec:* ~rl:* ~whreplay:* resetchannels -@all +get +set +eval +evalsha +incr +pexpire +pttl +ping +hello +client|setinfo
+user apishield_policy on #<sha256> resetkeys %R~apikey:* %R~whsec:* ~rl:* resetchannels -@all +get +eval +evalsha +incr +pexpire +pttl +ping +hello +client|setinfo (~whreplay:* +set)
 ```
+  The `(~whreplay:* +set)` selector (Redis ≥ 7) allows `SET` on replay keys only, so `SET rl:x` stays
+  NOPERM as in Phase 3 (amendment from the gateway review, 2026-12-09).
   `setup-secrets.sh` rewrites this one line in an existing `.secrets/redis.acl` (it is derived from
   `REDIS_POLICY_PASSWORD`, so rewriting it changes no credential) and leaves every other line untouched.
-  PS-08 adds: `SET whsec:x …` and `SET apikey:x …` as `apishield_policy` → NOPERM; `SET whreplay:x 1 NX PX
-  1000` → OK.
+  PS-08 adds: `SET whsec:x …`, `SET apikey:x …` and `SET rl:x …` as `apishield_policy` → NOPERM;
+  `SET whreplay:x 1 NX PX 1000` → OK.
 
 ### 16.7 Decision table rows (amends §13.9)
-Inserted after row 11 and before row 12, evaluated only when `wh_policy` is present:
+Inserted after row 11 and before row 12, evaluated only when `wh_policy` is present (in practice only in
+Checks from `apishield.webhook_authz`, whose context is `auth=none` with no `rl_*`, so a webhook Check
+runs rows 1, W1–W11 and then row 12):
 
 | # | Condition | Status | `reason` |
 |---|---|---|---|

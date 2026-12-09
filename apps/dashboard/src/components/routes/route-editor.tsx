@@ -63,6 +63,7 @@ function toFormValues(route: Route | undefined, policies: readonly Policy[]): Ro
     policy_rate_limit: attached("rate_limit"),
     policy_ip: attached("ip"),
     policy_cors: attached("cors"),
+    policy_webhook: attached("webhook_signature"),
     retries_enabled: Boolean(route?.retries),
     num_retries: route?.retries?.num_retries ?? RETRY_LIMITS.numRetries.default,
     per_try_timeout_ms: route?.retries?.per_try_timeout_ms ?? RETRY_LIMITS.perTryTimeout.default,
@@ -190,7 +191,7 @@ function RouteForm({
     reset,
     formState: { errors, isSubmitting, isDirty },
   } = form;
-  const [path, pathMatch, rewrite, methods, auth, jwtIssuerId, rateLimitId, ipId, corsId, retriesEnabled] = useWatch({
+  const [path, pathMatch, rewrite, methods, auth, jwtIssuerId, rateLimitId, ipId, corsId, webhookId, retriesEnabled] = useWatch({
     control,
     name: [
       "path",
@@ -202,6 +203,7 @@ function RouteForm({
       "policy_rate_limit",
       "policy_ip",
       "policy_cors",
+      "policy_webhook",
       "retries_enabled",
     ],
   });
@@ -214,6 +216,12 @@ function RouteForm({
   }
   if (corsId && !acceptsPreflight(methods)) {
     securityProblems.push("The CORS policy needs OPTIONS (or Any) in the methods, or preflight requests will not match this route.");
+  }
+  const webhookPolicy = policyById.get(webhookId);
+  if (webhookPolicy?.type === "webhook_signature" && webhookPolicy.active_secret_count === 0) {
+    securityProblems.push(
+      `The signed-webhook policy ${webhookPolicy.name} has no active signing secret: every delivery to this route will be rejected until one is added.`,
+    );
   }
 
   useEffect(() => {
@@ -256,7 +264,9 @@ function RouteForm({
       prefix_rewrite: values.path_match === "prefix" && values.prefix_rewrite.trim() ? values.prefix_rewrite.trim() : null,
       auth: values.auth,
       jwt_issuer_id: values.auth === "jwt" ? values.jwt_issuer_id : null,
-      policy_ids: [values.policy_rate_limit, values.policy_ip, values.policy_cors, ...keptPolicyIds].filter(Boolean),
+      policy_ids: [values.policy_rate_limit, values.policy_ip, values.policy_cors, values.policy_webhook, ...keptPolicyIds].filter(
+        Boolean,
+      ),
       retries: withRetries ? { num_retries: values.num_retries, per_try_timeout_ms: values.per_try_timeout_ms } : null,
     };
     try {
@@ -615,7 +625,9 @@ function RouteForm({
               <SecuritySummary
                 auth={auth}
                 issuerName={issuers.find((i) => i.id === jwtIssuerId)?.name}
-                policies={[rateLimitId, ipId, corsId].map((pid) => policyById.get(pid)).filter((p): p is Policy => Boolean(p))}
+                policies={[rateLimitId, ipId, corsId, webhookId]
+                  .map((pid) => policyById.get(pid))
+                  .filter((p): p is Policy => Boolean(p))}
                 retries={retriesEnabled && canRetry}
               />
             </div>

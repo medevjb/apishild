@@ -16,7 +16,15 @@ import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { ApiError, inUseRouteIds, isApiError } from "@/lib/api/errors";
 import { api } from "@/lib/api/endpoints";
-import type { CorsPolicyConfig, Environment, IpPolicyConfig, Policy, PolicyType, RateLimitConfig } from "@/lib/api/types";
+import type {
+  CorsPolicyConfig,
+  Environment,
+  IpPolicyConfig,
+  Policy,
+  PolicyType,
+  RateLimitConfig,
+  WebhookSignatureConfig,
+} from "@/lib/api/types";
 import { describeGatewayError, mapFieldErrors, policyFieldResolver } from "@/lib/form-errors";
 import { queryKeys } from "@/lib/queries";
 import { canManageSecurity } from "@/lib/rbac";
@@ -24,11 +32,11 @@ import { toNullableDescription } from "@/lib/validation";
 
 import { RouteIdList, UsedByRoutes } from "./used-by-routes";
 
-type AnyConfig = RateLimitConfig | IpPolicyConfig | CorsPolicyConfig;
+type AnyConfig = RateLimitConfig | IpPolicyConfig | CorsPolicyConfig | WebhookSignatureConfig;
 type SetFieldError = (field: string, message: string, focus: boolean) => void;
 
 /**
- * Shared save logic for the three policy forms: create or PATCH (with `version`), 409
+ * Shared save logic for the policy forms: create or PATCH (with `version`), 409
  * `stale_version` → reload panel, 422 field errors → fields, attachment rule failures
  * (`rate_limit_requires_auth`, `cors_requires_options`) → the routes that break.
  */
@@ -58,6 +66,12 @@ export function usePolicySave<P extends Policy>(environment: Environment, type: 
         : await api.createPolicy(environment.id, { ...base, type, config } as Parameters<typeof api.createPolicy>[1]);
       queryClient.setQueryData(queryKeys.policy(response.data.id), response.data);
       await queryClient.invalidateQueries({ queryKey: queryKeys.policies(environment.id) });
+      if (!policy && response.data.type === "webhook_signature") {
+        // A signed-webhook policy rejects everything until it has a secret: continue on its page.
+        toast.success(`Policy ${response.data.name} was created. Add a signing secret before attaching it to routes.`);
+        router.push(`/policies/${encodeURIComponent(response.data.id)}`);
+        return;
+      }
       toast.success(
         policy
           ? `Policy ${response.data.name} was saved.${response.data.route_count > 0 ? " Publish the configuration to apply it." : ""}`

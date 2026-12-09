@@ -30,9 +30,13 @@ Standard Webhooks spec (`spec/standard-webhooks.md`); Stripe's own Go SDK (`webh
 2. **Verification happens in the policy service**, not in Lua/Wasm or in Laravel. It is already in the
    request path, fails closed (503 on error), has Redis, and is tested by a decision table. No new
    dependency: Go `crypto/hmac`, `crypto/sha256`, `crypto/aes`, `crypto/cipher`, `crypto/subtle`.
-3. **Only webhook routes buffer their body.** The renderer emits per-route
-   `check_settings.with_request_body = {max_request_bytes, pack_as_bytes: true}` (`allow_partial_message`
-   omitted = false) only on routes with a `webhook_signature` policy. Every other route keeps streaming.
+3. **Only webhook routes buffer their body, through a dedicated filter.** A second ext_authz filter,
+   `apishield.webhook_authz`, sits just before the main one, is `disabled` by default and has filter-level
+   `with_request_body {max_request_bytes: 4 MiB, pack_as_bytes: true}`. Only routes with a
+   `webhook_signature` policy enable it (per-route `ExtAuthzPerRoute` with the route's size limit). Every
+   other route keeps streaming and its rendered config is unchanged. *Amended 2026-12-09 (CI run
+   48232355390):* the first design used per-route `pack_as_bytes` on the main filter, which Envoy v1.40.2
+   ignores (it reads `pack_as_bytes` from filter-level config only), so the body never arrived as bytes.
    A body over `max_body_bytes` gets Envoy's 413 before any check and never reaches the upstream.
    `max_body_bytes` is 1 KiB..4 MiB (default 1 MiB); the policy service's gRPC receive limit is raised to
    4 MiB + 64 KiB. `pack_as_bytes` sends the exact bytes (`raw_body`), so binary and non-UTF-8 bodies

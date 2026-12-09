@@ -55,6 +55,10 @@ export const queryKeys = {
     ["environments", envId, "policies", "page", q, type, cursor] as const,
   policiesAll: (envId: string) => ["environments", envId, "policies", "all"] as const,
   policy: (id: string) => ["policies", id] as const,
+  // Phase 6. Signing secrets are cached as metadata only (`WebhookSecret`); a value never is.
+  webhookSecrets: (policyId: string) => ["policies", policyId, "webhook-secrets"] as const,
+  webhookSecretsPage: (policyId: string, status: string, cursor: string | null) =>
+    ["policies", policyId, "webhook-secrets", "page", status, cursor] as const,
   jwtIssuers: (envId: string) => ["environments", envId, "jwt-issuers"] as const,
   jwtIssuersPage: (envId: string, q: string, cursor: string | null) =>
     ["environments", envId, "jwt-issuers", "page", q, cursor] as const,

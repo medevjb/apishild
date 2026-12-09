@@ -39,6 +39,7 @@ function listQueryCounts(ApiClient $client): array
         DB::enableQueryLog();
         $client->get($path)->assertOk();
         $counts[$path] = count(DB::getQueryLog());
+        $GLOBALS['listQueryLog'][$path][] = array_column(DB::getQueryLog(), 'query');
         DB::disableQueryLog();
     }
 
@@ -46,6 +47,12 @@ function listQueryCounts(ApiClient $client): array
 }
 
 it('list endpoints use a constant number of queries however many rows they return', function () {
+    // The database session store sweeps expired sessions on a random 2 % of requests
+    // (config/session.php lottery [2, 100]), which adds one DELETE to whichever request draws
+    // it. That is unrelated to list queries and made this test fail intermittently (CI run
+    // 48230808626: jwt-issuers 6 → 7), so the sweep is switched off here.
+    config(['session.lottery' => [0, 100]]);
+    $GLOBALS['listQueryLog'] = [];
     tenants();
     $env = Tenants::environment('acme', 'dev');
     $editor = as_('acme', 'editor');
@@ -75,6 +82,13 @@ it('list endpoints use a constant number of queries however many rows they retur
     $after = listQueryCounts($reader);
     $reader->get("/api/v1/environments/{$env}/routes")->assertJsonCount(13, 'data');       // 3 seeded + 10
     $reader->get("/api/v1/consumers/{$demoConsumer}/keys")->assertJsonCount(10, 'data');
+
+    foreach ($after as $path => $count) {
+        if ($count !== $before[$path]) {
+            [$small, $large] = $GLOBALS['listQueryLog'][$path];
+            fwrite(STDERR, "\n{$path}: {$before[$path]} → {$count} queries\nonly with 2 rows:\n  ".implode("\n  ", array_diff($small, $large))."\nonly with 10 rows:\n  ".implode("\n  ", array_diff($large, $small))."\n");
+        }
+    }
 
     expect($after)->toBe($before);
 });

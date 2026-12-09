@@ -15,6 +15,8 @@ import type {
   Role,
   Route,
   Service,
+  WebhookSecret,
+  WebhookSignaturePolicy,
 } from "@/lib/api/types";
 
 /** Test-only helpers: a fixed workspace (role + selected environment) and typed fixtures. */
@@ -159,6 +161,36 @@ export function corsPolicy(overrides: Partial<CorsPolicy> = {}): CorsPolicy {
       allow_credentials: false,
       max_age_seconds: 600,
     },
+    ...overrides,
+  };
+}
+
+export function webhookPolicy(overrides: Partial<WebhookSignaturePolicy> = {}): WebhookSignaturePolicy {
+  return {
+    ...policyBase,
+    id: "0193a6b2-0000-7000-8000-0000000p0004",
+    name: "github-hooks",
+    type: "webhook_signature",
+    config: { provider: "github", tolerance_seconds: null, max_body_bytes: 1_048_576 },
+    active_secret_count: 1,
+    ...overrides,
+  };
+}
+
+export function webhookSecret(overrides: Partial<WebhookSecret> = {}): WebhookSecret {
+  return {
+    id: "0193a6b2-0000-7000-8000-0000000w0001",
+    organization_id: ORG_ID,
+    environment_id: ENV_ID,
+    policy_id: "0193a6b2-0000-7000-8000-0000000p0004",
+    fingerprint: "a1b2c3d4",
+    source: "generated",
+    status: "active",
+    expires_at: null,
+    revoked_at: null,
+    revoked_reason: null,
+    created_by: { id: "u1", name: "Ada" },
+    created_at: T,
     ...overrides,
   };
 }

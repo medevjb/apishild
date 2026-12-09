@@ -1,17 +1,20 @@
 import { CheckCircle2Icon, Clock3Icon } from "lucide-react";
 
 import type { Propagation } from "@/lib/api/types";
-import { propagationText } from "@/lib/security";
+import { propagationText, webhookPropagationText } from "@/lib/security";
 import { cn } from "@/lib/utils";
 
-/** `meta.propagation` of a key mutation, stated honestly (docs/API.md §14). */
+/** `meta.propagation` of a key or signing secret mutation, stated honestly (docs/API.md §14, §16). */
 export function PropagationNotice({
   propagation,
   action,
+  subject = "key",
   className,
 }: {
   propagation: Propagation;
   action: "create" | "rotate" | "revoke";
+  /** `secret`: a webhook signing secret (Phase 6), worded for signatures instead of keys. */
+  subject?: "key" | "secret";
   className?: string;
 }) {
   const pending = propagation === "pending";
@@ -26,7 +29,11 @@ export function PropagationNotice({
       )}
     >
       <Icon className={cn("mt-0.5 size-4 shrink-0", pending ? "text-warning" : "text-success")} aria-hidden />
-      <span>{propagationText(propagation, action)}</span>
+      <span>
+        {subject === "secret"
+          ? webhookPropagationText(propagation, action === "revoke" ? "revoke" : "create")
+          : propagationText(propagation, action)}
+      </span>
     </p>
   );
 }

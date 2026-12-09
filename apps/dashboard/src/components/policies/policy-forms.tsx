@@ -1,19 +1,28 @@
 "use client";
 
 import { zodResolver } from "@hookform/resolvers/zod";
-import { CircleAlertIcon, WandSparklesIcon } from "lucide-react";
+import { CircleAlertIcon, TriangleAlertIcon, WandSparklesIcon } from "lucide-react";
 import { useState } from "react";
 import { Controller, useForm, useWatch, type FieldPath } from "react-hook-form";
 
 import { Field, fieldA11y } from "@/components/forms/field";
+import { NativeSelect } from "@/components/forms/native-select";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { cidrEntries, type ApiError, type CidrEntryDetail } from "@/lib/api/errors";
-import type { CorsMethod, CorsPolicy, Environment, IpPolicy, RateLimitPolicy } from "@/lib/api/types";
+import type { CorsMethod, CorsPolicy, Environment, IpPolicy, RateLimitPolicy, WebhookSignaturePolicy } from "@/lib/api/types";
 import { cidrListMessages } from "@/lib/form-errors";
-import { formatWindow, splitLines } from "@/lib/security";
+import {
+  formatBytes,
+  formatWindow,
+  providerSignsTimestamp,
+  splitLines,
+  WEBHOOK_PROVIDER_HEADERS,
+  WEBHOOK_PROVIDER_LABELS,
+  WEBHOOK_PROVIDERS,
+} from "@/lib/security";
 import {
   CORS_LIMITS,
   CORS_METHODS,
@@ -25,6 +34,9 @@ import {
   type CorsPolicyFormValues,
   type IpPolicyFormValues,
   type RateLimitFormValues,
+  WEBHOOK_LIMITS,
+  webhookPolicySchema,
+  type WebhookPolicyFormValues,
 } from "@/lib/validation-security";
 
 import { NameDescriptionFields, PolicyFormLayout, usePolicySave } from "./policy-form-shell";
@@ -460,6 +472,173 @@ export function CorsPolicyForm({ environment, policy: initial }: { environment: 
             <span className="block text-xs text-text-muted">Lets browsers send cookies or HTTP auth. Not allowed with “*”.</span>
           </span>
         </label>
+      </div>
+    </PolicyFormLayout>
+  );
+}
+
+// ------------------------------------------------------------------ signed webhooks (Phase 6)
+
+export function WebhookSignaturePolicyForm({
+  environment,
+  policy: initial,
+}: {
+  environment: Environment;
+  policy?: WebhookSignaturePolicy;
+}) {
+  const state = usePolicySave(environment, "webhook_signature", initial);
+  const toValues = (p?: WebhookSignaturePolicy): WebhookPolicyFormValues => ({
+    name: p?.name ?? "",
+    description: p?.description ?? "",
+    provider: p?.config.provider ?? "github",
+    tolerance_seconds: p?.config.tolerance_seconds ?? WEBHOOK_LIMITS.tolerance.default,
+    max_body_bytes: p?.config.max_body_bytes ?? WEBHOOK_LIMITS.maxBody.default,
+  });
+  const form = useForm<WebhookPolicyFormValues>({
+    resolver: zodResolver(webhookPolicySchema),
+    defaultValues: toValues(initial),
+    mode: "onBlur",
+  });
+  const {
+    register,
+    control,
+    handleSubmit,
+    setError,
+    reset,
+    formState: { errors, isSubmitting },
+  } = form;
+  const [provider, maxBody] = useWatch({ control, name: ["provider", "max_body_bytes"] });
+  const signsTimestamp = providerSignsTimestamp(provider);
+  // The provider is fixed once the policy exists (docs/openapi.yaml `createPolicy`).
+  const providerLocked = Boolean(state.policy);
+  const id = "policy-webhook";
+
+  const submit = handleSubmit((values) =>
+    state.save(
+      values,
+      {
+        provider: values.provider,
+        tolerance_seconds: providerSignsTimestamp(values.provider) ? values.tolerance_seconds : null,
+        max_body_bytes: values.max_body_bytes,
+      },
+      (field, message, focus) => setError(field as FieldPath<WebhookPolicyFormValues>, { message }, { shouldFocus: focus }),
+    ),
+  );
+
+  return (
+    <PolicyFormLayout
+      id={id}
+      environmentId={environment.id}
+      policy={state.policy}
+      state={state}
+      onReload={() => void state.reload((fresh) => reset(toValues(fresh)))}
+      isSubmitting={isSubmitting}
+      onSubmit={() => void submit()}
+      nameFields={<NameDescriptionFields id={id} register={register} errors={errors} />}
+      explanation={
+        <>
+          <p>
+            <strong>Only attached routes are checked.</strong> Every request to a route with this policy must carry a valid
+            HMAC-SHA256 signature over the exact body, made with one of the policy&apos;s active signing secrets. Anything
+            else gets <strong>401</strong> and never reaches the upstream.
+          </p>
+          <p>
+            <strong>Webhook routes without this policy are plain routing.</strong> Anyone who knows their URL can post to the
+            upstream.
+          </p>
+          <p className="text-text-muted">
+            The body is held in the gateway up to the maximum size; a larger request gets 413. Other routes keep streaming
+            their bodies.
+          </p>
+          <p className="text-text-muted">
+            Signing secrets are managed on this page after the policy is created. They take effect without a publish;
+            changes to the settings here need a publish.
+          </p>
+        </>
+      }
+    >
+      <Field
+        id={`${id}-provider`}
+        label="Provider"
+        error={errors.provider?.message}
+        hint={
+          providerLocked
+            ? "The provider cannot be changed after the policy is created."
+            : `Signature headers: ${WEBHOOK_PROVIDER_HEADERS[provider]}.`
+        }
+      >
+        {providerLocked ? (
+          // Not registered: the value stays the policy's provider (a disabled control would drop it).
+          <Input {...fieldA11y(`${id}-provider`, errors.provider?.message, "hint")} readOnly value={WEBHOOK_PROVIDER_LABELS[provider]} />
+        ) : (
+          <NativeSelect {...fieldA11y(`${id}-provider`, errors.provider?.message, "hint")} {...register("provider")}>
+            {WEBHOOK_PROVIDERS.map((p) => (
+              <option key={p} value={p}>
+                {WEBHOOK_PROVIDER_LABELS[p]}
+              </option>
+            ))}
+          </NativeSelect>
+        )}
+      </Field>
+      {providerLocked ? (
+        <p className="text-xs text-text-muted">Signature headers: {WEBHOOK_PROVIDER_HEADERS[provider]}.</p>
+      ) : null}
+      {!signsTimestamp ? (
+        <p
+          data-testid="webhook-no-replay-note"
+          className="flex items-start gap-2 rounded-md border border-warning/50 bg-warning-subtle p-3 text-sm"
+        >
+          <TriangleAlertIcon className="mt-0.5 size-4 shrink-0 text-warning" aria-hidden />
+          <span>
+            GitHub signs no timestamp, so there is <strong>no replay protection</strong>: a captured delivery can be sent
+            again and is accepted as long as its secret is active.
+          </span>
+        </p>
+      ) : null}
+      <div className="grid gap-4 sm:grid-cols-2">
+        {signsTimestamp ? (
+          <Field
+            id={`${id}-tolerance`}
+            label="Timestamp tolerance (seconds)"
+            error={errors.tolerance_seconds?.message}
+            hint={`${WEBHOOK_LIMITS.tolerance.min}–${WEBHOOK_LIMITS.tolerance.max.toLocaleString("en")} s. Deliveries signed further from the gateway clock are rejected; an exact resend within twice this window is rejected as a replay.`}
+          >
+            <Input
+              {...fieldA11y(`${id}-tolerance`, errors.tolerance_seconds?.message, "hint")}
+              type="number"
+              inputMode="numeric"
+              min={WEBHOOK_LIMITS.tolerance.min}
+              max={WEBHOOK_LIMITS.tolerance.max}
+              className="tabular-nums"
+              {...register("tolerance_seconds", { valueAsNumber: true })}
+            />
+          </Field>
+        ) : null}
+        <Field
+          id={`${id}-max-body`}
+          label="Maximum body size (bytes)"
+          error={errors.max_body_bytes?.message}
+          hint={
+            <>
+              {`${formatBytes(WEBHOOK_LIMITS.maxBody.min)}–${formatBytes(WEBHOOK_LIMITS.maxBody.max)} (${WEBHOOK_LIMITS.maxBody.min.toLocaleString("en")}–${WEBHOOK_LIMITS.maxBody.max.toLocaleString("en")} bytes).`}
+              {Number.isInteger(maxBody) && maxBody > 0 ? (
+                <span data-testid="webhook-max-body-human" className="block" aria-live="polite">
+                  = {formatBytes(maxBody)}
+                </span>
+              ) : null}
+            </>
+          }
+        >
+          <Input
+            {...fieldA11y(`${id}-max-body`, errors.max_body_bytes?.message, "hint")}
+            type="number"
+            inputMode="numeric"
+            min={WEBHOOK_LIMITS.maxBody.min}
+            max={WEBHOOK_LIMITS.maxBody.max}
+            className="tabular-nums"
+            {...register("max_body_bytes", { valueAsNumber: true })}
+          />
+        </Field>
       </div>
     </PolicyFormLayout>
   );
