@@ -5,8 +5,6 @@ Thumbs.db
 *.swp
 
 # Secrets and local environment (never commit)
-.env
-.env.*
 !.env.example
 *.pem
 *.key
@@ -48,3 +46,4 @@ tests/e2e/.state/
 
 # Portfolio screenshots and the demo video (CI artifact; chosen ones are copied to docs/screenshots/)
 tests/e2e/screenshots/
+config.bat
