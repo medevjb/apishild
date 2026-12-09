@@ -1,12 +1,41 @@
 # Progress
 
-## Current phase: 6 — optional modules (module 1: webhook signature verification, in progress)
+## Current phase: 6 — optional modules (module 1: webhook signature verification, at its gate)
 
 The owner started Phase 6 on 2026-12-09 and chose webhook signature verification (FR-14, V2) as the first
 module; each further module needs its own approval (PRD §11). Design: [ADR-0019](adr/0019-webhook-signature-verification.md),
 [GATEWAY_CONTRACT.md](GATEWAY_CONTRACT.md) §16, [openapi.yaml](openapi.yaml) 0.5.0, [API.md](API.md) §16,
 [DOMAIN_MODEL.md](DOMAIN_MODEL.md) §8, tests WH-01..14 ([TEST_MATRIX.md](TEST_MATRIX.md) §4.17).
-Status: contracts locked; implementation not started. Gate evidence will be added here.
+
+**Gate verdict: PASS in CI; awaiting owner review.** Run [48242500818](https://github.com/medevjb/apishild/actions/runs/48242500818)
+(commit 16ed531), 20/20 jobs green including `ci-success`. OrbStack is still not installed on the owner's
+Mac, so nothing was run locally against the full stack. Nothing was deployed or published except to `origin`.
+
+### Module gate (PRD §11 Phase 6: protocol-specific integration tests, outage tests, explicit approval for sensitive changes, no V1 regressions)
+| Gate item | Evidence | Result |
+|---|---|---|
+| Protocol-specific integration tests | Gateway smoke, Phase 6 part (22 checks against real Envoy v1.40.2 + Redis): WH-01 byte-exact verification for github, stripe, slack and standard_webhooks with random/non-UTF-8, CRLF and trailing-whitespace bodies, chunked, one-byte flip → 401; WH-13 independent Python signatures (extra Stripe entries, unknown Standard Webhooks versions ignored); WH-03 timestamp window, exact resend → 401, re-signed retry → 202, GitHub without replay check; WH-04 uniform 401, upstream untouched; WH-05 413 before any Check (Content-Length and chunked), 4 MiB body verified; GW-KEY-09 for both filters; two Checks on a keyed webhook route and a bad signature consumes no rate-limit bucket; non-webhook routes make no webhook Check and still stream | Pass |
+| End to end through the product | Playwright `phase6-webhooks.spec.ts` (WH-12): dashboard creates the policy and a generated secret (shown once, acknowledgement required, absent after reload and from the list API), publish, signed delivery 202, unsigned/tampered/stale/replayed 401, request log counts exact (9 rows), neither secret in the log | Pass |
+| Outage tests | WH-08: Redis paused → 503 in 0.10 s, Redis stopped → 503, record sealed under another key → 503 `wh_secret_undecryptable`, record copied to another policy → 401, recovery → 202; Go decision-table tests W1–W11 with a fault-injecting Redis (WH-14) | Pass |
+| Constant-time comparison | WH-02: Go AST + type checker over `webhook.go` fails on any non-`hmac.Equal` MAC comparison; 15 deliberately broken snippets each caught | Pass |
+| Secret handling (sensitive change) | WH-07: canary secrets absent from API responses (except a generated value's own 201), audit rows, snapshots, fragments, Envoy config, policy/backend/Envoy logs, request logs and Redis plaintext (65 canaries in the gateway smoke); Redis records are AES-256-GCM with AAD (cross-language vector asserted in PHP and Go); ACL keeps `apikey:*`/`whsec:*` read-only and `SET rl:x` NOPERM | Pass |
+| Backend contract, validation, RBAC, rendering | Pest 714 passed, 3 skipped (live-gateway group): WH-06 rotation/grace/revoke, WH-09 tenant isolation, RBAC and throttle, WH-10 validation, WH-11 golden fixture for `apishield.webhook_authz` with the §13.11 and Phase 2 goldens and digests unchanged, migration up/down, delete guard | Pass |
+| No regressions in V1 | Same run: Pint, Larastan L8, composer audit, ESLint, `tsc`, Vitest 399, `next build`, API contract, npm audit, Go ×6 incl. govulncheck, gateway smoke Phases 2–5, Playwright 39 passed / 33 skipped (mobile skips the API-heavy specs as before, plus the opt-in video spec), k6 benchmark correctness thresholds | Pass |
+
+### Problems found and fixed during the module
+1. **Contract defect (lead).** §16 first relied on per-route `pack_as_bytes`; Envoy v1.40.2 reads it only at filter level (`ext_authz.cc`), so the body arrived UTF-8-sanitised and every signature failed in the smoke test. Replaced by a dedicated, disabled-by-default `apishield.webhook_authz` filter (§16.1 amendment, ADR-0019 §3); no other route buffers and no existing fragment changed.
+2. **Login limiter race (P5-05).** `LoginThrottleRaceTest` let 6 of 20 concurrent logins through a limit of 5. Cause: Laravel's `RateLimiter::increment` (add → INCR → put) can reset a fresh counter under concurrent first hits. Fixed with one atomic Lua script (`AtomicLoginCounter`); a new forked test proves 20 simultaneous hits get exactly 1..20.
+3. **Flaky `ListQueryCountTest`.** The database session store's sweep lottery (2 % per request) added a random DELETE; switched off in that test, which now prints the differing SQL on a mismatch.
+4. **Main was red for one commit** (034195a): the regenerated API types broke the dashboard build until the dashboard half merged. The contract amendment afterwards was type-checked before it was pushed.
+5. Review amendments adopted: 4 policies per route, rotation audit fields, a delete guard on `webhook_secrets`, an ACL selector so `+set` applies to replay keys only.
+
+### Known limitations of the module
+- GitHub signs no timestamp, so GitHub policies have no replay protection (documented in API.md §16.5 and the UI).
+- Webhook routes buffer up to `max_body_bytes` (≤ 4 MiB) per in-flight request; there is no overload-manager action yet.
+- Four fixed providers; no custom header or scheme.
+- Rotating `APISHIELD_WEBHOOK_SECRET_KEY` needs the per-minute resync to rewrite the records (503 for affected routes meanwhile); not automated.
+- A request that declares a Content-Length and never sends the body is held until a timeout (recorded in the smoke, not asserted).
+- The DOC-01 copy guard (no "webhook verification"/"webhook signature" in UI text) is unchanged, so the UI calls the policy "Signed webhooks". Whether to relax it is the owner's call.
 
 # Phase 5 record
 
