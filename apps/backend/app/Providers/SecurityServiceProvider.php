@@ -11,23 +11,27 @@ use App\Domain\JwtIssuers\CurlJwksTransport;
 use App\Domain\JwtIssuers\JwksHostResolver;
 use App\Domain\JwtIssuers\JwksTransport;
 use App\Domain\JwtIssuers\SystemJwksHostResolver;
+use App\Domain\Webhooks\RedisWebhookRecordStore;
+use App\Domain\Webhooks\WebhookRecordStore;
+use App\Domain\Webhooks\WebhookSecretKey;
 use Illuminate\Contracts\Foundation\Application;
 use Illuminate\Redis\RedisManager;
 use Illuminate\Support\ServiceProvider;
 
 /**
  * Phase 3 wiring: API key pepper and runtime store (GATEWAY_CONTRACT §13.5) and the
- * SSRF-safe JWKS fetcher (DOMAIN_MODEL §6.3). Production bindings only; tests swap the
- * interfaces in the container.
+ * SSRF-safe JWKS fetcher (DOMAIN_MODEL §6.3); Phase 6: the webhook secret key and record
+ * store (§16.5, §16.6). Production bindings only; tests swap the interfaces in the
+ * container.
  */
 class SecurityServiceProvider extends ServiceProvider
 {
     /**
-     * Console commands that issue or sync keys and therefore refuse to boot without a
-     * valid pepper (KEY-09). Other commands (migrate, gateway:sync-files, …) never touch
-     * key material and must not depend on it.
+     * Console commands that issue or sync keys or webhook secrets and therefore refuse to
+     * boot without a valid pepper (KEY-09) and webhook secret key (§16.6). Other commands
+     * (migrate, gateway:sync-files, …) never touch key material and must not depend on it.
      */
-    private const PEPPER_COMMANDS = ['horizon', 'queue:work', 'queue:listen', 'schedule:run', 'schedule:work', 'api-keys:resync', 'serve', 'octane:'];
+    private const PEPPER_COMMANDS = ['horizon', 'queue:work', 'queue:listen', 'schedule:run', 'schedule:work', 'api-keys:resync', 'webhook-secrets:resync', 'serve', 'octane:'];
 
     public function register(): void
     {
@@ -39,6 +43,14 @@ class SecurityServiceProvider extends ServiceProvider
             return new RedisRuntimeKeyStore($app->make(RedisManager::class)->connection(is_string($connection) ? $connection : 'runtime'));
         });
 
+        $this->app->singleton(WebhookSecretKey::class, static fn (): WebhookSecretKey => WebhookSecretKey::fromConfig(config('apishield.webhooks.secret_key')));
+
+        $this->app->bind(WebhookRecordStore::class, static function (Application $app): WebhookRecordStore {
+            $connection = config('apishield.webhooks.redis_connection');
+
+            return new RedisWebhookRecordStore($app->make(RedisManager::class)->connection(is_string($connection) ? $connection : 'runtime'));
+        });
+
         $this->app->bind(JwksHostResolver::class, static fn (): JwksHostResolver => new SystemJwksHostResolver(2));
         $this->app->bind(JwksTransport::class, static fn (): JwksTransport => new CurlJwksTransport(2, 5));
     }
@@ -46,8 +58,10 @@ class SecurityServiceProvider extends ServiceProvider
     public function boot(): void
     {
         if ($this->needsPepper()) {
-            // Throws InvalidPepper: the process does not start (no unpeppered fallback).
+            // Throws InvalidPepper / InvalidWebhookSecretKey: the process does not start
+            // (no unpeppered or unencrypted fallback).
             $this->app->make(ApiKeyPepper::class);
+            $this->app->make(WebhookSecretKey::class);
         }
     }
 

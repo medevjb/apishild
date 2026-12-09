@@ -36,8 +36,9 @@ return Application::configure(basePath: dirname(__DIR__))
         $middleware->throttleApi('api');
         $middleware->api(prepend: [LimitOpenApiImportBody::class, RejectMalformedJson::class]);
 
-        // The OpenAPI document is hashed and parsed byte-for-byte (API.md §15.6).
-        $middleware->trimStrings(except: ['document']);
+        // The OpenAPI document is hashed and parsed byte-for-byte (API.md §15.6); a webhook
+        // signing secret is kept byte-exact, so surrounding whitespace is rejected, not trimmed.
+        $middleware->trimStrings(except: ['document', 'secret']);
 
         $middleware->web(replace: [PreventRequestForgery::class => VerifyCsrfToken::class]);
 

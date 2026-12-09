@@ -56,6 +56,17 @@ return [
     ],
 
     /*
+    | Phase 6 webhook signing secrets (GATEWAY_CONTRACT §16.5, §16.6). The key is exactly 64
+    | lower-case hex characters (32 bytes): the AES-256-GCM key of the Redis records and the
+    | HMAC key of the fingerprints. Processes that store or sync secrets refuse to boot
+    | without a valid one. Never logged, stored or returned.
+    */
+    'webhooks' => [
+        'secret_key' => env('APISHIELD_WEBHOOK_SECRET_KEY'),
+        'redis_connection' => 'runtime',
+    ],
+
+    /*
     | Phase 2 gateway (docs/GATEWAY_CONTRACT.md). The upstream destination policy is
     | platform configuration only; no API can change it (SSRF-05).
     */

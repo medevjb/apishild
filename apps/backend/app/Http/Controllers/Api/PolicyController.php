@@ -29,7 +29,7 @@ final class PolicyController extends Controller
 
         $query = GatewayPolicy::query()
             ->where('policies.environment_id', $environment->id)
-            ->withCount('routes');
+            ->withCount(PolicyResource::counts());
 
         if (($q = $request->search()) !== null) {
             $query->where('policies.name', 'ilike', ListRequest::likePattern($q));
@@ -51,7 +51,7 @@ final class PolicyController extends Controller
 
         $policy = $writer->create($user, $request->environment(), $request->payload());
 
-        return (new PolicyResource($policy->loadCount('routes')))
+        return (new PolicyResource($policy->loadCount(PolicyResource::counts())))
             ->response()
             ->setStatusCode(201)
             ->header('Location', '/api/v1/policies/'.$policy->id);
@@ -61,7 +61,7 @@ final class PolicyController extends Controller
     {
         Gate::authorize('view', $policy);
 
-        return (new PolicyResource($policy->loadCount('routes')))->response();
+        return (new PolicyResource($policy->loadCount(PolicyResource::counts())))->response();
     }
 
     public function update(UpdatePolicyRequest $request, PolicyWriter $writer): JsonResponse
@@ -71,7 +71,7 @@ final class PolicyController extends Controller
 
         $policy = $writer->update($user, $request->policy(), $request->changes(), $request->expectedVersion());
 
-        return (new PolicyResource($policy->loadCount('routes')))->response();
+        return (new PolicyResource($policy->loadCount(PolicyResource::counts())))->response();
     }
 
     public function destroy(Request $request, GatewayPolicy $policy, PolicyWriter $writer): Response

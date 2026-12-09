@@ -52,6 +52,8 @@
         <env name="REDIS_RUNTIME_DB" value="14"/>
         <!-- Test-only pepper (not a secret): 64 lower-case hex characters. -->
         <env name="APISHIELD_API_KEY_PEPPER" value="0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"/>
+        <!-- Test-only webhook secret key (not a secret): 64 lower-case hex characters. -->
+        <env name="APISHIELD_WEBHOOK_SECRET_KEY" value="fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"/>
         <env name="MAIL_MAILER" value="array"/>
         <env name="QUEUE_CONNECTION" value="sync"/>
         <env name="SESSION_DRIVER" value="database"/>

@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Http\Requests;
 
+use App\Domain\Policies\PolicyConfig;
 use App\Models\Environment;
 use Illuminate\Foundation\Http\FormRequest;
 use Illuminate\Validation\Rule;
@@ -27,7 +28,7 @@ final class CreatePolicyRequest extends FormRequest
         return [
             'name' => ResourceRules::name(true),
             'description' => ResourceRules::description(),
-            'type' => ['required', 'string', Rule::in(['rate_limit', 'ip', 'cors'])],
+            'type' => ['required', 'string', Rule::in(PolicyConfig::TYPES)],
             'config' => ['required', 'array'],
         ];
     }

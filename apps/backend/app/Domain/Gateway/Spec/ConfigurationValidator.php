@@ -384,7 +384,7 @@ final class ConfigurationValidator
     private static function policyProblems(array $policy): array
     {
         if (! in_array($policy['type'], PolicyConfig::TYPES, true)) {
-            return [new ConfigurationProblem('validation_failed', 'The policy type must be rate_limit, ip or cors.', 'policy', $policy['id'], 'type')];
+            return [new ConfigurationProblem('validation_failed', 'The policy type must be rate_limit, ip, cors or webhook_signature.', 'policy', $policy['id'], 'type')];
         }
 
         try {

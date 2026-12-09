@@ -8,6 +8,8 @@ use App\Domain\Audit\AuditLogger;
 use App\Domain\Audit\Snapshot;
 use App\Domain\Gateway\Spec\Limits;
 use App\Domain\Gateway\Spec\Spec;
+use App\Domain\Webhooks\WebhookSecretSync;
+use App\Domain\Webhooks\WebhookSecretWriter;
 use App\Http\Errors\ApiException;
 use App\Models\Environment;
 use App\Models\GatewayPolicy;
@@ -31,6 +33,8 @@ final class PolicyWriter
     public function __construct(
         private readonly ConnectionInterface $db,
         private readonly AuditLogger $audit,
+        private readonly WebhookSecretWriter $webhookSecrets,
+        private readonly WebhookSecretSync $webhookSync,
     ) {}
 
     /**
@@ -99,6 +103,12 @@ final class PolicyWriter
                 $before = Snapshot::of($locked);
 
                 if ($locked->version === $expectedVersion) {
+                    // A webhook_signature policy's provider is immutable (DOMAIN_MODEL §8.1).
+                    if ($locked->type === 'webhook_signature' && isset($changes['config'])
+                        && ($changes['config']['provider'] ?? null) !== ($locked->config['provider'] ?? null)) {
+                        throw ApiException::fieldInvalid('config.provider', 'The provider cannot change; create a new policy instead.');
+                    }
+
                     if (isset($changes['name'])) {
                         UniqueName::assertAvailable(GatewayPolicy::class, $locked->environment_id, $changes['name'], $locked->id, self::DUPLICATE);
                     }
@@ -145,8 +155,19 @@ final class PolicyWriter
             }
 
             $before = Snapshot::of($locked);
+
+            // A deleted webhook_signature policy's active secrets are revoked in the same
+            // transaction and its Redis record is deleted after commit (DOMAIN_MODEL §8.1).
+            if ($locked->type === 'webhook_signature') {
+                $this->webhookSecrets->revokeAllFor($actor, $locked);
+            }
+
             $locked->delete();
             $locked->refresh();
+
+            if ($locked->type === 'webhook_signature') {
+                $this->webhookSync->afterCommit([$locked->id]);
+            }
 
             $this->audit->record(
                 action: 'policy.deleted',
@@ -186,7 +207,8 @@ final class PolicyWriter
      */
     private static function assertAttachable(GatewayPolicy $policy, array $config): void
     {
-        if ($policy->type === 'ip') {
+        // ip and webhook_signature policies attach to any route (DOMAIN_MODEL §6.4, §8.1).
+        if ($policy->type === 'ip' || $policy->type === 'webhook_signature') {
             return;
         }
 

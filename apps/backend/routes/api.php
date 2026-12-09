@@ -19,6 +19,7 @@ use App\Http\Controllers\Api\ProjectController;
 use App\Http\Controllers\Api\RequestLogController;
 use App\Http\Controllers\Api\RouteController;
 use App\Http\Controllers\Api\ServiceController;
+use App\Http\Controllers\Api\WebhookSecretController;
 use Illuminate\Support\Facades\Route;
 
 /*
@@ -34,7 +35,7 @@ Route::patterns([
     'organization' => $uuid, 'membership' => $uuid, 'project' => $uuid, 'environment' => $uuid,
     'service' => $uuid, 'route' => $uuid, 'configuration' => $uuid, 'deployment' => $uuid,
     'consumer' => $uuid, 'key' => $uuid, 'policy' => $uuid, 'issuer' => $uuid,
-    'request_log' => $uuid, 'audit_log' => $uuid,
+    'request_log' => $uuid, 'audit_log' => $uuid, 'secret' => $uuid,
 ]);
 
 Route::prefix('v1')->name('api.v1.')->group(function (): void {
@@ -115,6 +116,16 @@ Route::prefix('v1')->name('api.v1.')->group(function (): void {
         Route::get('policies/{policy}', [PolicyController::class, 'show'])->name('policies.show');
         Route::patch('policies/{policy}', [PolicyController::class, 'update'])->name('policies.update');
         Route::delete('policies/{policy}', [PolicyController::class, 'destroy'])->name('policies.destroy');
+
+        // Phase 6 module 1: webhook signing secrets are runtime state (no publish); create
+        // and revoke share the credential budget with API keys (API.md §16.4).
+        Route::get('policies/{policy}/webhook-secrets', [WebhookSecretController::class, 'index'])->name('webhook-secrets.index');
+        Route::post('policies/{policy}/webhook-secrets', [WebhookSecretController::class, 'store'])
+            ->middleware('throttle:api-keys')
+            ->name('webhook-secrets.store');
+        Route::post('webhook-secrets/{secret}/revoke', [WebhookSecretController::class, 'revoke'])
+            ->middleware('throttle:api-keys')
+            ->name('webhook-secrets.revoke');
 
         Route::get('environments/{environment}/jwt-issuers', [JwtIssuerController::class, 'index'])->name('jwt-issuers.index');
         Route::post('environments/{environment}/jwt-issuers', [JwtIssuerController::class, 'store'])

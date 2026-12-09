@@ -10,10 +10,12 @@ use Carbon\CarbonImmutable;
 use Illuminate\Database\Eloquent\Concerns\HasUuids;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsToMany;
+use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Database\Eloquent\SoftDeletes;
 
 /**
- * A traffic policy (table `policies`, DOMAIN_MODEL §6.4): rate_limit, ip or cors, with a
+ * A traffic policy (table `policies`, DOMAIN_MODEL §6.4, §8.1): rate_limit, ip, cors or
+ * webhook_signature, with a
  * typed config stored canonical. Named GatewayPolicy to avoid confusion with Laravel
  * authorization policies.
  *
@@ -29,6 +31,7 @@ use Illuminate\Database\Eloquent\SoftDeletes;
  * @property CarbonImmutable $updated_at
  * @property CarbonImmutable|null $deleted_at
  * @property-read int|null $routes_count
+ * @property-read int|null $active_secret_count
  */
 class GatewayPolicy extends Model
 {
@@ -64,5 +67,15 @@ class GatewayPolicy extends Model
     public function routes(): BelongsToMany
     {
         return $this->belongsToMany(GatewayRoute::class, 'route_policies', 'policy_id', 'route_id');
+    }
+
+    /**
+     * Signing secrets of a webhook_signature policy (DOMAIN_MODEL §8.2).
+     *
+     * @return HasMany<WebhookSecret, $this>
+     */
+    public function webhookSecrets(): HasMany
+    {
+        return $this->hasMany(WebhookSecret::class, 'policy_id');
     }
 }

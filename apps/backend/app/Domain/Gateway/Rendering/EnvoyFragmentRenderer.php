@@ -50,6 +50,13 @@ final class EnvoyFragmentRenderer implements FragmentRenderer
     /** Keys that must never appear anywhere in a fragment (§13.4.5 invariant 3). */
     private const FORBIDDEN_KEYS = ['failure_mode_allow', 'allow_missing', 'allow_missing_or_failed', 'from_params', 'remote_jwks', 'bypass_cors_preflight'];
 
+    /** Members that would carry webhook secret material (§16.2 invariant 8). */
+    private const SECRET_KEYS = ['secret', 'secrets', 'ciphertext', 'fingerprint', 'secret_id'];
+
+    public const WEBHOOK_PROVIDERS = ['github', 'stripe', 'slack', 'standard_webhooks'];
+
+    private const DECIMAL = '/\A[1-9][0-9]*\z/';
+
     public function version(): int
     {
         return self::VERSION;
@@ -267,7 +274,8 @@ final class EnvoyFragmentRenderer implements FragmentRenderer
     }
 
     /**
-     * §13.4.4: ext_authz always; jwt_authn for auth=jwt; rbac for an ip policy; cors for a
+     * §13.4.4 (amended by §16.2): ext_authz always (enabled for api_key, a rate limit or a
+     * webhook signature policy); jwt_authn for auth=jwt; rbac for an ip policy; cors for a
      * cors policy.
      *
      * @param  RouteArray  $route
@@ -284,8 +292,9 @@ final class EnvoyFragmentRenderer implements FragmentRenderer
         }
 
         $rateLimit = $byType['rate_limit'] ?? null;
+        $webhook = $byType['webhook_signature'] ?? null;
 
-        if ($route['auth'] === 'api_key' || $rateLimit !== null) {
+        if ($route['auth'] === 'api_key' || $rateLimit !== null || $webhook !== null) {
             $context = [
                 'auth' => $route['auth'],
                 'env' => strtolower($environmentId),
@@ -300,7 +309,27 @@ final class EnvoyFragmentRenderer implements FragmentRenderer
                 $context['rl_window_s'] = (string) self::scalar($config['window_seconds'] ?? null);
             }
 
-            $extAuthz = ['@type' => self::EXT_AUTHZ_PER_ROUTE, 'check_settings' => ['context_extensions' => $context]];
+            $checkSettings = ['context_extensions' => $context];
+
+            // §16.2: a webhook_signature policy always enables ext_authz (any auth) and
+            // buffers exactly this route's body, sent as raw bytes.
+            if ($webhook !== null) {
+                $config = $webhook['config'];
+                $provider = (string) self::scalar($config['provider'] ?? null);
+                $checkSettings['context_extensions']['wh_policy'] = strtolower($webhook['id']);
+                $checkSettings['context_extensions']['wh_provider'] = $provider;
+
+                if ($provider !== 'github') {
+                    $checkSettings['context_extensions']['wh_tolerance_s'] = (string) self::scalar($config['tolerance_seconds'] ?? null);
+                }
+
+                $checkSettings['with_request_body'] = [
+                    'max_request_bytes' => self::integer($config['max_body_bytes'] ?? null),
+                    'pack_as_bytes' => true,
+                ];
+            }
+
+            $extAuthz = ['@type' => self::EXT_AUTHZ_PER_ROUTE, 'check_settings' => $checkSettings];
         } else {
             $extAuthz = ['@type' => self::EXT_AUTHZ_PER_ROUTE, 'disabled' => true];
         }
@@ -479,14 +508,66 @@ final class EnvoyFragmentRenderer implements FragmentRenderer
                 throw new RendererInvariantViolated('A jwt route and its provider do not match.');
             }
 
+            // 6 and 7 (§16.2): body buffering ⇔ a webhook policy, with a valid provider context.
+            self::assertWebhookInvariants($extAuthz);
+
             // 4. Retries only on safe methods.
             if (isset($rendered['route']['retry_policy']) && ! Spec::safeMethods(Spec::canonicalMethods($route['methods']))) {
                 throw new RendererInvariantViolated('A retry policy is attached to a route with unsafe methods.');
             }
         }
 
-        // 3 and 5: forbidden members anywhere, and no API key material.
+        // 3, 5 and 8: forbidden members anywhere, no API key and no webhook secret material.
         self::walk($fragment);
+    }
+
+    /**
+     * §16.2 invariants 6 and 7 for one route's ext_authz entry.
+     *
+     * @param  array<string, mixed>  $extAuthz
+     */
+    private static function assertWebhookInvariants(array $extAuthz): void
+    {
+        $settings = is_array($extAuthz['check_settings'] ?? null) ? $extAuthz['check_settings'] : [];
+        $context = is_array($settings['context_extensions'] ?? null) ? $settings['context_extensions'] : [];
+        $body = $settings['with_request_body'] ?? null;
+        $hasPolicy = array_key_exists('wh_policy', $context);
+
+        // 6. with_request_body ⇔ wh_policy; pack_as_bytes, a bounded limit, never partial.
+        if (($body !== null) !== $hasPolicy) {
+            throw new RendererInvariantViolated('Request body buffering and the webhook policy context do not match.');
+        }
+
+        if ($body !== null) {
+            $max = is_array($body) ? ($body['max_request_bytes'] ?? null) : null;
+
+            if (! is_array($body) || ($body['pack_as_bytes'] ?? null) !== true || array_key_exists('allow_partial_message', $body)
+                || ! is_int($max) || $max < 1024 || $max > 4194304 || count($body) !== 2) {
+                throw new RendererInvariantViolated('A webhook route buffers its body outside the contract.');
+            }
+        }
+
+        $whKeys = array_filter(array_keys($context), static fn (string|int $key): bool => is_string($key) && str_starts_with($key, 'wh_'));
+
+        if (! $hasPolicy) {
+            if ($whKeys !== []) {
+                throw new RendererInvariantViolated('A route has webhook context keys without a webhook policy.');
+            }
+
+            return;
+        }
+
+        // 7. provider in the fixed set; tolerance present iff provider ≠ github, 30..3600.
+        $provider = $context['wh_provider'] ?? null;
+        $tolerance = $context['wh_tolerance_s'] ?? null;
+        $expected = $provider === 'github' ? ['wh_policy', 'wh_provider'] : ['wh_policy', 'wh_provider', 'wh_tolerance_s'];
+        sort($whKeys, SORT_STRING);
+
+        if (! in_array($provider, self::WEBHOOK_PROVIDERS, true) || $whKeys !== $expected
+            || preg_match('/\A[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\z/', (string) self::scalar($context['wh_policy'])) !== 1
+            || ($provider !== 'github' && (! is_string($tolerance) || preg_match(self::DECIMAL, $tolerance) !== 1 || (int) $tolerance < 30 || (int) $tolerance > 3600))) {
+            throw new RendererInvariantViolated('A webhook policy context is outside the contract.');
+        }
     }
 
     private static function walk(mixed $node): void
@@ -494,6 +575,11 @@ final class EnvoyFragmentRenderer implements FragmentRenderer
         if (is_string($node)) {
             if (preg_match('/ask_[0-9a-f]{8}_[0-9A-Za-z]{8}_/', $node) === 1) {
                 throw new RendererInvariantViolated('The fragment contains API key material.');
+            }
+
+            // A Stripe / Standard Webhooks secret (`whsec_` + at least 16 secret characters).
+            if (preg_match('/whsec_[A-Za-z0-9+\/=_-]{16,}/', $node) === 1) {
+                throw new RendererInvariantViolated('The fragment contains webhook secret material.');
             }
 
             return;
@@ -508,6 +594,10 @@ final class EnvoyFragmentRenderer implements FragmentRenderer
                 throw new RendererInvariantViolated("The fragment contains the forbidden member {$key}.");
             }
 
+            if (is_string($key) && in_array($key, self::SECRET_KEYS, true)) {
+                throw new RendererInvariantViolated("The fragment contains the webhook secret member {$key}.");
+            }
+
             self::walk($value);
         }
     }
@@ -518,6 +608,15 @@ final class EnvoyFragmentRenderer implements FragmentRenderer
     private static function strings(mixed $value): array
     {
         return is_array($value) ? array_values(array_filter($value, 'is_string')) : [];
+    }
+
+    private static function integer(mixed $value): int
+    {
+        if (! is_int($value)) {
+            throw new LogicException('A webhook policy has no integer max_body_bytes.');
+        }
+
+        return $value;
     }
 
     private static function scalar(mixed $value): string|int

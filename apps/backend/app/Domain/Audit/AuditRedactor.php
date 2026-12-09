@@ -24,6 +24,9 @@ final class AuditRedactor
         // api_key rows carry only the documented members (DOMAIN_MODEL §6.11); never the
         // digest, pepper or raw key.
         'api_key' => ['consumer_id', 'prefix', 'name', 'expires_at', 'rotated_from_key_id', 'old_key_expires_at', 'old_key_revoked', 'revoked_reason'],
+        // webhook_secret rows carry only the documented members (DOMAIN_MODEL §8.3); never
+        // the secret, its ciphertext, a generated value or the Redis record.
+        'webhook_secret' => ['id', 'policy_id', 'fingerprint', 'source', 'expires_at', 'revoked_reason'],
         'jwt_issuer' => ['id', 'organization_id', 'environment_id', 'name', 'description', 'issuer', 'audiences', 'algorithms', 'clock_skew_seconds', 'jwks_source', 'jwks_url', 'jwks_digest', 'jwks_key_count', 'version', 'created_at', 'updated_at', 'deleted_at'],
         'policy' => ['id', 'organization_id', 'environment_id', 'type', 'name', 'description', 'config', 'version', 'created_at', 'updated_at', 'deleted_at'],
         'configuration_version' => ['id', 'number', 'digest', 'source', 'deployment_id', 'note', 'rolled_back_from_version_id'],
