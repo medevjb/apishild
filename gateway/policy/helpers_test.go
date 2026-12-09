@@ -31,9 +31,10 @@ const (
 )
 
 var (
-	tPepper = bytes.Repeat([]byte{0x42}, 32)
-	tKey    = "ask_0000a003_" + tPrefix + "_" + tSecret
-	tNow    = time.Unix(tNowUnix, 0)
+	tPepper     = bytes.Repeat([]byte{0x42}, 32)
+	tWebhookKey = bytes.Repeat([]byte{0x5a}, 32)
+	tKey        = "ask_0000a003_" + tPrefix + "_" + tSecret
+	tNow        = time.Unix(tNowUnix, 0)
 )
 
 func init() {
@@ -56,10 +57,16 @@ type fakeStore struct {
 	hits     int
 	hitKeys  []string
 	hitTTLs  []int64
+	// SetNX (webhook replay markers, §16.7 W10/W11)
+	setErr   error
+	setBlock bool
+	setKeys  []string
+	setTTLs  []int64
+	setDone  map[string]bool
 }
 
 func newFakeStore() *fakeStore {
-	return &fakeStore{records: map[string]string{}, counts: map[string]int64{}, pttl: 12_345}
+	return &fakeStore{records: map[string]string{}, counts: map[string]int64{}, pttl: 12_345, setDone: map[string]bool{}}
 }
 
 func (f *fakeStore) GetRecord(ctx context.Context, key string) (string, bool, error) {
@@ -94,6 +101,28 @@ func (f *fakeStore) Hit(ctx context.Context, key string, ttl int64) (int64, int6
 	return f.counts[key], f.pttl, nil
 }
 
+func (f *fakeStore) SetNX(ctx context.Context, key string, ttl int64) (bool, error) {
+	f.mu.Lock()
+	f.setKeys = append(f.setKeys, key)
+	f.setTTLs = append(f.setTTLs, ttl)
+	block, err := f.setBlock, f.setErr
+	f.mu.Unlock()
+	if block {
+		<-ctx.Done()
+		return false, ctx.Err()
+	}
+	if err != nil {
+		return false, err
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.setDone[key] {
+		return false, nil
+	}
+	f.setDone[key] = true
+	return true, nil
+}
+
 var errInjected = errors.New("injected redis failure")
 
 func record(t *testing.T, mutate func(m map[string]any)) string {
@@ -121,6 +150,7 @@ func newTestAuthorizer(s Store, out *bytes.Buffer) *authorizer {
 	return &authorizer{
 		store:        s,
 		pepper:       tPepper,
+		webhookKey:   tWebhookKey,
 		redisTimeout: 50 * time.Millisecond,
 		now:          func() time.Time { return tNow },
 		log:          &logger{w: out, level: levelDebug, now: func() time.Time { return tNow }},

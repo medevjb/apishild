@@ -11,9 +11,11 @@ import (
 
 	authv3 "github.com/envoyproxy/go-control-plane/envoy/service/auth/v3"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/health"
 	healthpb "google.golang.org/grpc/health/grpc_health_v1"
+	"google.golang.org/grpc/status"
 )
 
 // shortDir returns a short temp dir (unix socket paths are limited to 108 bytes).
@@ -77,7 +79,7 @@ func TestGRPCOverUnixSocketAndHealthcheck(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	srv := grpc.NewServer()
+	srv := newGRPCServer()
 	var logs bytes.Buffer
 	authv3.RegisterAuthorizationServer(srv, newTestAuthorizer(storeWithValidRecord(t), &logs))
 	hs := health.NewServer()
@@ -111,5 +113,41 @@ func TestGRPCOverUnixSocketAndHealthcheck(t *testing.T) {
 	hs.Shutdown()
 	if code := healthcheck(lookup, &stderr); code != 1 {
 		t.Fatalf("healthcheck NOT_SERVING exited %d", code)
+	}
+}
+
+// §16.1: the server accepts a Check carrying a 4 MiB raw_body (the largest
+// max_body_bytes) and refuses one above MaxRecvMsgSize = 4 259 840.
+func TestGRPCMaxRecvMsgSize(t *testing.T) {
+	dir := shortDir(t)
+	p := filepath.Join(dir, "policy.sock")
+	l, err := listenUnix(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := newGRPCServer()
+	var logs bytes.Buffer
+	authv3.RegisterAuthorizationServer(srv, newTestAuthorizer(newFakeStore(), &logs))
+	go func() { _ = srv.Serve(l) }()
+	defer srv.Stop()
+	conn, err := grpc.NewClient("unix://"+p, grpc.WithTransportCredentials(insecure.NewCredentials()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	c := authv3.NewAuthorizationClient(conn)
+	req := checkReq(ctxWebhook(providerGitHub, "none"), withBody(make([]byte, 4194304)))
+	resp, err := c.Check(ctx, req)
+	if err != nil || httpStatus(t, resp) != 401 {
+		t.Fatalf("4 MiB raw_body: %v %v", resp, err)
+	}
+	if lastDecision(t, &logs).Reason != "wh_signature_missing" {
+		t.Fatalf("decision %+v", lastDecision(t, &logs))
+	}
+	_, err = c.Check(ctx, checkReq(ctxWebhook(providerGitHub, "none"), withBody(make([]byte, maxRecvMsgSize))))
+	if status.Code(err) != codes.ResourceExhausted {
+		t.Fatalf("message above MaxRecvMsgSize: %v (want ResourceExhausted)", err)
 	}
 }

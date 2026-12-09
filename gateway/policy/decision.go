@@ -27,6 +27,7 @@ type authorizer struct {
 
 	store        Store
 	pepper       []byte
+	webhookKey   []byte
 	redisTimeout time.Duration
 	now          func() time.Time
 	log          *logger
@@ -44,6 +45,7 @@ type result struct {
 	keyPrefix    string
 	consumerID   string
 	identityKind string
+	whProvider   string
 	retryAfter   int64
 }
 
@@ -93,6 +95,9 @@ func (a *authorizer) decide(ctx context.Context, req *authv3.CheckRequest, res *
 		return
 	}
 	res.auth = c.auth
+	if c.wh != nil {
+		res.whProvider = c.wh.provider // logged on every decision of a webhook route (§16.7)
+	}
 
 	var kind, identity string
 	if c.auth == "api_key" {
@@ -159,7 +164,14 @@ func (a *authorizer) decide(ctx context.Context, req *authv3.CheckRequest, res *
 		kind, identity = "jwt", jwtIdentity(iss, sub)
 	}
 
-	if c.rl == nil { // row 12 (only auth=api_key gets here)
+	if c.wh != nil { // rows W1-W11 (§16.7)
+		// raw_body is read only on webhook routes and never logged (§16.3).
+		if !a.verifyWebhook(ctx, c, httpReq.GetHeaders(), httpReq.GetRawBody(), res) {
+			return
+		}
+	}
+
+	if c.rl == nil { // row 12 (auth=api_key, auth=jwt or a webhook route without rl_*)
 		res.identityKind = kind
 		res.set(200, "ok")
 		return
@@ -232,7 +244,7 @@ func (a *authorizer) logDecision(res *result, d time.Duration) {
 		RequestID: res.requestID, Env: res.env, Route: res.route,
 		Decision: decision, Status: res.status, Reason: res.reason, Auth: res.auth,
 		KeyPrefix: res.keyPrefix, ConsumerID: res.consumerID, IdentityKind: res.identityKind,
-		DurationUS: d.Microseconds(),
+		WhProvider: res.whProvider, DurationUS: d.Microseconds(),
 	})
 }
 

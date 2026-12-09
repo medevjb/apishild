@@ -3,7 +3,8 @@
 # the data-plane side of §13 (Phase 3: policy service, Redis, jwt_authn via
 # ECDS, rbac, cors, health checks, retries) and of §14 (Phase 4: access-log
 # service, telemetry receiver, Postgres role, request ids, passthrough,
-# observability listener) against a real Envoy v1.40.2, the real policy
+# observability listener) and of §16 (Phase 6: webhook signature verification)
+# against a real Envoy v1.40.2, the real policy
 # service, the real telemetry receiver, a real Redis and a real Postgres (no
 # backend). Needs docker + compose v2, curl, python3, openssl, sha256sum. Run
 # from anywhere:
@@ -34,21 +35,22 @@ CI=gateway/envoy/ci
 
 # --- runtime secrets for the Phase 3 stack (GATEWAY_CONTRACT §13.5.2, §13.6.3)
 PEPPER=$(openssl rand -hex 32)
+WHKEY=$(openssl rand -hex 32)   # APISHIELD_WEBHOOK_SECRET_KEY (GATEWAY_CONTRACT §16.6)
 POLICY_PW=$(openssl rand -hex 24)
 MIN_PW=$(openssl rand -hex 24)
 ADMIN_PW=$(openssl rand -hex 24)
 shapw() { printf '%s' "$1" | sha256sum | cut -d' ' -f1; }
-# Exactly the §13.6.3 line for apishield_policy. apishield_policy_min is the same
+# Exactly the §16.6 line for apishield_policy (amends §13.6.3). apishield_policy_min is the same
 # line minus +hello +client|setinfo (PS-08 [CI]). smoke_admin plays Laravel's
 # `runtime` connection that writes key records.
 {
   echo "user default off"
   echo "user smoke_admin on #$(shapw "$ADMIN_PW") ~* &* +@all"
-  echo "user apishield_policy on #$(shapw "$POLICY_PW") resetkeys %R~apikey:* ~rl:* resetchannels -@all +get +eval +evalsha +incr +pexpire +pttl +ping +hello +client|setinfo"
-  echo "user apishield_policy_min on #$(shapw "$MIN_PW") resetkeys %R~apikey:* ~rl:* resetchannels -@all +get +eval +evalsha +incr +pexpire +pttl +ping"
+  echo "user apishield_policy on #$(shapw "$POLICY_PW") resetkeys %R~apikey:* %R~whsec:* ~rl:* resetchannels -@all +get +eval +evalsha +incr +pexpire +pttl +ping +hello +client|setinfo (~whreplay:* +set)"
+  echo "user apishield_policy_min on #$(shapw "$MIN_PW") resetkeys %R~apikey:* %R~whsec:* ~rl:* resetchannels -@all +get +eval +evalsha +incr +pexpire +pttl +ping (~whreplay:* +set)"
 } > "$WORK/redis.acl"
 chmod 0644 "$WORK/redis.acl"
-export SMOKE_PEPPER="$PEPPER" SMOKE_POLICY_PASSWORD="$POLICY_PW" SMOKE_ADMIN_PASSWORD="$ADMIN_PW" SMOKE_REDIS_ACL="$WORK/redis.acl"
+export SMOKE_PEPPER="$PEPPER" SMOKE_WEBHOOK_KEY="$WHKEY" SMOKE_POLICY_PASSWORD="$POLICY_PW" SMOKE_ADMIN_PASSWORD="$ADMIN_PW" SMOKE_REDIS_ACL="$WORK/redis.acl"
 # --- Phase 4 (GATEWAY_CONTRACT §14.9, §14.11): Postgres superuser, the
 # apishield_telemetry role, Grafana admin.
 PG_PW=$(openssl rand -hex 24)
@@ -359,6 +361,13 @@ source "$CI/smoke-p4.sh"
 # ============================================================================
 # shellcheck source=gateway/envoy/ci/smoke-p5.sh
 source "$CI/smoke-p5.sh"
+
+# ============================================================================
+# Phase 6 module 1 (GATEWAY_CONTRACT §16): webhook signature verification.
+# Same stack, same helpers; runs last (WH-08 stops and restarts Redis).
+# ============================================================================
+# shellcheck source=gateway/envoy/ci/smoke-p6.sh
+source "$CI/smoke-p6.sh"
 
 echo
 echo "ALL GATEWAY SMOKE CHECKS PASSED"

@@ -17,6 +17,9 @@ type Store interface {
 	GetRecord(ctx context.Context, key string) (val string, found bool, err error)
 	// Hit runs the rate-limit script on key and returns {count, pttl_ms}.
 	Hit(ctx context.Context, key string, ttlMs int64) (count, pttlMs int64, err error)
+	// SetNX runs SET key 1 NX PX ttlMs (webhook replay marker, §16.7 W10/W11).
+	// set=false with a nil error means the key already existed.
+	SetNX(ctx context.Context, key string, ttlMs int64) (set bool, err error)
 }
 
 type redisStore struct {
@@ -70,4 +73,20 @@ func (s *redisStore) Hit(ctx context.Context, key string, ttlMs int64) (int64, i
 		return 0, 0, fmt.Errorf("rate-limit script returned %d values", len(res))
 	}
 	return res[0], res[1], nil
+}
+
+// SetNX sends exactly SET key 1 NX PX ttlMs (go-redis's SetNX helper would
+// switch to EX for whole seconds). A nil reply means the key existed.
+func (s *redisStore) SetNX(ctx context.Context, key string, ttlMs int64) (bool, error) {
+	v, err := s.c.Do(ctx, "set", key, "1", "NX", "PX", ttlMs).Result()
+	if errors.Is(err, redis.Nil) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if v != "OK" {
+		return false, fmt.Errorf("SET NX returned %v", v)
+	}
+	return true, nil
 }

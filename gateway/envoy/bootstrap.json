@@ -263,6 +263,58 @@
                       }
                     },
                     {
+                      "name": "apishield.webhook_authz",
+                      "disabled": true,
+                      "typed_config": {
+                        "@type": "type.googleapis.com/envoy.extensions.filters.http.ext_authz.v3.ExtAuthz",
+                        "grpc_service": {
+                          "envoy_grpc": {
+                            "cluster_name": "apishield_policy"
+                          },
+                          "timeout": "0.250s"
+                        },
+                        "transport_api_version": "V3",
+                        "failure_mode_allow": false,
+                        "status_on_error": {
+                          "code": "ServiceUnavailable"
+                        },
+                        "allowed_headers": {
+                          "patterns": [
+                            {
+                              "exact": "x-request-id"
+                            },
+                            {
+                              "exact": "x-hub-signature-256"
+                            },
+                            {
+                              "exact": "stripe-signature"
+                            },
+                            {
+                              "exact": "x-slack-signature"
+                            },
+                            {
+                              "exact": "x-slack-request-timestamp"
+                            },
+                            {
+                              "exact": "webhook-id"
+                            },
+                            {
+                              "exact": "webhook-timestamp"
+                            },
+                            {
+                              "exact": "webhook-signature"
+                            }
+                          ]
+                        },
+                        "with_request_body": {
+                          "max_request_bytes": 4194304,
+                          "pack_as_bytes": true
+                        },
+                        "include_peer_certificate": false,
+                        "clear_route_cache": false
+                      }
+                    },
+                    {
                       "name": "envoy.filters.http.ext_authz",
                       "typed_config": {
                         "@type": "type.googleapis.com/envoy.extensions.filters.http.ext_authz.v3.ExtAuthz",

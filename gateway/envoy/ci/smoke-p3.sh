@@ -670,23 +670,29 @@ ps07() { set +e; docker run --rm --read-only --cap-drop ALL "$@" "$PIMG" > "$WOR
 ! grep -q "${PEPPER:0:63}" "$WORK/ps07" || fail "error output echoes the pepper"
 [[ "$(ps07 -e APISHIELD_POLICY_REDIS_PASSWORD=x -e "APISHIELD_API_KEY_PEPPER=$(openssl rand -base64 32)")" != 0 ]] || fail "started with a base64 pepper"
 [[ "$(ps07 -e "APISHIELD_API_KEY_PEPPER=$PEPPER")" != 0 ]] && grep -q APISHIELD_POLICY_REDIS_PASSWORD "$WORK/ps07" || fail "started without a Redis password"
-[[ "$(ps07 -e APISHIELD_POLICY_REDIS_PASSWORD=x -e "APISHIELD_API_KEY_PEPPER=$PEPPER" -e APISHIELD_POLICY_REDIS_TIMEOUT_MS=5000)" != 0 ]] || fail "started with timeout 5000"
-pass "PS-07: exits non-zero with a missing, short or base64 pepper, a missing Redis password, or an out-of-range timeout; errors never echo the pepper"
+[[ "$(ps07 -e APISHIELD_POLICY_REDIS_PASSWORD=x -e "APISHIELD_API_KEY_PEPPER=$PEPPER" -e "APISHIELD_WEBHOOK_SECRET_KEY=$WHKEY" -e APISHIELD_POLICY_REDIS_TIMEOUT_MS=5000)" != 0 ]] && grep -q APISHIELD_POLICY_REDIS_TIMEOUT_MS "$WORK/ps07" || fail "started with timeout 5000"
+# §16.6: APISHIELD_WEBHOOK_SECRET_KEY is required, 64 lower-case hex.
+[[ "$(ps07 -e APISHIELD_POLICY_REDIS_PASSWORD=x -e "APISHIELD_API_KEY_PEPPER=$PEPPER")" != 0 ]] && grep -q APISHIELD_WEBHOOK_SECRET_KEY "$WORK/ps07" || fail "started without a webhook secret key: $(cat "$WORK/ps07")"
+for bad in "${WHKEY:0:63}" "$(tr 'a-f' 'A-F' <<<"$WHKEY")" "$(openssl rand -base64 32)"; do
+  [[ "$(ps07 -e APISHIELD_POLICY_REDIS_PASSWORD=x -e "APISHIELD_API_KEY_PEPPER=$PEPPER" -e "APISHIELD_WEBHOOK_SECRET_KEY=$bad")" != 0 ]] || fail "started with an invalid webhook secret key"
+  ! grep -qF -- "${bad:0:16}" "$WORK/ps07" || fail "error output echoes the webhook secret key"
+done
+pass "PS-07: exits non-zero with a missing, short or base64 pepper, a missing Redis password, a missing/short/upper-case/base64 APISHIELD_WEBHOOK_SECRET_KEY, or an out-of-range timeout; errors never echo the pepper or the webhook key"
 
 echo "== RL-U-02 / PS-08: Lua script and ACL against the real Redis (redistest image)"
 set +e
 docker run --rm --network "${P}_cache" -e APISHIELD_TEST_REDIS_ADDR=redis:6379 \
   -e APISHIELD_TEST_REDIS_POLICY_PASSWORD="$POLICY_PW" -e APISHIELD_TEST_REDIS_MIN_PASSWORD="$MIN_PW" \
   -e APISHIELD_TEST_REDIS_ADMIN_USER=smoke_admin -e APISHIELD_TEST_REDIS_ADMIN_PASSWORD="$ADMIN_PW" \
-  apishield/policy-redistest:local -test.v -test.count=1 -test.run '^Test(RLU02|PS08)' > "$WORK/redistest.log" 2>&1
+  apishield/policy-redistest:local -test.v -test.count=1 -test.run '^Test(RLU02|PS08|WHReplay)' > "$WORK/redistest.log" 2>&1
 rc=$?
 set -e
 grep -E '^(=== RUN|--- |RESULT|PASS|FAIL|ok)' "$WORK/redistest.log" || true
 [[ $rc == 0 ]] || { cat "$WORK/redistest.log"; fail "redisintegration tests failed"; }
-for t in TestRLU02FirstHitSetsTTL TestRLU02RepairsLostTTL TestRLU02ConcurrentExactCounts TestRLU02NoScriptFallback TestPS08ACL TestPS08HelloSetinfoNeeded; do
+for t in TestRLU02FirstHitSetsTTL TestRLU02RepairsLostTTL TestRLU02ConcurrentExactCounts TestRLU02NoScriptFallback TestPS08ACL TestPS08HelloSetinfoNeeded TestWHReplaySetNX; do
   grep -q -- "--- PASS: $t " "$WORK/redistest.log" || fail "$t did not pass"
 done
-pass "RL-U-02: PTTL set on first hit, lost TTL repaired, 1,000 concurrent EVALSHA -> counts 1..1000 exactly once, NOSCRIPT -> EVAL; PS-08: contract ACL allows GET/script/PING, forbidden calls -> NOPERM"
+pass "RL-U-02: PTTL set on first hit, lost TTL repaired, 1,000 concurrent EVALSHA -> counts 1..1000 exactly once, NOSCRIPT -> EVAL; PS-08: §16.6 ACL allows GET apikey:*/whsec:*, the script, PING and SET whreplay:* NX PX; forbidden calls (incl. SET whsec:x, SET apikey:x, SET rl:x) -> NOPERM; WH replay SET NX PX against the real Redis"
 
 echo "== PS-05: policy-service log canary (whole run, debug level)"
 policy_logs > "$WORK/policy.log"

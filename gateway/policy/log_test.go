@@ -91,7 +91,7 @@ func TestPS05LogCanary(t *testing.T) {
 var decisionFields = map[string]bool{
 	"ts": true, "level": true, "msg": true, "request_id": true, "env": true, "route": true,
 	"decision": true, "status": true, "reason": true, "auth": true, "key_prefix": true,
-	"consumer_id": true, "identity_kind": true, "duration_us": true,
+	"consumer_id": true, "identity_kind": true, "wh_provider": true, "duration_us": true,
 }
 
 // Allows are logged at debug only; denies at info.
