@@ -1089,3 +1089,65 @@ Written in the same transaction as the change; `resource_type` in parentheses.
   An apply that creates N routes writes N + 1 rows (AUD-01 counts them so).
 - Not audited: request-log, metric and audit reads, import previews (no side effects), retention
   deletes, telemetry ingestion, heartbeats.
+
+## 8. Phase 6 module 1 tables (exact; webhook signatures, ADR-0019)
+
+### 8.1 Changes to policies and route_policies
+- `policies.type` and `route_policies.policy_type` widen from `varchar(16)` to `varchar(32)`
+  (`webhook_signature` is 17 characters). Both CHECK constraints become
+  `IN ('rate_limit','ip','cors','webhook_signature')`. One migration, reversible only while no
+  `webhook_signature` row exists (the down migration refuses otherwise).
+- New config schema (§6.4 table, same storage rules):
+
+| type | config | Rules |
+|---|---|---|
+| `webhook_signature` | `{"provider": "github" \| "stripe" \| "slack" \| "standard_webhooks", "tolerance_seconds": int \| null, "max_body_bytes": int}` | `tolerance_seconds` null for `github`, 30–3600 otherwise; `max_body_bytes` 1024–4194304; `provider` cannot change on update (422 `validation_failed` on `config.provider`); attachable to any route (any `auth`, any methods); at most one per route (`policy_type_conflict`) |
+
+- Deleting a `webhook_signature` policy (only possible when detached) revokes its active secrets in the
+  same transaction (`revoked_reason = 'policy_deleted'`, one `webhook_secret.revoked` audit row each)
+  and deletes the Redis record after commit.
+- API resource: `active_secret_count` (0–2) is added to `webhook_signature` policies only.
+
+### 8.2 webhook_secrets
+| Column | Type | Constraints |
+|---|---|---|
+| id | uuid | PK (UUIDv7) |
+| organization_id | uuid | NOT NULL, FK organizations(id) |
+| environment_id | uuid | NOT NULL |
+| policy_id | uuid | NOT NULL |
+| ciphertext | text | NOT NULL — Laravel `encrypted` cast (APP_KEY); never selected into API resources, audit rows or logs |
+| fingerprint | char(8) | NOT NULL, CHECK (fingerprint ~ '^[0-9a-f]{8}$') — first 8 hex of HMAC-SHA256(key = APISHIELD_WEBHOOK_SECRET_KEY bytes, message = `fingerprint:` ‖ secret) |
+| source | varchar(16) | NOT NULL, CHECK (source IN ('generated','provided')) |
+| expires_at | timestamptz | NULL |
+| revoked_at | timestamptz | NULL |
+| revoked_reason | varchar(16) | NULL, CHECK (revoked_reason IN ('user','rotated','policy_deleted')), CHECK ((revoked_at IS NULL) = (revoked_reason IS NULL)) |
+| created_by | uuid | NULL, FK users(id) ON DELETE SET NULL |
+| created_at / updated_at | timestamptz | NOT NULL |
+
+Constraints: FK `(policy_id, environment_id, organization_id)` → `policies(id, environment_id,
+organization_id)`; FK `(environment_id, organization_id)` → environments. Indexes:
+`(policy_id, created_at DESC, id DESC)` (list sort); `(environment_id)` (resync);
+`(organization_id)`. Rows are never deleted (history); revocation is final.
+
+Derived status: `revoked` if `revoked_at` is set, else `expired` if `expires_at ≤ now()`, else `active`.
+Active means usable at the gateway. Invariants (application, under the §6 per-environment advisory lock
+plus `SELECT … FOR UPDATE` of the policy row): at most **one** active secret with `expires_at IS NULL`
+(the current one) and at most **two** active secrets per policy.
+
+Rotation (`POST /policies/{id}/webhook-secrets`): insert the new secret (current); the previous current
+secret gets `expires_at = previous_expires_at` or is revoked with `revoked_reason = 'rotated'`; if that
+would leave 3 active secrets → 422 `limit_exceeded` (`details.limit = webhook_secrets`, `max = 2`), and
+nothing is written.
+
+### 8.3 Audit actions (Phase 6 module 1)
+| Action | Resource | `after` (redacted) |
+|---|---|---|
+| `webhook_secret.created` | webhook_secret | `{id, policy_id, fingerprint, source, expires_at}` |
+| `webhook_secret.revoked` | webhook_secret | `{id, policy_id, fingerprint, revoked_reason}` |
+
+`policy.created/updated/deleted` cover the policy itself as before. Never in any audit row: the secret,
+its ciphertext, the generated value, the Redis record.
+
+### 8.4 Limits
+`webhook_secrets`: 2 active per policy. Policies keep the existing limit of 100 per environment (all
+types together).

@@ -1,8 +1,8 @@
 openapi: 3.1.0
 info:
   title: APIShield Management API
-  version: 0.4.0
-  summary: Control-plane API for the APIShield dashboard (Phase 1, 2, 3 and 4 contract).
+  version: 0.5.0
+  summary: Control-plane API for the APIShield dashboard (Phase 1–4 contract plus Phase 6 module 1, webhook signatures).
   description: |
     Exact contract for Phase 1 (identity, tenancy, projects, environments), Phase 2
     (services, routes, configuration versions, deployments, gateway nodes) and Phase 3
@@ -54,9 +54,11 @@ tags:
   - name: API keys
     description: Consumer API keys; the secret is shown once (Phase 3).
   - name: Policies
-    description: Rate-limit, IP and CORS policies attached to routes (Phase 3).
+    description: Rate-limit, IP and CORS policies (Phase 3) and webhook signature policies (Phase 6) attached to routes.
   - name: JWT issuers
     description: Environment-scoped JWT issuers and their JWKS (Phase 3).
+  - name: Webhook secrets
+    description: Write-only signing secrets of webhook_signature policies (Phase 6).
   - name: Request logs
     description: Redacted per-request metadata from real gateway traffic (Phase 4).
   - name: Metrics
@@ -1985,7 +1987,8 @@ paths:
       operationId: createPolicy
       summary: Create a policy
       description: |
-        Owner, admin or editor. `type` is `rate_limit`, `ip` or `cors` and cannot change later.
+        Owner, admin or editor. `type` is `rate_limit`, `ip`, `cors` or `webhook_signature` and cannot
+        change later (a `webhook_signature` policy's `config.provider` cannot change either).
         `config` is validated against the type's schema (docs/DOMAIN_MODEL.md §6.4): non-canonical
         CIDRs → 422 `cidr_not_canonical`; `*` origin with credentials → 422 `cors_credentials_wildcard`.
         More than 100 policies → 422 `limit_exceeded`. A policy affects the gateway only when attached
@@ -2131,6 +2134,166 @@ paths:
           $ref: '#/components/responses/Conflict'
         '419':
           $ref: '#/components/responses/CsrfTokenMismatch'
+
+  # ---------------------------------------------------------------- Phase 6: webhook signing secrets
+  /api/v1/policies/{policy}/webhook-secrets:
+    parameters:
+      - $ref: '#/components/parameters/PolicyId'
+    get:
+      tags: [Webhook secrets]
+      operationId: listWebhookSecrets
+      summary: List signing secrets of a webhook_signature policy
+      description: |
+        Any member. Metadata only (fingerprint, source, status, expiry): the value is never returned
+        after creation. Default sort `-created_at`. A policy of another type → 404.
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Cursor'
+        - name: status
+          in: query
+          required: false
+          schema:
+            $ref: '#/components/schemas/WebhookSecretStatus'
+      responses:
+        '200':
+          description: A page of signing secrets.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data, meta]
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/WebhookSecret'
+                  meta:
+                    $ref: '#/components/schemas/CursorMeta'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+    post:
+      tags: [Webhook secrets]
+      operationId: createWebhookSecret
+      summary: Add or rotate a signing secret
+      description: |
+        Owner, admin or editor. Exactly one of `secret` (paste the value your provider issued) or
+        `generate: true` (server generates it; only `github` and `standard_webhooks`, otherwise 422
+        `validation_failed` on `generate`). The policy's current secret (the active one without an
+        expiry) is revoked (`revoked_reason = rotated`) or, with `previous_expires_at`, kept valid until
+        then (> now + 60 s, ≤ now + 7 days). More than 2 active secrets afterwards → 422
+        `limit_exceeded` (`details.limit = webhook_secrets`, `details.max = 2`).
+
+        Secret rules by provider: `github`, `stripe`, `slack`: 16–512 printable ASCII characters, no
+        whitespace (`stripe` must start with `whsec_`); `standard_webhooks`: `whsec_` + standard base64
+        decoding to 24–64 bytes. A generated value is returned in `data.secret` **once**
+        (`github`: 64 hex characters; `standard_webhooks`: `whsec_` + base64 of 32 random bytes); a pasted
+        value is never echoed. Takes effect at the gateway without a publish once
+        `meta.propagation` is `synced` (docs/GATEWAY_CONTRACT.md §16.5). Audited as
+        `webhook_secret.created` (fingerprint only), plus `webhook_secret.revoked` for a revoked
+        predecessor.
+
+        Throttled: shares the per-user budget of 60 credential issues per minute with API keys.
+      security:
+        - sessionCookie: []
+          xsrfHeader: []
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateWebhookSecretRequest'
+      responses:
+        '201':
+          description: Secret added.
+          headers:
+            Cache-Control:
+              description: Always `no-store` (the body may contain a secret).
+              schema:
+                type: string
+                const: no-store
+            Location:
+              $ref: '#/components/headers/Location'
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data, meta]
+                properties:
+                  data:
+                    $ref: '#/components/schemas/WebhookSecretWithValue'
+                  meta:
+                    $ref: '#/components/schemas/ApiKeyMutationMeta'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '419':
+          $ref: '#/components/responses/CsrfTokenMismatch'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+
+  /api/v1/webhook-secrets/{secret}/revoke:
+    parameters:
+      - $ref: '#/components/parameters/WebhookSecretId'
+    post:
+      tags: [Webhook secrets]
+      operationId: revokeWebhookSecret
+      summary: Revoke a signing secret
+      description: |
+        Owner, admin or editor. Idempotent: revoking a revoked or expired secret returns 200 with the
+        unchanged secret and writes no audit row. Revoking the last active secret is allowed: every
+        delivery to the attached routes is then rejected with 401. Takes effect without a publish
+        (target ≤ 5 s after this response when `meta.propagation` is `synced`). Audited as
+        `webhook_secret.revoked`.
+
+        Throttled: shares the per-user credential budget (60 per minute).
+      security:
+        - sessionCookie: []
+          xsrfHeader: []
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+      responses:
+        '200':
+          description: The revoked secret (metadata only).
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data, meta]
+                properties:
+                  data:
+                    $ref: '#/components/schemas/WebhookSecret'
+                  meta:
+                    $ref: '#/components/schemas/ApiKeyMutationMeta'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '419':
+          $ref: '#/components/responses/CsrfTokenMismatch'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
 
   # ---------------------------------------------------------------- Phase 3: JWT issuers
   /api/v1/environments/{environment}/jwt-issuers:
@@ -2975,6 +3138,12 @@ components:
         $ref: '#/components/schemas/Uuid'
     PolicyId:
       name: policy
+      in: path
+      required: true
+      schema:
+        $ref: '#/components/schemas/Uuid'
+    WebhookSecretId:
+      name: secret
       in: path
       required: true
       schema:
@@ -4605,7 +4774,107 @@ components:
 
     PolicyType:
       type: string
-      enum: [rate_limit, ip, cors]
+      enum: [rate_limit, ip, cors, webhook_signature]
+    WebhookProvider:
+      type: string
+      enum: [github, stripe, slack, standard_webhooks]
+      description: |
+        Signature scheme (docs/GATEWAY_CONTRACT.md §16.4). `github`: `X-Hub-Signature-256` over the body,
+        no timestamp, so no replay protection. `stripe`: `Stripe-Signature` (`t`, `v1`). `slack`:
+        `X-Slack-Signature` + `X-Slack-Request-Timestamp`. `standard_webhooks`: `webhook-id`,
+        `webhook-timestamp`, `webhook-signature` (`v1`).
+    WebhookSignatureConfig:
+      type: object
+      required: [provider, tolerance_seconds, max_body_bytes]
+      additionalProperties: false
+      description: |
+        Requests to an attached route must carry a valid HMAC-SHA256 signature over the exact body, or
+        the gateway answers 401 and the upstream never sees them. The body is buffered up to
+        `max_body_bytes` (larger → 413). For providers that sign a timestamp, a delivery whose
+        timestamp is more than `tolerance_seconds` from the gateway clock is rejected, and an exact
+        resend within 2 × `tolerance_seconds` is rejected as a replay. `provider` cannot change after
+        create.
+      properties:
+        provider:
+          $ref: '#/components/schemas/WebhookProvider'
+        tolerance_seconds:
+          type: [integer, 'null']
+          minimum: 30
+          maximum: 3600
+          description: Required (30–3600) for `stripe`, `slack`, `standard_webhooks`; must be `null` for `github`.
+        max_body_bytes:
+          type: integer
+          minimum: 1024
+          maximum: 4194304
+    WebhookSecretStatus:
+      type: string
+      enum: [active, expired, revoked]
+      description: Derived at read time from `revoked_at` and `expires_at`.
+    WebhookSecret:
+      type: object
+      required: [id, organization_id, environment_id, policy_id, fingerprint, source, status, expires_at, revoked_at, revoked_reason, created_by, created_at]
+      description: Signing secret metadata. Never contains the value or its ciphertext.
+      properties:
+        id:
+          $ref: '#/components/schemas/Uuid'
+        organization_id:
+          $ref: '#/components/schemas/Uuid'
+        environment_id:
+          $ref: '#/components/schemas/Uuid'
+        policy_id:
+          $ref: '#/components/schemas/Uuid'
+        fingerprint:
+          type: string
+          pattern: '^[0-9a-f]{8}$'
+          description: Keyed hash prefix for telling secrets apart; cannot be used to guess the value.
+        source:
+          type: string
+          enum: [generated, provided]
+        status:
+          $ref: '#/components/schemas/WebhookSecretStatus'
+        expires_at:
+          type: [string, 'null']
+          format: date-time
+          description: Set when the secret was kept valid for a grace period after a rotation.
+        revoked_at:
+          type: [string, 'null']
+          format: date-time
+        revoked_reason:
+          type: [string, 'null']
+          enum: [user, rotated, policy_deleted, null]
+        created_by:
+          $ref: '#/components/schemas/UserRef'
+        created_at:
+          $ref: '#/components/schemas/Timestamp'
+    WebhookSecretWithValue:
+      allOf:
+        - $ref: '#/components/schemas/WebhookSecret'
+        - type: object
+          properties:
+            secret:
+              type: string
+              minLength: 16
+              maxLength: 512
+              description: "Present only when the server generated the secret (`generate` = true), and only in this response."
+    CreateWebhookSecretRequest:
+      type: object
+      additionalProperties: false
+      description: Exactly one of `secret` and `generate`.
+      properties:
+        secret:
+          type: string
+          minLength: 16
+          maxLength: 512
+          writeOnly: true
+        generate:
+          type: boolean
+          const: true
+        previous_expires_at:
+          type: [string, 'null']
+          format: date-time
+          description: |
+            Keep the current secret valid until then (> now + 60 s, ≤ now + 7 days). `null` or absent
+            revokes it immediately. Ignored when the policy has no current secret.
     RateLimitConfig:
       type: object
       required: [requests, window_seconds, key_by]
@@ -4772,28 +5041,64 @@ components:
               const: cors
             config:
               $ref: '#/components/schemas/CorsPolicyConfig'
+    WebhookSignaturePolicy:
+      allOf:
+        - $ref: '#/components/schemas/PolicyBase'
+        - type: object
+          required: [type, config, active_secret_count]
+          properties:
+            type:
+              type: string
+              const: webhook_signature
+            config:
+              $ref: '#/components/schemas/WebhookSignatureConfig'
+            active_secret_count:
+              type: integer
+              minimum: 0
+              maximum: 2
+              description: Usable signing secrets. 0 means every delivery to attached routes is rejected.
     Policy:
       oneOf:
         - $ref: '#/components/schemas/RateLimitPolicy'
         - $ref: '#/components/schemas/IpPolicy'
         - $ref: '#/components/schemas/CorsPolicy'
+        - $ref: '#/components/schemas/WebhookSignaturePolicy'
       discriminator:
         propertyName: type
         mapping:
           rate_limit: '#/components/schemas/RateLimitPolicy'
           ip: '#/components/schemas/IpPolicy'
           cors: '#/components/schemas/CorsPolicy'
+          webhook_signature: '#/components/schemas/WebhookSignaturePolicy'
     CreatePolicyRequest:
       oneOf:
         - $ref: '#/components/schemas/CreateRateLimitPolicyRequest'
         - $ref: '#/components/schemas/CreateIpPolicyRequest'
         - $ref: '#/components/schemas/CreateCorsPolicyRequest'
+        - $ref: '#/components/schemas/CreateWebhookSignaturePolicyRequest'
       discriminator:
         propertyName: type
         mapping:
           rate_limit: '#/components/schemas/CreateRateLimitPolicyRequest'
           ip: '#/components/schemas/CreateIpPolicyRequest'
           cors: '#/components/schemas/CreateCorsPolicyRequest'
+          webhook_signature: '#/components/schemas/CreateWebhookSignaturePolicyRequest'
+    CreateWebhookSignaturePolicyRequest:
+      type: object
+      required: [name, type, config]
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 120
+        description:
+          type: [string, 'null']
+          maxLength: 1000
+        type:
+          type: string
+          const: webhook_signature
+        config:
+          $ref: '#/components/schemas/WebhookSignatureConfig'
     CreateRateLimitPolicyRequest:
       type: object
       required: [name, type, config]
@@ -4860,6 +5165,7 @@ components:
             - $ref: '#/components/schemas/RateLimitConfig'
             - $ref: '#/components/schemas/IpPolicyConfig'
             - $ref: '#/components/schemas/CorsPolicyConfig'
+            - $ref: '#/components/schemas/WebhookSignatureConfig'
         version:
           $ref: '#/components/schemas/Version'
 
@@ -5131,6 +5437,7 @@ components:
             - $ref: '#/components/schemas/RateLimitConfig'
             - $ref: '#/components/schemas/IpPolicyConfig'
             - $ref: '#/components/schemas/CorsPolicyConfig'
+            - $ref: '#/components/schemas/WebhookSignatureConfig'
     JwtIssuerDiff:
       type: object
       required: [added, removed, changed]

@@ -2675,3 +2675,147 @@ the gateway-set `x-apishield-*` names.
 **Residual risks.** Concurrent chunked uploads can each hold up to 10 MiB (no overload-manager heap action
 yet). A slowly sent Content-Length body streams to the upstream, so the gateway's 120 s timer is proven only
 for chunked bodies (P5-11). Clients uploading close to 10 MiB below about 0.7 Mbit/s get 408.
+
+## 16. Phase 6 module 1: webhook signature verification (lead, 2026-12-09)
+
+Status: **locked before implementation** ([ADR-0019](adr/0019-webhook-signature-verification.md)).
+§1–§15 still apply; this section amends §13.2 (`allowed_headers`), §13.4.4 (`ext_authz` per route),
+§13.4.5 (invariants), §13.6.1 (configuration), §13.6.3 (ACL), §13.7 (Check fields and context) and §13.9
+(decision table). Markers as in §13: **[V]** checked against the Envoy v1.40.2 docs on 2026-12-09,
+**[CI]** must be proven by a gateway test before the module gate, with the fallback named.
+`EnvoyFragmentRenderer::VERSION` stays **2**: a fragment without a `webhook_signature` policy is
+byte-identical to before (WH-11 asserts the §13.11 golden fixture and its digest are unchanged).
+
+### 16.1 Bootstrap: `allowed_headers` (amends §13.2)
+`ext_authz.allowed_headers.patterns` becomes exactly these `exact` matchers, in this order:
+`x-api-key`, `x-request-id`, `x-hub-signature-256`, `stripe-signature`, `x-slack-signature`,
+`x-slack-request-timestamp`, `webhook-id`, `webhook-timestamp`, `webhook-signature`.
+GW-KEY-09 is updated: the Check's header map is exactly the subset of these the client sent, plus
+`x-request-id`. `Authorization`, `Cookie` and every other header stay absent. The filter-level
+`with_request_body` stays **unset**. The policy service's gRPC server sets
+`MaxRecvMsgSize = 4 259 840` (4 MiB + 64 KiB).
+
+### 16.2 Rendering (amends §13.4.4 and §13.4.5)
+A route with an attached `webhook_signature` policy `P` (config `provider`, `tolerance_seconds`,
+`max_body_bytes`, DOMAIN_MODEL §6.4) always has ext_authz **enabled**, whatever its `auth`:
+```json
+"envoy.filters.http.ext_authz": {
+  "@type": "type.googleapis.com/envoy.extensions.filters.http.ext_authz.v3.ExtAuthzPerRoute",
+  "check_settings": {
+    "context_extensions": { …§13.7.2…, "wh_policy": "<P id>", "wh_provider": "<provider>", "wh_tolerance_s": "<n>" },
+    "with_request_body": {"max_request_bytes": <max_body_bytes>, "pack_as_bytes": true}
+  }
+}
+```
+- `wh_tolerance_s` is present iff `provider` ≠ `github`.
+- `with_request_body` per route is **[V]** ("Enable or override request body buffering … for a specific
+  route"). That it enables buffering when the filter-level field is unset is **[CI]** (WH-01; fallback:
+  filter-level `with_request_body` with the 4 MiB maximum plus per-route
+  `disable_request_body_buffering: true` on every non-webhook route, which bumps `renderer_version`).
+- `allow_partial_message` is never rendered (default false **[V]**): over the limit, Envoy answers 413
+  and never calls the policy service **[V]**. Which body the §3 local reply produces for that 413 is
+  **[CI]** (WH-05; tests accept the `gateway_error` envelope with status 413).
+
+New invariants (CFG-16, renderer self-check):
+6. `with_request_body` present ⇔ `wh_policy` present; then `pack_as_bytes` is `true`,
+   `max_request_bytes` is an integer in 1024..4194304, and `allow_partial_message` is absent.
+7. `wh_provider` ∈ {`github`, `stripe`, `slack`, `standard_webhooks`}; `wh_tolerance_s` present iff
+   `wh_provider` ≠ `github`, decimal 30..3600.
+8. No webhook secret, ciphertext, fingerprint or secret id anywhere in the fragment (WH-07 canary).
+
+### 16.3 Context additions (amends §13.7.2)
+| Key | Present | Grammar |
+|---|---|---|
+| `wh_policy` | iff a webhook_signature policy is attached | UUID grammar |
+| `wh_provider` | same | `github` \| `stripe` \| `slack` \| `standard_webhooks` |
+| `wh_tolerance_s` | iff `wh_policy` present and `wh_provider` ≠ `github` | decimal, no leading zero, `30..3600` |
+
+Invalid (→ 503 `context_invalid`) additionally if: only some `wh_*` keys are present;
+`wh_tolerance_s` presence does not match the provider; `auth=none` comes with neither `rl_*` nor `wh_*`.
+The policy service reads one more Check field: `attributes.request.http.raw_body` (bytes, set because of
+`pack_as_bytes` **[V]**). It is read only when `wh_policy` is present, and it is never logged.
+
+### 16.4 Signature schemes (normative; all names lower-case as they arrive in the Check)
+Common rules: a header value longer than 4096 bytes is malformed. `ts` is a decimal integer of 1–10
+digits without sign or leading zero (Unix seconds). Hex is exactly 64 lower- or upper-case hex digits.
+All MACs are HMAC-SHA256 over the bytes below, where `body` is `raw_body` exactly as received.
+
+| Provider | Required headers | Candidate signatures | Signed bytes | HMAC key |
+|---|---|---|---|---|
+| `github` | `x-hub-signature-256` | the value must be `sha256=` + hex (one value; a comma-joined duplicate is malformed) | `body` | the secret string's bytes |
+| `stripe` | `stripe-signature` | split on `,`; each element split at its first `=`; exactly one `t` (= `ts`); every `v1` must be hex; other keys (`v0`, `secret`, `destination`, `payload`, …) ignored; ≥ 1 `v1`, ≤ 8 | `ts` + `.` + `body` | the secret string's bytes (the whole `whsec_…`) |
+| `slack` | `x-slack-request-timestamp` (= `ts`), `x-slack-signature` | the value must be `v0=` + hex | `v0:` + `ts` + `:` + `body` | the secret string's bytes |
+| `standard_webhooks` | `webhook-id` (1–256 bytes, printable ASCII, no space, no `.`), `webhook-timestamp` (= `ts`), `webhook-signature` | split on single spaces; elements `v1,<base64>` (std alphabet, padded, decodes to 32 bytes) are candidates; other versions ignored; ≥ 1 `v1`, ≤ 8 | `id` + `.` + `ts` + `.` + `body` | base64-decode of the secret after `whsec_` (24..64 bytes) |
+
+Missing required header or empty value → `wh_signature_missing`. Any other grammar failure →
+`wh_signature_malformed`. Comparison: for every (usable secret, candidate) pair compute the MAC and
+`hmac.Equal` it with the candidate; no early exit; allow iff any pair matched (WH-02). The matched MAC is
+the replay identity.
+
+### 16.5 Redis record (runtime state, never in snapshots)
+- Key `whsec:{environment_id}:{policy_id}` (lower-case hyphenated UUIDs). Written through the `runtime`
+  connection (prefix `''`, §13.5.3).
+- Value, canonical JSON with exactly these members:
+```json
+{"env":"<uuid>","policy":"<uuid>","provider":"<provider>","secrets":[{"id":"<uuid>","key":"<base64>","not_after":<unix seconds>|null}],"v":1}
+```
+  `secrets` has 1 or 2 entries, sorted by `id`: every secret of the policy that is not revoked and whose
+  `expires_at` is null or in the future. `not_after` = `expires_at` in Unix seconds (rounded down) or null.
+- `key` = standard base64 (padded) of `nonce(12) ‖ ciphertext ‖ tag(16)`, AES-256-GCM with key
+  `APISHIELD_WEBHOOK_SECRET_KEY` and AAD `apishield:whsec:v1:{env}:{policy}:{secret id}`; plaintext =
+  the secret string's UTF-8 bytes. A fresh random nonce per write.
+- Written with plain `SET` (no expiry); the policy service checks `not_after` itself, and the resync
+  drops expired entries. When a policy has no usable secret, or is deleted, the record is deleted.
+- The policy service accepts a record only with exactly these members and types, `v` = 1, `env` and
+  `policy` equal to the context, `provider` equal to `wh_provider`, 1..2 secrets each with a UUID `id`,
+  base64 `key` of 29..1024 decoded bytes and `not_after` null or integer. Anything else →
+  `wh_record_invalid` (401).
+
+Write paths (backend; same shape as §13.5.4): create, rotate, revoke, policy delete and environment
+delete rebuild the record from the DB after commit (`SET` or `DEL`), synchronously with a 500 ms timeout,
+falling back to `SyncWebhookSecretRecord` (`afterCommit`, tries 10, the §13.5.4 backoff) and
+`meta.propagation = "pending"`. `webhook-secrets:resync` runs every minute (`withoutOverlapping`):
+`SET` every desired record, then `SCAN 0 MATCH whsec:* COUNT 500` and `DEL` the rest.
+
+### 16.6 Configuration and ACL (amends §13.6.1 and §13.6.3)
+- New required variable for `policy`, `backend`, `horizon` and `scheduler`:
+  `APISHIELD_WEBHOOK_SECRET_KEY`, exactly 64 lower-case hex characters (32 bytes). Generated by
+  `scripts/setup-secrets.sh` only when absent from `.env` (never rotated by setup). Both Laravel and the
+  policy service refuse to start without a valid value. Never in the DB, snapshots, logs, Redis or API.
+- ACL line for `apishield_policy` becomes:
+```
+user apishield_policy on #<sha256> resetkeys %R~apikey:* %R~whsec:* ~rl:* ~whreplay:* resetchannels -@all +get +set +eval +evalsha +incr +pexpire +pttl +ping +hello +client|setinfo
+```
+  `setup-secrets.sh` rewrites this one line in an existing `.secrets/redis.acl` (it is derived from
+  `REDIS_POLICY_PASSWORD`, so rewriting it changes no credential) and leaves every other line untouched.
+  PS-08 adds: `SET whsec:x …` and `SET apikey:x …` as `apishield_policy` → NOPERM; `SET whreplay:x 1 NX PX
+  1000` → OK.
+
+### 16.7 Decision table rows (amends §13.9)
+Inserted after row 11 and before row 12, evaluated only when `wh_policy` is present:
+
+| # | Condition | Status | `reason` |
+|---|---|---|---|
+| W1 | a required header (§16.4) absent or empty | 401 | `wh_signature_missing` |
+| W2 | header grammar fails (§16.4) | 401 | `wh_signature_malformed` |
+| W3 | provider ≠ `github` and `|now − ts| > wh_tolerance_s` (seconds, policy-service clock) | 401 | `wh_timestamp_out_of_window` |
+| W4 | Redis `GET whsec:{env}:{wh_policy}` errors or times out | 503 | `redis_unavailable` |
+| W5 | record absent | 401 | `wh_secret_missing` |
+| W6 | record fails §16.5 validation | 401 | `wh_record_invalid` |
+| W7 | no secret with `not_after` null or `> now` | 401 | `wh_secret_missing` |
+| W8 | AES-GCM open fails for a usable secret, or a `standard_webhooks` secret does not decode | 503 | `wh_secret_undecryptable` |
+| W9 | no (secret, candidate) pair matches | 401 | `wh_signature_mismatch` |
+| W10 | provider ≠ `github`: `SET whreplay:v1:{env}:{route}:{wh_policy}:{hex(sha256(matched MAC))} 1 NX PX {2 × wh_tolerance_s × 1000}` errors | 503 | `redis_unavailable` |
+| W11 | that `SET` returned nil (key existed) | 401 | `wh_replayed` |
+
+Then rows 12–16 as before, with row 12 reading "no `rl_*` keys → 200 allow `ok`". Rows W1–W3, W5–W7,
+W9 and W11 return the §13.7.4 401 response. The allow response adds no header for webhook routes; the
+signature headers are forwarded to the upstream unchanged (the upstream may verify again).
+Logging (§13.6.4) adds the field `wh_provider` on webhook routes; header values, the body, secrets,
+MACs and the replay key are never logged (PS-05 canary extended, WH-07).
+
+### 16.8 Responses that do not come from the policy service
+| Situation | Status | Producer |
+|---|---|---|
+| Body larger than `max_body_bytes` (declared or chunked) on a webhook route | 413 | Envoy ext_authz buffer limit **[V]**, before any Check; upstream untouched (WH-05) |
+| Body larger than 10 MiB on any route | 413 | §15.1, unchanged |

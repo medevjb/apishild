@@ -570,7 +570,8 @@ export interface paths {
         put?: never;
         /**
          * Create a policy
-         * @description Owner, admin or editor. `type` is `rate_limit`, `ip` or `cors` and cannot change later.
+         * @description Owner, admin or editor. `type` is `rate_limit`, `ip`, `cors` or `webhook_signature` and cannot
+         *     change later (a `webhook_signature` policy's `config.provider` cannot change either).
          *     `config` is validated against the type's schema (docs/DOMAIN_MODEL.md §6.4): non-canonical
          *     CIDRs → 422 `cidr_not_canonical`; `*` origin with credentials → 422 `cors_credentials_wildcard`.
          *     More than 100 policies → 422 `limit_exceeded`. A policy affects the gateway only when attached
@@ -1008,6 +1009,49 @@ export interface paths {
         patch: operations["updatePolicy"];
         trace?: never;
     };
+    "/api/v1/policies/{policy}/webhook-secrets": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                policy: components["parameters"]["PolicyId"];
+            };
+            cookie?: never;
+        };
+        /**
+         * List signing secrets of a webhook_signature policy
+         * @description Any member. Metadata only (fingerprint, source, status, expiry): the value is never returned
+         *     after creation. Default sort `-created_at`. A policy of another type → 404.
+         */
+        get: operations["listWebhookSecrets"];
+        put?: never;
+        /**
+         * Add or rotate a signing secret
+         * @description Owner, admin or editor. Exactly one of `secret` (paste the value your provider issued) or
+         *     `generate: true` (server generates it; only `github` and `standard_webhooks`, otherwise 422
+         *     `validation_failed` on `generate`). The policy's current secret (the active one without an
+         *     expiry) is revoked (`revoked_reason = rotated`) or, with `previous_expires_at`, kept valid until
+         *     then (> now + 60 s, ≤ now + 7 days). More than 2 active secrets afterwards → 422
+         *     `limit_exceeded` (`details.limit = webhook_secrets`, `details.max = 2`).
+         *
+         *     Secret rules by provider: `github`, `stripe`, `slack`: 16–512 printable ASCII characters, no
+         *     whitespace (`stripe` must start with `whsec_`); `standard_webhooks`: `whsec_` + standard base64
+         *     decoding to 24–64 bytes. A generated value is returned in `data.secret` **once**
+         *     (`github`: 64 hex characters; `standard_webhooks`: `whsec_` + base64 of 32 random bytes); a pasted
+         *     value is never echoed. Takes effect at the gateway without a publish once
+         *     `meta.propagation` is `synced` (docs/GATEWAY_CONTRACT.md §16.5). Audited as
+         *     `webhook_secret.created` (fingerprint only), plus `webhook_secret.revoked` for a revoked
+         *     predecessor.
+         *
+         *     Throttled: shares the per-user budget of 60 credential issues per minute with API keys.
+         */
+        post: operations["createWebhookSecret"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/projects/{project}": {
         parameters: {
             query?: never;
@@ -1144,6 +1188,34 @@ export interface paths {
          *     Same destination rules as create. Audited as `service.updated`.
          */
         patch: operations["updateService"];
+        trace?: never;
+    };
+    "/api/v1/webhook-secrets/{secret}/revoke": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                secret: components["parameters"]["WebhookSecretId"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Revoke a signing secret
+         * @description Owner, admin or editor. Idempotent: revoking a revoked or expired secret returns 200 with the
+         *     unchanged secret and writes no audit row. Revoking the last active secret is allowed: every
+         *     delivery to the attached routes is then rejected with 401. Takes effect without a publish
+         *     (target ≤ 5 s after this response when `meta.propagation` is `synced`). Audited as
+         *     `webhook_secret.revoked`.
+         *
+         *     Throttled: shares the per-user credential budget (60 per minute).
+         */
+        post: operations["revokeWebhookSecret"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
         trace?: never;
     };
     "/sanctum/csrf-cookie": {
@@ -1495,7 +1567,7 @@ export interface components {
             jwks_url?: string | null;
             name: string;
         };
-        CreatePolicyRequest: components["schemas"]["CreateRateLimitPolicyRequest"] | components["schemas"]["CreateIpPolicyRequest"] | components["schemas"]["CreateCorsPolicyRequest"];
+        CreatePolicyRequest: components["schemas"]["CreateRateLimitPolicyRequest"] | components["schemas"]["CreateIpPolicyRequest"] | components["schemas"]["CreateCorsPolicyRequest"] | components["schemas"]["CreateWebhookSignaturePolicyRequest"];
         CreateProjectRequest: {
             description?: string | null;
             name: string;
@@ -1537,6 +1609,28 @@ export interface components {
             protocol?: components["schemas"]["ServiceProtocol"];
             request_timeout_ms?: components["schemas"]["RequestTimeoutMs"];
             targets: components["schemas"]["UpstreamTargetList"];
+        };
+        /** @description Exactly one of `secret` and `generate`. */
+        CreateWebhookSecretRequest: {
+            /** @constant */
+            generate?: true;
+            /**
+             * Format: date-time
+             * @description Keep the current secret valid until then (> now + 60 s, ≤ now + 7 days). `null` or absent
+             *     revokes it immediately. Ignored when the policy has no current secret.
+             */
+            previous_expires_at?: string | null;
+            secret?: string;
+        };
+        CreateWebhookSignaturePolicyRequest: {
+            config: components["schemas"]["WebhookSignatureConfig"];
+            description?: string | null;
+            name: string;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            type: "webhook_signature";
         };
         CursorMeta: {
             limit: number;
@@ -2002,7 +2096,7 @@ export interface components {
             p95: components["schemas"]["Percentile"];
             p99: components["schemas"]["Percentile"];
         };
-        Policy: components["schemas"]["RateLimitPolicy"] | components["schemas"]["IpPolicy"] | components["schemas"]["CorsPolicy"];
+        Policy: components["schemas"]["RateLimitPolicy"] | components["schemas"]["IpPolicy"] | components["schemas"]["CorsPolicy"] | components["schemas"]["WebhookSignaturePolicy"];
         PolicyBase: {
             created_at: components["schemas"]["Timestamp"];
             description: string | null;
@@ -2029,13 +2123,13 @@ export interface components {
          */
         PolicyIdList: components["schemas"]["Uuid"][];
         PolicySnapshot: {
-            config: components["schemas"]["RateLimitConfig"] | components["schemas"]["IpPolicyConfig"] | components["schemas"]["CorsPolicyConfig"];
+            config: components["schemas"]["RateLimitConfig"] | components["schemas"]["IpPolicyConfig"] | components["schemas"]["CorsPolicyConfig"] | components["schemas"]["WebhookSignatureConfig"];
             id: components["schemas"]["Uuid"];
             name: string;
             type: components["schemas"]["PolicyType"];
         };
         /** @enum {string} */
-        PolicyType: "rate_limit" | "ip" | "cors";
+        PolicyType: "rate_limit" | "ip" | "cors" | "webhook_signature";
         /**
          * @description Replaces the matched prefix in the upstream path. Only with `path_match: prefix`; same
          *     grammar as `RoutePath` and no trailing `/` (except exactly `/`, which strips the
@@ -2403,7 +2497,7 @@ export interface components {
         };
         /** @description `type` cannot change. `config` must match the existing type (otherwise 422). */
         UpdatePolicyRequest: {
-            config?: components["schemas"]["RateLimitConfig"] | components["schemas"]["IpPolicyConfig"] | components["schemas"]["CorsPolicyConfig"];
+            config?: components["schemas"]["RateLimitConfig"] | components["schemas"]["IpPolicyConfig"] | components["schemas"]["CorsPolicyConfig"] | components["schemas"]["WebhookSignatureConfig"];
             description?: string | null;
             name?: string;
             version: components["schemas"]["Version"];
@@ -2497,6 +2591,73 @@ export interface components {
         };
         /** @description Optimistic-concurrency version; incremented on every update. */
         Version: number;
+        /**
+         * @description Signature scheme (docs/GATEWAY_CONTRACT.md §16.4). `github`: `X-Hub-Signature-256` over the body,
+         *     no timestamp, so no replay protection. `stripe`: `Stripe-Signature` (`t`, `v1`). `slack`:
+         *     `X-Slack-Signature` + `X-Slack-Request-Timestamp`. `standard_webhooks`: `webhook-id`,
+         *     `webhook-timestamp`, `webhook-signature` (`v1`).
+         * @enum {string}
+         */
+        WebhookProvider: "github" | "stripe" | "slack" | "standard_webhooks";
+        /** @description Signing secret metadata. Never contains the value or its ciphertext. */
+        WebhookSecret: {
+            created_at: components["schemas"]["Timestamp"];
+            created_by: components["schemas"]["UserRef"];
+            environment_id: components["schemas"]["Uuid"];
+            /**
+             * Format: date-time
+             * @description Set when the secret was kept valid for a grace period after a rotation.
+             */
+            expires_at: string | null;
+            /** @description Keyed hash prefix for telling secrets apart; cannot be used to guess the value. */
+            fingerprint: string;
+            id: components["schemas"]["Uuid"];
+            organization_id: components["schemas"]["Uuid"];
+            policy_id: components["schemas"]["Uuid"];
+            /** Format: date-time */
+            revoked_at: string | null;
+            /** @enum {string|null} */
+            revoked_reason: "user" | "rotated" | "policy_deleted" | null;
+            /** @enum {string} */
+            source: "generated" | "provided";
+            status: components["schemas"]["WebhookSecretStatus"];
+        };
+        /**
+         * @description Derived at read time from `revoked_at` and `expires_at`.
+         * @enum {string}
+         */
+        WebhookSecretStatus: "active" | "expired" | "revoked";
+        WebhookSecretWithValue: components["schemas"]["WebhookSecret"] & {
+            /** @description Present only when the server generated the secret (`generate` = true), and only in this response. */
+            secret?: string;
+        };
+        /**
+         * @description Requests to an attached route must carry a valid HMAC-SHA256 signature over the exact body, or
+         *     the gateway answers 401 and the upstream never sees them. The body is buffered up to
+         *     `max_body_bytes` (larger → 413). For providers that sign a timestamp, a delivery whose
+         *     timestamp is more than `tolerance_seconds` from the gateway clock is rejected, and an exact
+         *     resend within 2 × `tolerance_seconds` is rejected as a replay. `provider` cannot change after
+         *     create.
+         */
+        WebhookSignatureConfig: {
+            max_body_bytes: number;
+            provider: components["schemas"]["WebhookProvider"];
+            /** @description Required (30–3600) for `stripe`, `slack`, `standard_webhooks`; must be `null` for `github`. */
+            tolerance_seconds: number | null;
+        };
+        WebhookSignaturePolicy: components["schemas"]["PolicyBase"] & {
+            /** @description Usable signing secrets. 0 means every delivery to attached routes is rejected. */
+            active_secret_count: number;
+            config: components["schemas"]["WebhookSignatureConfig"];
+            /** @constant */
+            type: "webhook_signature";
+        } & {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            type: "webhook_signature";
+        };
     };
     responses: {
         /**
@@ -2785,6 +2946,7 @@ export interface components {
         ServiceId: components["schemas"]["Uuid"];
         /** @description Exclusive end of the time window (RFC 3339). Must be after `from`. */
         To: string;
+        WebhookSecretId: components["schemas"]["Uuid"];
         /** @description Optional client correlation ID. Ignored and replaced if it does not match the pattern. */
         XRequestId: string;
     };
@@ -4682,6 +4844,86 @@ export interface operations {
             422: components["responses"]["UnprocessableEntity"];
         };
     };
+    listWebhookSecrets: {
+        parameters: {
+            query?: {
+                /** @description Opaque cursor from `meta.next_cursor` / `meta.prev_cursor`. Bound to sort and filters. */
+                cursor?: components["parameters"]["Cursor"];
+                /** @description Page size. Values outside 1..100 return 422. */
+                limit?: components["parameters"]["Limit"];
+                status?: components["schemas"]["WebhookSecretStatus"];
+            };
+            header?: {
+                /** @description Optional client correlation ID. Ignored and replaced if it does not match the pattern. */
+                "X-Request-Id"?: components["parameters"]["XRequestId"];
+            };
+            path: {
+                policy: components["parameters"]["PolicyId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description A page of signing secrets. */
+            200: {
+                headers: {
+                    "X-Request-Id": components["headers"]["X-Request-Id"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        data: components["schemas"]["WebhookSecret"][];
+                        meta: components["schemas"]["CursorMeta"];
+                    };
+                };
+            };
+            401: components["responses"]["Unauthenticated"];
+            404: components["responses"]["NotFound"];
+            422: components["responses"]["ValidationFailed"];
+        };
+    };
+    createWebhookSecret: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Optional client correlation ID. Ignored and replaced if it does not match the pattern. */
+                "X-Request-Id"?: components["parameters"]["XRequestId"];
+            };
+            path: {
+                policy: components["parameters"]["PolicyId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateWebhookSecretRequest"];
+            };
+        };
+        responses: {
+            /** @description Secret added. */
+            201: {
+                headers: {
+                    /** @description Always `no-store` (the body may contain a secret). */
+                    "Cache-Control"?: "no-store";
+                    Location: components["headers"]["Location"];
+                    "X-Request-Id": components["headers"]["X-Request-Id"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        data: components["schemas"]["WebhookSecretWithValue"];
+                        meta: components["schemas"]["ApiKeyMutationMeta"];
+                    };
+                };
+            };
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            419: components["responses"]["CsrfTokenMismatch"];
+            422: components["responses"]["UnprocessableEntity"];
+            429: components["responses"]["TooManyRequests"];
+        };
+    };
     getProject: {
         parameters: {
             query?: never;
@@ -5059,6 +5301,40 @@ export interface operations {
             409: components["responses"]["Conflict"];
             419: components["responses"]["CsrfTokenMismatch"];
             422: components["responses"]["UnprocessableEntity"];
+        };
+    };
+    revokeWebhookSecret: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Optional client correlation ID. Ignored and replaced if it does not match the pattern. */
+                "X-Request-Id"?: components["parameters"]["XRequestId"];
+            };
+            path: {
+                secret: components["parameters"]["WebhookSecretId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The revoked secret (metadata only). */
+            200: {
+                headers: {
+                    "X-Request-Id": components["headers"]["X-Request-Id"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        data: components["schemas"]["WebhookSecret"];
+                        meta: components["schemas"]["ApiKeyMutationMeta"];
+                    };
+                };
+            };
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            419: components["responses"]["CsrfTokenMismatch"];
+            429: components["responses"]["TooManyRequests"];
         };
     };
     getCsrfCookie: {

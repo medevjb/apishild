@@ -434,3 +434,39 @@ already may do (Phase 2).
 - Every gateway response carries `x-request-id`; the same value is in the request log and is sent
   to the upstream (GATEWAY_CONTRACT §14.7). The request inspector looks it up with
   `GET /environments/{id}/request-logs?request_id=…`.
+
+## 16. Phase 6 module 1: webhook signatures (contract 0.5.0, ADR-0019)
+
+### 16.1 Endpoints
+| Family | Endpoints | Owner (impl) |
+|---|---|---|
+| Policies | `type: webhook_signature` on the existing policy endpoints; config `{provider, tolerance_seconds, max_body_bytes}`; `active_secret_count` on the resource | Backend (API, renderer); Gateway (policy service) |
+| Webhook secrets | `GET`/`POST /policies/{id}/webhook-secrets`, `POST /webhook-secrets/{id}/revoke` | Backend (API, Redis sync); Gateway (policy service) |
+
+A policy of another type on the secret endpoints → 404. Secrets never need a publish; policy config does.
+
+### 16.2 Error codes
+No new codes. `validation_failed` covers secret format, `generate` for `stripe`/`slack`, both or neither
+of `secret`/`generate`, a changed `config.provider` and `previous_expires_at` out of range.
+`limit_exceeded` gains `details.limit = webhook_secrets` (max 2). `policy_type_conflict` applies to two
+`webhook_signature` policies on one route.
+
+### 16.3 Roles
+| Action | owner | admin | editor | viewer |
+|---|---|---|---|---|
+| Read webhook_signature policies and secret **metadata** (fingerprint, source, status, expiry) | yes | yes | yes | yes |
+| Create, rotate, revoke signing secrets (a generated value is returned only in that 201) | yes | yes | yes | no |
+
+Same trust level as issuing API keys (§11 Phase 3).
+
+### 16.4 Throttles
+Secret create and revoke share the `api-keys` budget (60 per minute per user) with API key create and
+rotate.
+
+### 16.5 Data-plane notes (amends §15.8)
+- A route with a `webhook_signature` policy rejects every request without a valid signature with 401
+  `{"error":{"code":"unauthorized"}}`; the upstream never sees it. The body is buffered up to
+  `max_body_bytes` (larger → 413). Other routes still stream and are unchanged.
+- `github` deliveries have no replay protection (GitHub signs no timestamp). The other providers reject
+  timestamps outside `tolerance_seconds` and exact resends within twice that window.
+- Inbound webhook routes **without** this policy are still plain routing, and the UI says so (DOC-01).

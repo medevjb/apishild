@@ -495,10 +495,20 @@ Each test records: dependency, injection method (`docker compose stop`, `kill -9
 
 | ID | Test case | Owner |
 |---|---|---|
-| WH-01 | HMAC verified over the raw body | backend |
-| WH-02 | Constant-time signature comparison | security |
-| WH-03 | Timestamp window and replay rejection where the provider supports it | security |
-| WH-04 | Missing/invalid signature → 401, body not forwarded | gateway |
+| WH-01 | HMAC verified over the raw body: published GitHub and Slack vectors (unit); through real Envoy, binary/non-UTF-8, CRLF and trailing-whitespace bodies verify and a one-byte change → 401 (smoke) | gateway |
+| WH-02 | Constant-time comparison: every (secret, candidate) pair compared with `hmac.Equal`, no early exit; a Go AST test fails on any other MAC comparison | security |
+| WH-03 | Timestamp outside ±`tolerance_seconds` → 401; exact resend → 401 `wh_replayed`; re-signed retry with a new timestamp (same `webhook-id`) → allowed; `github` has no replay check (documented) | security |
+| WH-04 | Missing/malformed/invalid signature → 401 with the uniform body; the upstream receives nothing (upstream request counter unchanged) | gateway |
+| WH-05 | Body over `max_body_bytes` (Content-Length and chunked) → 413 before any Check, upstream untouched; routes without the policy still stream (no buffering) | gateway |
+| WH-06 | Rotation: during the grace period old and new secrets both verify; after `expires_at` the old one → 401; revoke → 401 within 5 s, no publish | backend + gateway |
+| WH-07 | Canary secret never appears in API responses (except a generated value in its 201), audit rows, snapshots/fragments, Envoy config dump, backend/policy/Envoy logs, request_logs, or Redis in plaintext | security |
+| WH-08 | Redis down → 503; record encrypted under another key → 503 `wh_secret_undecryptable`; record copied to another policy's key → 401 `wh_record_invalid` | gateway |
+| WH-09 | Tenant isolation and RBAC on secret endpoints (cross-tenant 404, viewer 403, throttle 429) | backend |
+| WH-10 | Validation: provider/tolerance/max_body rules, provider immutable, `generate` refused for stripe/slack, per-provider secret format, at most 2 active secrets, `previous_expires_at` range | backend |
+| WH-11 | Rendering: golden fixture with `wh_*` context and `with_request_body`; invariants 6–8; fragments without the policy byte-identical (§13.11 digest unchanged) | backend |
+| WH-12 | Playwright: create policy, add a generated secret, attach to the webhook route, publish, signed delivery 200 and unsigned 401 visible in the request log | QA |
+| WH-13 | Stripe and Standard Webhooks signatures produced by an independent implementation (Python `hmac` in the smoke) verify through Envoy; extra Stripe entries and unknown Standard Webhooks versions are ignored | gateway |
+| WH-14 | Policy-service decision table rows W1–W11 each have a unit test, plus a fault-injecting Redis | gateway |
 | PROTO-01 | Real gRPC over HTTP/2 through the gateway | gateway |
 | PROTO-02 | WebSocket upgrade and bidirectional messages | gateway |
 | PROTO-03 | SSE streams without buffering (first event latency below threshold) | gateway |

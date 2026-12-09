@@ -1,6 +1,16 @@
 # Progress
 
-## Current phase: 5 — hardening and portfolio release (gate approved 2026-12-09)
+## Current phase: 6 — optional modules (module 1: webhook signature verification, in progress)
+
+The owner started Phase 6 on 2026-12-09 and chose webhook signature verification (FR-14, V2) as the first
+module; each further module needs its own approval (PRD §11). Design: [ADR-0019](adr/0019-webhook-signature-verification.md),
+[GATEWAY_CONTRACT.md](GATEWAY_CONTRACT.md) §16, [openapi.yaml](openapi.yaml) 0.5.0, [API.md](API.md) §16,
+[DOMAIN_MODEL.md](DOMAIN_MODEL.md) §8, tests WH-01..14 ([TEST_MATRIX.md](TEST_MATRIX.md) §4.17).
+Status: contracts locked; implementation not started. Gate evidence will be added here.
+
+# Phase 5 record
+
+## Phase 5 — hardening and portfolio release (gate approved 2026-12-09)
 
 **Gate verdict: PASS — approved by the owner on 2026-12-09.** Every Phase 5 gate item is proven on GitHub's Ubuntu runner against the full Compose stack, the stand-alone gateway smoke stack and the new k6 benchmark job: run [48122041621](https://github.com/medevjb/apishild/actions/runs/48122041621) (commit bad6fd0), 19/19 jobs green including `ci-success`. The hardening code was first green in run 48119309124 (3c95c3a); bad6fd0 adds only a chart-label fix and docs. OrbStack is still not installed on the owner's Mac, so `make up` / `make demo` / `make bench` remain unrun locally. Nothing was deployed or published anywhere except the `origin` repository.
 
