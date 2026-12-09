@@ -57,22 +57,32 @@ WEBHOOK_ROUTES = {
     4: ("/webhooks/standard", "standard_webhooks", 1048576, 300),
     5: ("/webhooks/small", "stripe", 1024, 300),          # WH-05, WH-08 (copied record)
     8: ("/webhooks/big", "github", 4194304, None),        # 4 MiB Check (MaxRecvMsgSize)
+    9: ("/webhooks/keyed", "stripe", 1048576, 300),       # auth=api_key + ip rate limit: two Checks
 }
-RECEIPTS, PLAIN = 6, 7   # GET /webhooks/_receipts (no policy), POST /webhooks/plain (no policy)
+RECEIPTS, PLAIN, RLONLY = 6, 7, 10   # GET /webhooks/_receipts, POST /webhooks/plain (no policy),
+#                                      POST /webhooks/rlonly (ip rate limit only: main ext_authz, no body)
+KEYED_RL = {"id": "01938f4e-1a00-7000-8000-0000006f0009", "key_by": "ip", "requests": 100, "window_seconds": 3600}
+RLONLY_RL = {"id": "01938f4e-1a00-7000-8000-0000006f000a", "key_by": "ip", "requests": 100000, "window_seconds": 60}
+WH_FILTER = "apishield.webhook_authz"
 
 
 def wh_route(n):
     path, provider, max_body, tol = WEBHOOK_ROUTES[n]
-    r = p3lib.route(ENV_P6, rid(n), SVC_HOOK, path, methods=["POST"])
+    if n == 9:
+        r = p3lib.route(ENV_P6, rid(n), SVC_HOOK, path, methods=["POST"], auth="api_key", rl=KEYED_RL)
+    else:
+        r = p3lib.route(ENV_P6, rid(n), SVC_HOOK, path, methods=["POST"])
     ce = {"auth": "none", "env": ENV_P6, "route": rid(n), "wh_policy": pid(n), "wh_provider": provider}
     if provider != "github":
         ce["wh_tolerance_s"] = str(tol)
-    # §16.2 renderer output: ext_authz enabled whatever auth is, wh_* context, per-route
-    # with_request_body {max_request_bytes, pack_as_bytes: true}, allow_partial_message absent.
-    r["typed_per_filter_config"]["envoy.filters.http.ext_authz"] = {
+    # §16.2 renderer output: the main envoy.filters.http.ext_authz entry exactly as §13.4.4 (disabled
+    # for auth=none without rl_*), plus the apishield.webhook_authz entry that enables the
+    # disabled-by-default webhook filter: auth=none + wh_* context, per-route
+    # with_request_body {max_request_bytes} only (no pack_as_bytes, no allow_partial_message).
+    r["typed_per_filter_config"][WH_FILTER] = {
         "@type": EXT,
         "check_settings": {"context_extensions": ce,
-                           "with_request_body": {"max_request_bytes": max_body, "pack_as_bytes": True}}}
+                           "with_request_body": {"max_request_bytes": max_body}}}
     return r
 
 
@@ -80,6 +90,7 @@ def fragment():
     routes = [wh_route(n) for n in sorted(WEBHOOK_ROUTES)]
     routes.append(p3lib.route(ENV_P6, rid(RECEIPTS), SVC_HOOK, "/webhooks/_receipts", match="exact", methods=["GET"]))
     routes.append(p3lib.route(ENV_P6, rid(PLAIN), SVC_HOOK, "/webhooks/plain", methods=["POST"]))
+    routes.append(p3lib.route(ENV_P6, rid(RLONLY), SVC_HOOK, "/webhooks/rlonly", methods=["POST"], rl=RLONLY_RL))
     # Most specific first is not needed: the paths do not overlap.
     return {"clusters": [p3lib.cluster(SVC_HOOK, [("upstream-webhook", 8080, 100)])],
             "virtual_host": {"domains": [HOST, HOST + ":8080"], "name": "env_" + p3lib.uuid_hex(ENV_P6),
