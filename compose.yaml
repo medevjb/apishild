@@ -155,6 +155,10 @@ services:
 
   backend:
     <<: *backend-service
+    environment:
+      <<: *backend-env
+      # GATEWAY_CONTRACT §16.6: backend, horizon and scheduler only (not migrate/gateway-init)
+      APISHIELD_WEBHOOK_SECRET_KEY: ${APISHIELD_WEBHOOK_SECRET_KEY:?run make setup}
     networks: [frontend, db, cache]
     ports:
       - "${APISHIELD_BIND_ADDRESS:-127.0.0.1}:${MANAGEMENT_API_PORT:-8000}:8000"
@@ -166,6 +170,10 @@ services:
 
   horizon:
     <<: *backend-service
+    environment:
+      <<: *backend-env
+      # GATEWAY_CONTRACT §16.6: backend, horizon and scheduler only (not migrate/gateway-init)
+      APISHIELD_WEBHOOK_SECRET_KEY: ${APISHIELD_WEBHOOK_SECRET_KEY:?run make setup}
     # The only long-running writer of the Envoy files and the only client of the
     # admin socket. Re-syncs files from the DB on every start (contract §8.3).
     command: ["sh", "-c", "php artisan gateway:sync-files && exec php artisan horizon"]
@@ -185,6 +193,10 @@ services:
 
   scheduler:
     <<: *backend-service
+    environment:
+      <<: *backend-env
+      # GATEWAY_CONTRACT §16.6: backend, horizon and scheduler only (not migrate/gateway-init)
+      APISHIELD_WEBHOOK_SECRET_KEY: ${APISHIELD_WEBHOOK_SECRET_KEY:?run make setup}
     command: ["php", "artisan", "schedule:work"]
     # jwt-issuers:refresh fetches url-sourced JWKS from the internet every 15 minutes
     # (ADR-0016), so the scheduler needs egress. It gets its own non-internal network instead
@@ -271,6 +283,8 @@ services:
     read_only: true
     environment:
       APISHIELD_API_KEY_PEPPER: ${APISHIELD_API_KEY_PEPPER:?run make setup}
+      # AES-256-GCM key of the whsec:* records (GATEWAY_CONTRACT §16.6)
+      APISHIELD_WEBHOOK_SECRET_KEY: ${APISHIELD_WEBHOOK_SECRET_KEY:?run make setup}
       APISHIELD_POLICY_REDIS_ADDR: redis:6379
       APISHIELD_POLICY_REDIS_USERNAME: apishield_policy
       APISHIELD_POLICY_REDIS_PASSWORD: ${REDIS_POLICY_PASSWORD:?run make setup}
