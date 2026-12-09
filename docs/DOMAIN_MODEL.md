@@ -827,7 +827,7 @@ the backstop). Existing rows get `auth = 'none'`, `jwt_issuer_id = NULL`, `retri
 | non-deleted JWT issuers per environment (`jwt_issuers`) | 20 |
 | keys in a stored JWKS (`jwks_keys`) | 20 (also a CHECK) |
 | non-deleted policies per environment (`policies`) | 100 |
-| policies per route | 3 (one per type, enforced by UNIQUE; a second of one type → 422 `policy_type_conflict`) |
+| policies per route | 4 since Phase 6 (3 before; one per type, enforced by UNIQUE; a second of one type → 422 `policy_type_conflict`) |
 | CIDRs per ip policy list (`cidrs`) | 50 allow + 50 deny |
 | CORS origins per policy (`cors_origins`) | 20 |
 | canonical fragment size (`fragment_bytes`) | 262,144 bytes (unchanged; JWKS count toward it) |
@@ -1127,7 +1127,8 @@ Written in the same transaction as the change; `resource_type` in parentheses.
 Constraints: FK `(policy_id, environment_id, organization_id)` → `policies(id, environment_id,
 organization_id)`; FK `(environment_id, organization_id)` → environments. Indexes:
 `(policy_id, created_at DESC, id DESC)` (list sort); `(environment_id)` (resync);
-`(organization_id)`. Rows are never deleted (history); revocation is final.
+`(organization_id)`. Rows are never deleted (history); revocation is final. A `BEFORE DELETE` trigger
+raises, as on `api_keys`.
 
 Derived status: `revoked` if `revoked_at` is set, else `expired` if `expires_at ≤ now()`, else `active`.
 Active means usable at the gateway. Invariants (application, under the §6 per-environment advisory lock
@@ -1142,7 +1143,7 @@ nothing is written.
 ### 8.3 Audit actions (Phase 6 module 1)
 | Action | Resource | `after` (redacted) |
 |---|---|---|
-| `webhook_secret.created` | webhook_secret | `{id, policy_id, fingerprint, source, expires_at}` |
+| `webhook_secret.created` | webhook_secret | `{id, policy_id, fingerprint, source, expires_at, previous_secret_id, previous_expires_at}` — the last two name the previous current secret when this rotation kept it valid for a grace period, else null |
 | `webhook_secret.revoked` | webhook_secret | `{id, policy_id, fingerprint, revoked_reason}` |
 
 `policy.created/updated/deleted` cover the policy itself as before. Never in any audit row: the secret,
