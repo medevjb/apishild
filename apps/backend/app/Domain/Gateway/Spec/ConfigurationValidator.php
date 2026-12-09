@@ -275,8 +275,8 @@ final class ConfigurationValidator
             $problems[] = ['validation_failed', 'jwt_issuer_id must be null unless auth is jwt.', 'jwt_issuer_id'];
         }
 
-        if (count($route['policy_ids']) !== count(array_unique($route['policy_ids'])) || count($route['policy_ids']) > 3) {
-            $problems[] = ['validation_failed', 'policy_ids must be at most 3 distinct policies.', 'policy_ids'];
+        if (count($route['policy_ids']) !== count(array_unique($route['policy_ids'])) || count($route['policy_ids']) > 4) {
+            $problems[] = ['validation_failed', 'policy_ids must be at most 4 distinct policies.', 'policy_ids'];
         }
 
         $types = [];
@@ -384,7 +384,7 @@ final class ConfigurationValidator
     private static function policyProblems(array $policy): array
     {
         if (! in_array($policy['type'], PolicyConfig::TYPES, true)) {
-            return [new ConfigurationProblem('validation_failed', 'The policy type must be rate_limit, ip or cors.', 'policy', $policy['id'], 'type')];
+            return [new ConfigurationProblem('validation_failed', 'The policy type must be rate_limit, ip, cors or webhook_signature.', 'policy', $policy['id'], 'type')];
         }
 
         try {

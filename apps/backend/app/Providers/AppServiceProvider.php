@@ -19,6 +19,7 @@ use App\Models\Project;
 use App\Models\RequestLog;
 use App\Models\Service;
 use App\Models\User;
+use App\Models\WebhookSecret;
 use Illuminate\Auth\AuthenticationException;
 use Illuminate\Cache\RateLimiting\Limit;
 use Illuminate\Database\Eloquent\Model;
@@ -69,6 +70,7 @@ class AppServiceProvider extends ServiceProvider
         Route::bind('consumer', static fn (string $id): Consumer => Consumer::query()->visibleTo($user())->findOrFail($id));
         Route::bind('key', static fn (string $id): ApiKey => ApiKey::query()->visibleTo($user())->findOrFail($id));
         Route::bind('policy', static fn (string $id): GatewayPolicy => GatewayPolicy::query()->visibleTo($user())->findOrFail($id));
+        Route::bind('secret', static fn (string $id): WebhookSecret => WebhookSecret::query()->visibleTo($user())->findOrFail($id));
         Route::bind('issuer', static fn (string $id): JwtIssuer => JwtIssuer::query()->visibleTo($user())->findOrFail($id));
         Route::bind('audit_log', static fn (string $id): AuditLog => AuditLog::query()->visibleTo($user())->findOrFail($id));
         Route::bind('request_log', static fn (string $id): RequestLog => RequestLog::query()->visibleTo($user())->findOrFail($id));

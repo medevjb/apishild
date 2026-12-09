@@ -6,6 +6,7 @@ use App\Domain\Gateway\Reconciler\GatewayRecovery;
 use App\Domain\JwtIssuers\JwksFetchFailed;
 use App\Domain\JwtIssuers\JwtIssuerWriter;
 use App\Domain\Telemetry\TelemetryPruner;
+use App\Domain\Webhooks\WebhookSecretSync;
 use App\Jobs\ReconcileGateway;
 use App\Jobs\RecordGatewayHeartbeat;
 use App\Jobs\RecoverGateway;
@@ -80,6 +81,16 @@ Artisan::command('api-keys:resync', function (ApiKeySync $sync): int {
     return 0;
 })->purpose('Write every active API key record to Redis and delete stale apikey:* records');
 
+/*
+| Phase 6 webhook signing secrets (GATEWAY_CONTRACT §16.5): same shape as api-keys:resync.
+*/
+Artisan::command('webhook-secrets:resync', function (WebhookSecretSync $sync): int {
+    $result = $sync->resync();
+    $this->info(sprintf('Webhook secret records written: %d, stale records deleted: %d.', $result['written'], $result['deleted']));
+
+    return 0;
+})->purpose('Write every webhook signing secret record to Redis (sealed) and delete stale whsec:* records');
+
 Artisan::command('jwt-issuers:refresh', function (JwtIssuerWriter $writer): int {
     $refreshed = 0;
     $failed = 0;
@@ -139,5 +150,6 @@ Schedule::job(new RecoverGateway)->everyMinute()->name('gateway-recover');
 Schedule::job(new ReconcileGateway)->everyMinute()->name('gateway-reconcile');
 Schedule::command('idempotency:purge')->hourly();
 Schedule::command('api-keys:resync')->everyMinute()->withoutOverlapping()->name('api-keys-resync');
+Schedule::command('webhook-secrets:resync')->everyMinute()->withoutOverlapping()->name('webhook-secrets-resync');
 Schedule::command('telemetry:prune')->hourlyAt(17)->withoutOverlapping()->name('telemetry-prune');
 Schedule::command('jwt-issuers:refresh')->everyFifteenMinutes()->withoutOverlapping()->name('jwt-issuers-refresh');

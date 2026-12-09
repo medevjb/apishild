@@ -61,7 +61,7 @@ final class GatewayRules
             'prefix_rewrite' => ['sometimes', 'nullable', 'string', 'max:512', 'regex:'.RouteGrammar::REWRITE_PATTERN, 'not_regex:#(^|/)\.\.?(/|$)#'],
             'auth' => ['sometimes', 'string', 'in:none,api_key,jwt'],
             'jwt_issuer_id' => ['sometimes', 'nullable', 'string', 'max:64'],
-            'policy_ids' => ['sometimes', 'array', 'list', 'max:3'],
+            'policy_ids' => ['sometimes', 'array', 'list', 'max:4'],
             'policy_ids.*' => ['string', 'max:64', 'distinct'],
             'retries' => ['sometimes', 'nullable', 'array:num_retries,per_try_timeout_ms'],
             'retries.num_retries' => ['required_with:retries', 'integer', 'min:1', 'max:3'],

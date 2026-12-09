@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Http\Requests;
 
+use App\Domain\Policies\PolicyConfig;
 use Illuminate\Validation\Rule;
 
 final class ListPoliciesRequest extends ListRequest
@@ -25,7 +26,7 @@ final class ListPoliciesRequest extends ListRequest
 
     protected function filterRules(): array
     {
-        return ['type' => ['sometimes', 'string', Rule::in(['rate_limit', 'ip', 'cors'])]];
+        return ['type' => ['sometimes', 'string', Rule::in(PolicyConfig::TYPES)]];
     }
 
     public function type(): ?string

@@ -7,14 +7,16 @@ namespace App\Domain\Policies;
 use App\Http\Errors\ApiException;
 
 /**
- * Per-type policy config schemas (DOMAIN_MODEL §6.4, openapi RateLimitConfig,
- * IpPolicyConfig, CorsPolicyConfig). Strict JSON types (no string-to-int coercion),
+ * Per-type policy config schemas (DOMAIN_MODEL §6.4, §8.1, openapi RateLimitConfig,
+ * IpPolicyConfig, CorsPolicyConfig, WebhookSignatureConfig). Strict JSON types (no string-to-int coercion),
  * unknown members rejected. Returns the canonical stored form: arrays sorted, header
  * names lower-cased. Field paths are relative to the request body (`config.…`).
  */
 final class PolicyConfig
 {
-    public const TYPES = ['rate_limit', 'ip', 'cors'];
+    public const TYPES = ['rate_limit', 'ip', 'cors', 'webhook_signature'];
+
+    public const WEBHOOK_PROVIDERS = ['github', 'stripe', 'slack', 'standard_webhooks'];
 
     public const MAX_CIDRS = 50;
 
@@ -41,7 +43,8 @@ final class PolicyConfig
             'rate_limit' => self::rateLimit($config),
             'ip' => self::ip($config),
             'cors' => self::cors($config),
-            default => throw ApiException::fieldInvalid('type', 'The type must be rate_limit, ip or cors.'),
+            'webhook_signature' => self::webhookSignature($config),
+            default => throw ApiException::fieldInvalid('type', 'The type must be rate_limit, ip, cors or webhook_signature.'),
         };
     }
 
@@ -57,6 +60,34 @@ final class PolicyConfig
             'key_by' => self::enum($config['key_by'], ['consumer', 'ip'], 'config.key_by'),
             'requests' => self::integer($config['requests'], 1, 100000, 'config.requests'),
             'window_seconds' => self::integer($config['window_seconds'], 1, 86400, 'config.window_seconds'),
+        ];
+    }
+
+    /**
+     * `tolerance_seconds` is null for github (no signed timestamp) and 30–3600 otherwise.
+     *
+     * @param  array<mixed>  $config
+     * @return array{max_body_bytes: int, provider: string, tolerance_seconds: int|null}
+     */
+    private static function webhookSignature(array $config): array
+    {
+        self::assertMembers($config, ['provider', 'tolerance_seconds', 'max_body_bytes']);
+
+        $provider = self::enum($config['provider'], self::WEBHOOK_PROVIDERS, 'config.provider');
+        $tolerance = $config['tolerance_seconds'];
+
+        if ($provider === 'github') {
+            if ($tolerance !== null) {
+                throw ApiException::fieldInvalid('config.tolerance_seconds', 'GitHub signs no timestamp: tolerance_seconds must be null.');
+            }
+        } else {
+            $tolerance = self::integer($tolerance, 30, 3600, 'config.tolerance_seconds');
+        }
+
+        return [
+            'max_body_bytes' => self::integer($config['max_body_bytes'], 1024, 4194304, 'config.max_body_bytes'),
+            'provider' => $provider,
+            'tolerance_seconds' => $tolerance,
         ];
     }
 
