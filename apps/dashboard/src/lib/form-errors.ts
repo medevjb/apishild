@@ -1,5 +1,5 @@
 import { ApiError, cidrEntries, destinationDetails, isApiError } from "@/lib/api/errors";
-import type { DestinationReason } from "@/lib/api/types";
+import type { DestinationReason, PolicyType } from "@/lib/api/types";
 
 /**
  * Maps API 422 field errors (dot paths such as `targets.0.host`, docs/API.md §5) onto form
@@ -117,7 +117,7 @@ export function resolveRouteField(path: string): string | null {
 /**
  * Route form with Phase 3 fields. `policy_ids` errors go to the select of the policy type the
  * error code names (`rate_limit_requires_auth` → rate limit, `cors_requires_options` → CORS,
- * `policy_type_conflict` → `details.type`), otherwise to the policies group (`root.policies`).
+ * `policy_type_conflict` → `details.type`, `webhook_signature` → `policy_webhook`), otherwise to the policies group (`root.policies`).
  * `retries` (e.g. `retries_require_safe_methods`) goes to the retries switch.
  */
 export function routeFieldResolver(error: ApiError): (path: string) => string | null {
@@ -136,6 +136,7 @@ export function routeFieldResolver(error: ApiError): (path: string) => string | 
       if (error.code === "policy_type_conflict") {
         const type = error.details.type;
         if (type === "rate_limit" || type === "ip" || type === "cors") return `policy_${type}`;
+        if (type === "webhook_signature") return "policy_webhook";
       }
       return "root.policies";
     }
@@ -153,10 +154,11 @@ const POLICY_CONFIG_FIELDS: Record<string, readonly string[]> = {
   rate_limit: ["requests", "window_seconds", "key_by"],
   ip: ["allow", "deny"],
   cors: ["allow_origins", "allow_methods", "allow_headers", "expose_headers", "max_age_seconds", "allow_credentials"],
+  webhook_signature: ["provider", "tolerance_seconds", "max_body_bytes"],
 };
 
 /** Policy form of `type`: `name`, `description`, `config.X` and `config.X.N` → `X`; `config` → first field. */
-export function policyFieldResolver(type: "rate_limit" | "ip" | "cors"): (path: string) => string | null {
+export function policyFieldResolver(type: PolicyType): (path: string) => string | null {
   const fields = POLICY_CONFIG_FIELDS[type];
   return (path) => {
     if (path === "name" || path === "description") return path;
@@ -188,6 +190,7 @@ const LIMIT_TEXT: Record<string, string> = {
   cidrs: "CIDR entries",
   cors_origins: "CORS origins",
   jwks_keys: "keys in a JWKS",
+  webhook_secrets: "active signing secrets per policy",
 };
 
 /** Plain-language form-level message for a failed gateway-resource mutation. */

@@ -4905,7 +4905,8 @@ export interface operations {
                 headers: {
                     /** @description Always `no-store` (the body may contain a secret). */
                     "Cache-Control"?: "no-store";
-                    Location: components["headers"]["Location"];
+                    /** @description The policy's secret list, `/api/v1/policies/{policy}/webhook-secrets` (there is no single-secret GET). */
+                    Location?: string;
                     "X-Request-Id": components["headers"]["X-Request-Id"];
                     [name: string]: unknown;
                 };

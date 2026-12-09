@@ -8,6 +8,7 @@ import type {
   CreateConsumerRequest,
   CreateJwtIssuerRequest,
   CreatePolicyRequest,
+  CreateWebhookSecretRequest,
   RotateApiKeyRequest,
   UpdateConsumerRequest,
   UpdateJwtIssuerRequest,
@@ -310,6 +311,29 @@ export const api = {
     }),
 
   deletePolicy: (policyId: string) => apiRequest<void>(`/api/v1/policies/${enc(policyId)}`, { method: "DELETE" }),
+
+  // ------------------------------------------------------------- Phase 6: webhook signing secrets
+  listWebhookSecrets: (policyId: string, query?: QueryOf<"listWebhookSecrets">, signal?: AbortSignal) =>
+    apiRequest<ResponseBody<"listWebhookSecrets", 200>>(`/api/v1/policies/${enc(policyId)}/webhook-secrets`, {
+      query,
+      signal,
+    }),
+
+  /**
+   * Adds or rotates a signing secret. A server-generated value is in `data.secret` exactly once;
+   * a pasted value is never echoed. Callers keep both in component state only: never in the query
+   * cache (so no `useMutation` with the value as a variable), storage, URLs or logs.
+   */
+  createWebhookSecret: (policyId: string, body: CreateWebhookSecretRequest) =>
+    apiRequest<ResponseBody<"createWebhookSecret", 201>>(`/api/v1/policies/${enc(policyId)}/webhook-secrets`, {
+      method: "POST",
+      body,
+    }),
+
+  revokeWebhookSecret: (secretId: string) =>
+    apiRequest<ResponseBody<"revokeWebhookSecret", 200>>(`/api/v1/webhook-secrets/${enc(secretId)}/revoke`, {
+      method: "POST",
+    }),
 
   // ------------------------------------------------------------- Phase 3: JWT issuers
   listJwtIssuers: (environmentId: string, query?: QueryOf<"listJwtIssuers">, signal?: AbortSignal) =>

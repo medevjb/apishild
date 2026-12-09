@@ -5,7 +5,17 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ApiError } from "@/lib/api/errors";
 import { api } from "@/lib/api/endpoints";
-import { corsPolicy, ipPolicy, issuer, page, rateLimitPolicy, renderWithWorkspace, route, service } from "@/test/harness";
+import {
+  corsPolicy,
+  ipPolicy,
+  issuer,
+  page,
+  rateLimitPolicy,
+  renderWithWorkspace,
+  route,
+  service,
+  webhookPolicy,
+} from "@/test/harness";
 
 import { RouteEditor } from "./route-editor";
 
@@ -165,5 +175,70 @@ describe("RouteEditor security", () => {
     await ready();
     expect(screen.getByLabelText("IP policy")).toBeDisabled();
     expect(screen.queryByRole("button", { name: "Save changes" })).not.toBeInTheDocument();
+  });
+});
+
+describe("RouteEditor signed webhooks", () => {
+  const stripeHooks = webhookPolicy({
+    id: "p-wh-stripe",
+    name: "stripe-hooks",
+    active_secret_count: 0,
+    config: { provider: "stripe", tolerance_seconds: 300, max_body_bytes: 1_048_576 },
+  });
+
+  beforeEach(() => {
+    vi.spyOn(api, "listPolicies").mockResolvedValue(page([rateLimitPolicy(), ipPolicy(), corsPolicy(), webhookPolicy(), stripeHooks]));
+  });
+
+  it("offers signed-webhook policies and sends the chosen one in policy_ids", async () => {
+    const user = userEvent.setup();
+    const update = vi.spyOn(api, "updateRoute").mockResolvedValue({ data: route() });
+    renderWithWorkspace(<RouteEditor mode="edit" />);
+    await ready();
+    const select = screen.getByLabelText("Signed-webhook policy");
+    expect(select).toHaveValue("");
+    // DOC-01: without the policy a webhook route is plain routing, never described as verified.
+    expect(screen.getByTestId("route-webhook-status")).toHaveTextContent(/plain routing and does not check signatures/);
+    expect(screen.getByTestId("route-webhook-status")).not.toHaveTextContent(/Signature verified/);
+
+    await user.selectOptions(select, webhookPolicy().id);
+    expect(screen.getByTestId("route-webhook-status")).toHaveTextContent(/Signature verified\. Requests without a valid GitHub signature/);
+    await user.click(screen.getByRole("button", { name: "Save changes" }));
+    await waitFor(() => expect(update).toHaveBeenCalled());
+    expect(update.mock.calls[0][1]).toMatchObject({ policy_ids: [ipPolicy().id, webhookPolicy().id] });
+  });
+
+  it("keeps an attached signed-webhook policy selected", async () => {
+    vi.spyOn(api, "getRoute").mockResolvedValue({ data: route({ policy_ids: [webhookPolicy().id] }) });
+    renderWithWorkspace(<RouteEditor mode="edit" />);
+    await ready();
+    expect(screen.getByLabelText("Signed-webhook policy")).toHaveValue(webhookPolicy().id);
+  });
+
+  it("warns when the chosen policy has no active signing secret", async () => {
+    const user = userEvent.setup();
+    renderWithWorkspace(<RouteEditor mode="edit" />);
+    await ready();
+    await user.selectOptions(screen.getByLabelText("Signed-webhook policy"), stripeHooks.id);
+    expect(screen.getByRole("list", { name: "Policy problems" })).toHaveTextContent(/stripe-hooks has no active signing secret/);
+  });
+
+  it("maps 422 policy_type_conflict for two signed-webhook policies to that select", async () => {
+    const user = userEvent.setup();
+    vi.spyOn(api, "updateRoute").mockRejectedValue(
+      new ApiError({
+        status: 422,
+        code: "policy_type_conflict",
+        message: "Only one policy per type.",
+        fields: { policy_ids: ["A route can have at most one webhook_signature policy."] },
+        details: { type: "webhook_signature" },
+      }),
+    );
+    renderWithWorkspace(<RouteEditor mode="edit" />);
+    await ready();
+    await user.selectOptions(screen.getByLabelText("Signed-webhook policy"), webhookPolicy().id);
+    await user.click(screen.getByRole("button", { name: "Save changes" }));
+    expect(await screen.findByText("A route can have at most one webhook_signature policy.")).toBeInTheDocument();
+    expect(screen.getByLabelText("Signed-webhook policy")).toHaveAttribute("aria-invalid", "true");
   });
 });

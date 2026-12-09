@@ -6,6 +6,8 @@ import type {
   PolicyType,
   Propagation,
   RouteAuth,
+  WebhookProvider,
+  WebhookSecret,
 } from "@/lib/api/types";
 import type { StatusPresentation } from "@/lib/gateway-status";
 
@@ -56,9 +58,10 @@ export const POLICY_TYPE_LABELS: Record<PolicyType, string> = {
   rate_limit: "Rate limit",
   ip: "IP allow/deny",
   cors: "CORS",
+  webhook_signature: "Signed webhooks",
 };
 
-export const POLICY_TYPES: readonly PolicyType[] = ["rate_limit", "ip", "cors"] as const;
+export const POLICY_TYPES: readonly PolicyType[] = ["rate_limit", "ip", "cors", "webhook_signature"] as const;
 
 export function isPolicyType(value: unknown): value is PolicyType {
   return typeof value === "string" && (POLICY_TYPES as readonly string[]).includes(value);
@@ -83,7 +86,94 @@ export function policySummary(policy: Policy): string {
       const origins = c.allow_origins.includes("*") ? "any origin" : `${c.allow_origins.length} origin${c.allow_origins.length === 1 ? "" : "s"}`;
       return `${origins}, ${c.allow_methods.join(" ")}${c.allow_credentials ? ", credentials" : ""}`;
     }
+    case "webhook_signature": {
+      const c = policy.config;
+      const replay = c.tolerance_seconds === null ? "no replay protection" : `±${c.tolerance_seconds} s window`;
+      return `${WEBHOOK_PROVIDER_LABELS[c.provider]}, ${replay}, body up to ${formatBytes(c.max_body_bytes)}`;
+    }
   }
+}
+
+// ------------------------------------------------------------------ Phase 6: signed webhooks (ADR-0019)
+
+export const WEBHOOK_PROVIDERS: readonly WebhookProvider[] = ["github", "stripe", "slack", "standard_webhooks"] as const;
+
+export const WEBHOOK_PROVIDER_LABELS: Record<WebhookProvider, string> = {
+  github: "GitHub",
+  stripe: "Stripe",
+  slack: "Slack",
+  standard_webhooks: "Standard Webhooks",
+};
+
+/** Headers each provider signs with (docs/openapi.yaml `WebhookProvider`). */
+export const WEBHOOK_PROVIDER_HEADERS: Record<WebhookProvider, string> = {
+  github: "X-Hub-Signature-256",
+  stripe: "Stripe-Signature",
+  slack: "X-Slack-Signature and X-Slack-Request-Timestamp",
+  standard_webhooks: "webhook-id, webhook-timestamp and webhook-signature",
+};
+
+/** GitHub signs no timestamp, so its policies have no timestamp window and no replay protection. */
+export function providerSignsTimestamp(provider: WebhookProvider): boolean {
+  return provider !== "github";
+}
+
+/** Only these providers let APIShield generate the secret; Stripe and Slack issue their own. */
+export function providerCanGenerate(provider: WebhookProvider): boolean {
+  return provider === "github" || provider === "standard_webhooks";
+}
+
+/** 1024 → "1 KiB", 1048576 → "1 MiB", 1500 → "1.46 KiB". */
+export function formatBytes(bytes: number): string {
+  if (!Number.isFinite(bytes)) return "";
+  const units: [string, number][] = [
+    ["MiB", 1024 * 1024],
+    ["KiB", 1024],
+  ];
+  for (const [unit, size] of units) {
+    if (bytes >= size) {
+      const value = bytes / size;
+      return `${Number.isInteger(value) ? value : Number(value.toFixed(2))} ${unit}`;
+    }
+  }
+  return `${bytes} bytes`;
+}
+
+export function webhookSecretStatusPresentation(
+  secret: Pick<WebhookSecret, "status" | "expires_at" | "revoked_reason">,
+): StatusPresentation {
+  if (secret.status === "revoked") {
+    return {
+      label: "Revoked",
+      tone: "danger",
+      icon: "x",
+      description:
+        secret.revoked_reason === "rotated"
+          ? "Replaced by a newer secret. Signatures made with it are rejected."
+          : secret.revoked_reason === "policy_deleted"
+            ? "Revoked because its policy was deleted."
+            : "Revoked. Signatures made with it are rejected.",
+    };
+  }
+  if (secret.status === "expired") {
+    return { label: "Expired", tone: "neutral", icon: "minus", description: "Its grace period ended. Signatures made with it are rejected." };
+  }
+  if (secret.expires_at) {
+    return { label: "Active, grace period", tone: "warning", icon: "clock", description: "Still accepted until its expiry, then rejected." };
+  }
+  return { label: "Active", tone: "success", icon: "check", description: "Signatures made with it are accepted." };
+}
+
+/** Plain-language runtime propagation state of a signing secret change (docs/openapi.yaml `ApiKeyMutationMeta`). */
+export function webhookPropagationText(propagation: Propagation, action: "create" | "revoke"): string {
+  if (propagation === "synced") {
+    return action === "revoke"
+      ? "Propagated: the gateway rejects signatures made with this secret within about 5 seconds."
+      : "Propagated: the gateway accepts signatures made with the new secret now.";
+  }
+  return action === "revoke"
+    ? "Propagation pending: the gateway's secret store was not updated yet. A retrying job will apply the revoke; until then the gateway may still accept this secret."
+    : "Propagation pending: the gateway's secret store was not updated yet. A retrying job will apply it; until then the gateway may reject deliveries signed with the new secret.";
 }
 
 export function formatWindow(seconds: number): string {

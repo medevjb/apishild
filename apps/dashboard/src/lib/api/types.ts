@@ -71,6 +71,14 @@ export type RateLimitConfig = Schemas["RateLimitConfig"];
 export type IpPolicyConfig = Schemas["IpPolicyConfig"];
 export type CorsPolicyConfig = Schemas["CorsPolicyConfig"];
 export type CorsMethod = CorsPolicyConfig["allow_methods"][number];
+// Phase 6 module 1: webhook signing (ADR-0019)
+export type WebhookSignaturePolicy = Schemas["WebhookSignaturePolicy"];
+export type WebhookSignatureConfig = Schemas["WebhookSignatureConfig"];
+export type WebhookProvider = Schemas["WebhookProvider"];
+export type WebhookSecret = Schemas["WebhookSecret"];
+export type WebhookSecretWithValue = Schemas["WebhookSecretWithValue"];
+export type WebhookSecretStatus = Schemas["WebhookSecretStatus"];
+export type CreateWebhookSecretRequest = Schemas["CreateWebhookSecretRequest"];
 export type CreatePolicyRequest = Schemas["CreatePolicyRequest"];
 export type UpdatePolicyRequest = Schemas["UpdatePolicyRequest"];
 export type JwtIssuer = Schemas["JwtIssuer"];

@@ -1,7 +1,7 @@
 "use client";
 
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { PlusIcon, SearchIcon } from "lucide-react";
+import { PlusIcon, SearchIcon, TriangleAlertIcon } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
@@ -115,7 +115,15 @@ function PoliciesList({ environment }: { environment: Environment }) {
     helper.display({
       id: "summary",
       header: "Settings",
-      cell: (info) => <span className="text-text-muted">{policySummary(info.row.original)}</span>,
+      cell: (info) => {
+        const policy = info.row.original;
+        return (
+          <span className="flex flex-col gap-0.5">
+            <span className="text-text-muted">{policySummary(policy)}</span>
+            {policy.type === "webhook_signature" ? <ActiveSecrets count={policy.active_secret_count} /> : null}
+          </span>
+        );
+      },
     }),
     helper.accessor("route_count", {
       header: "Routes",
@@ -167,8 +175,8 @@ function PoliciesList({ environment }: { environment: Environment }) {
         title="Policies"
         description={
           <>
-            Rate limits, IP allow/deny lists and CORS rules in <EnvironmentName environment={environment} />. Attach them to
-            routes in the route editor; they apply when you publish.
+            Rate limits, IP allow/deny lists, CORS rules and signed-webhook checks in <EnvironmentName environment={environment} />.
+            Attach them to routes in the route editor; they apply when you publish.
           </>
         }
         actions={canManage ? newButton() : null}
@@ -226,7 +234,7 @@ function PoliciesList({ environment }: { environment: Environment }) {
         ) : (
           <EmptyState
             title="No policies yet."
-            description="Create a rate limit, IP allow/deny list or CORS policy, then attach it to routes."
+            description="Create a rate limit, IP allow/deny list, CORS or signed-webhook policy, then attach it to routes."
             action={canManage ? newButton("sm") : undefined}
           />
         )
@@ -270,5 +278,22 @@ function PoliciesList({ environment }: { environment: Environment }) {
         onConfirm={() => deleting && remove.mutate(deleting)}
       />
     </>
+  );
+}
+
+/** `active_secret_count` of a signed-webhook policy; 0 is a warning, because every delivery is then rejected. */
+function ActiveSecrets({ count }: { count: number }) {
+  if (count === 0) {
+    return (
+      <span className="flex items-start gap-1 text-xs text-warning" data-testid="policy-no-secret-warning">
+        <TriangleAlertIcon className="mt-px size-3.5 shrink-0" aria-hidden />
+        <span>No active signing secret: every delivery to attached routes is rejected.</span>
+      </span>
+    );
+  }
+  return (
+    <span className="text-xs text-text-muted">
+      {count} active signing secret{count === 1 ? "" : "s"}
+    </span>
   );
 }

@@ -19,7 +19,8 @@ import { queryKeys } from "@/lib/queries";
 import { canManageSecurity, manageSecurityHint } from "@/lib/rbac";
 import { isPolicyType, POLICY_TYPE_LABELS, POLICY_TYPES } from "@/lib/security";
 
-import { CorsPolicyForm, IpPolicyForm, RateLimitPolicyForm } from "./policy-forms";
+import { CorsPolicyForm, IpPolicyForm, RateLimitPolicyForm, WebhookSignaturePolicyForm } from "./policy-forms";
+import { NoActiveSecretWarning, WebhookSecretsPanel } from "./webhook-secrets-panel";
 
 /** `/policies/new` and `/policies/{id}`: full-page policy editor (DESIGN_SYSTEM: complex config on a page). */
 export function PolicyEditor({ mode }: { mode: "create" | "edit" }) {
@@ -55,6 +56,7 @@ const TYPE_DESCRIPTIONS: Record<PolicyType, string> = {
   rate_limit: "Limit requests per consumer or per client IP in a fixed time window (429 when exceeded).",
   ip: "Allow or deny client addresses by CIDR (403 when blocked).",
   cors: "Answer browser preflights and set CORS headers for exact origins.",
+  webhook_signature: "Reject inbound webhooks without a valid GitHub, Stripe, Slack or Standard Webhooks signature (401).",
 };
 
 function NewPolicy({ environment }: { environment: Environment }) {
@@ -82,7 +84,7 @@ function NewPolicy({ environment }: { environment: Environment }) {
           <fieldset className="max-w-3xl space-y-2">
             <legend className="text-sm font-medium">Type</legend>
             <p className="text-xs text-text-muted">The type cannot be changed after the policy is created.</p>
-            <div className="grid gap-2 sm:grid-cols-3">
+            <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-4">
               {POLICY_TYPES.map((t) => (
                 <label key={t} className="flex items-start gap-2 rounded-md border p-3 text-sm has-[:checked]:border-primary">
                   <input
@@ -161,7 +163,9 @@ function ExistingPolicy({ environment, policyId }: { environment: Environment; p
         }
       />
       {!canManageSecurity(role) ? <p className="text-sm text-text-muted">{manageSecurityHint(role, "change policies")}</p> : null}
+      {p.type === "webhook_signature" && p.active_secret_count === 0 ? <NoActiveSecretWarning className="max-w-3xl" /> : null}
       <PolicyForm key={`${p.id}-${p.version}`} type={p.type} environment={environment} policy={p} />
+      {p.type === "webhook_signature" ? <WebhookSecretsPanel policy={p} /> : null}
     </>
   );
 }
@@ -175,5 +179,7 @@ function PolicyForm({ type, environment, policy }: { type: PolicyType; environme
       return <IpPolicyForm {...props} policy={policy?.type === "ip" ? policy : undefined} />;
     case "cors":
       return <CorsPolicyForm {...props} policy={policy?.type === "cors" ? policy : undefined} />;
+    case "webhook_signature":
+      return <WebhookSignaturePolicyForm {...props} policy={policy?.type === "webhook_signature" ? policy : undefined} />;
   }
 }

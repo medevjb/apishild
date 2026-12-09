@@ -24,6 +24,7 @@ final class LoginUser
     public function __construct(
         private readonly AuthManager $auth,
         private readonly RateLimiter $limiter,
+        private readonly AtomicLoginCounter $counter,
         private readonly ConnectionInterface $db,
         private readonly AuditLogger $audit,
     ) {}
@@ -39,7 +40,7 @@ final class LoginUser
         $retryAfter = 0;
 
         foreach ($buckets as [$key, $maxAttempts, $decay]) {
-            if ($this->limiter->hit($key, $decay) > $maxAttempts) {
+            if ($this->counter->hit($key, $decay) > $maxAttempts) {
                 $retryAfter = max($retryAfter, $this->limiter->availableIn($key));
             }
         }

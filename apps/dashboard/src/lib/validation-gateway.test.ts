@@ -66,6 +66,7 @@ const route = {
   policy_rate_limit: "",
   policy_ip: "",
   policy_cors: "",
+  policy_webhook: "",
   retries_enabled: false,
   num_retries: 2,
   per_try_timeout_ms: 2000,

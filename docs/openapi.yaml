@@ -2222,7 +2222,9 @@ paths:
                 type: string
                 const: no-store
             Location:
-              $ref: '#/components/headers/Location'
+              description: The policy's secret list, `/api/v1/policies/{policy}/webhook-secrets` (there is no single-secret GET).
+              schema:
+                type: string
             X-Request-Id:
               $ref: '#/components/headers/X-Request-Id'
           content:
@@ -4597,7 +4599,7 @@ components:
           maximum: 60000
     PolicyIdList:
       type: array
-      maxItems: 3
+      maxItems: 4
       uniqueItems: true
       description: |
         Policies attached to the route, at most one per type (422 `policy_type_conflict`). Each must

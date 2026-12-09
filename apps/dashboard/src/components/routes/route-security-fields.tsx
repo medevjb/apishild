@@ -11,7 +11,7 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import type { JwtIssuer, Policy, PolicyType, RouteAuth } from "@/lib/api/types";
-import { POLICY_TYPE_LABELS, policySummary } from "@/lib/security";
+import { POLICY_TYPE_LABELS, policySummary, WEBHOOK_PROVIDER_LABELS } from "@/lib/security";
 import { RETRY_LIMITS, type RouteFormValues } from "@/lib/validation";
 
 const AUTH_OPTIONS: { value: RouteAuth; label: string; description: string }[] = [
@@ -28,15 +28,21 @@ const AUTH_OPTIONS: { value: RouteAuth; label: string; description: string }[] =
   },
 ];
 
-const POLICY_FIELDS: { type: PolicyType; field: "policy_rate_limit" | "policy_ip" | "policy_cors"; label: string }[] = [
+const POLICY_FIELDS: {
+  type: PolicyType;
+  field: "policy_rate_limit" | "policy_ip" | "policy_cors" | "policy_webhook";
+  label: string;
+}[] = [
   { type: "ip", field: "policy_ip", label: "IP policy" },
   { type: "cors", field: "policy_cors", label: "CORS policy" },
+  { type: "webhook_signature", field: "policy_webhook", label: "Signed-webhook policy" },
   { type: "rate_limit", field: "policy_rate_limit", label: "Rate limit policy" },
 ];
 
 /**
  * Authentication, policy attachments (one per type) and retries for the route editor
- * (docs/openapi.yaml 0.3.0 `Route.auth`, `jwt_issuer_id`, `policy_ids`, `retries`).
+ * (docs/openapi.yaml 0.3.0 `Route.auth`, `jwt_issuer_id`, `policy_ids`, `retries`; 0.5.0 adds
+ * `webhook_signature` policies).
  */
 export function RouteSecurityFields({
   id,
@@ -66,7 +72,8 @@ export function RouteSecurityFields({
     register,
     formState: { errors },
   } = form;
-  const [auth, retriesEnabled] = useWatch({ control, name: ["auth", "retries_enabled"] });
+  const [auth, retriesEnabled, webhookId] = useWatch({ control, name: ["auth", "retries_enabled", "policy_webhook"] });
+  const webhookPolicy = policies.find((p) => p.id === webhookId);
   const policiesError = errors.root?.policies?.message;
 
   return (
@@ -127,12 +134,13 @@ export function RouteSecurityFields({
         <legend className="text-sm font-medium">Policies</legend>
         <p id={`${id}-policies-hint`} className="text-xs text-text-muted">
           At most one policy of each type. The gateway applies them in this order: IP allow/deny, then CORS, then
-          authentication, then the rate limit. Policies are configuration: they apply on the next publish.{" "}
+          authentication, then the signed-webhook check, then the rate limit. Policies are configuration: they apply on the
+          next publish.{" "}
           <Link href="/policies" className="underline underline-offset-4">
             Manage policies
           </Link>
         </p>
-        <div className="grid gap-3 sm:grid-cols-3">
+        <div className="grid gap-3 sm:grid-cols-2">
           {POLICY_FIELDS.map(({ type, field, label }) => {
             const options = policies.filter((p) => p.type === type);
             const error = errors[field]?.message;
@@ -150,6 +158,20 @@ export function RouteSecurityFields({
             );
           })}
         </div>
+        <p data-testid="route-webhook-status" className="text-xs text-text-muted">
+          {webhookPolicy?.type === "webhook_signature" ? (
+            <>
+              <strong className="text-foreground">Signature verified.</strong> Requests without a valid{" "}
+              {WEBHOOK_PROVIDER_LABELS[webhookPolicy.config.provider]} signature are rejected with 401 and never reach the
+              upstream.
+            </>
+          ) : (
+            <>
+              No signed-webhook policy: if this route receives webhooks, it is plain routing and does not check signatures.
+              Anyone who knows the URL can post to the upstream.
+            </>
+          )}
+        </p>
         {keptPolicyCount > 0 ? (
           <p className="text-xs text-text-muted">
             {keptPolicyCount} attached polic{keptPolicyCount === 1 ? "y is" : "ies are"} not in the list and will be kept.
@@ -266,6 +288,7 @@ export function SecuritySummary({
       <RouteSecurityBadges auth={auth} issuerName={issuerName} policies={policies} />
       <p className="text-xs text-text-muted">
         {policies.length === 0 ? "No policies attached." : policies.map((p) => `${POLICY_TYPE_LABELS[p.type]}: ${p.name}`).join(" · ")}
+        {policies.some((p) => p.type === "webhook_signature") ? " · Signature verified" : ""}
         {retries ? " · Retries on" : ""}
       </p>
     </div>
