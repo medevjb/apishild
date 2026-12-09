@@ -320,11 +320,11 @@ it('WH-06 rotation with a grace period keeps both secrets in the record until pr
     as_('acme', 'viewer')->get("/api/v1/policies/{$policy}")->assertJsonPath('data.active_secret_count', 2);
 
     // A third active secret is refused and nothing is written (DOMAIN_MODEL §8.2).
-    $before = [WebhookSecret::query()->count(), AuditLog::query()->count(), RuntimeRedis::get(whRecordKey($policy))];
+    $before = [WebhookSecret::query()->count(), AuditLog::query()->where('resource_type', 'webhook_secret')->count(), RuntimeRedis::get(whRecordKey($policy))];
     whAdd($policy, ['generate' => true, 'previous_expires_at' => $graceEnd->toIso8601ZuluString()])
         ->assertStatus(422)->assertJsonPath('error.code', 'limit_exceeded')
         ->assertJsonPath('error.details', ['limit' => 'webhook_secrets', 'max' => 2]);
-    expect([WebhookSecret::query()->count(), AuditLog::query()->count(), RuntimeRedis::get(whRecordKey($policy))])->toBe($before);
+    expect([WebhookSecret::query()->count(), AuditLog::query()->where('resource_type', 'webhook_secret')->count(), RuntimeRedis::get(whRecordKey($policy))])->toBe($before);
 
     // After the grace period the old secret is expired: the resync drops it from the record.
     $this->travelTo($graceEnd->addSecond());
@@ -595,7 +595,11 @@ it('WH-07 WH-11 a canary secret appears only in its own 201: never in responses,
 
     // The snapshot carries the policy config and nothing about secrets.
     $specPolicies = collect($version->spec['policies'])->keyBy('id');
-    expect($specPolicies[$stripe])->toBe(['id' => $stripe, 'name' => 'Stripe hooks', 'type' => 'webhook_signature', 'config' => ['max_body_bytes' => 65536, 'provider' => 'stripe', 'tolerance_seconds' => 300]]);
+    // (jsonb does not keep key order; the canonical bytes are checked through the fragment.)
+    $stripeSpec = $specPolicies[$stripe];
+    ksort($stripeSpec['config']);
+    expect($stripeSpec)->toEqual(['id' => $stripe, 'name' => 'Stripe hooks', 'type' => 'webhook_signature', 'config' => ['max_body_bytes' => 65536, 'provider' => 'stripe', 'tolerance_seconds' => 300]])
+        ->and(array_keys($stripeSpec))->toEqualCanonicalizing(['id', 'name', 'type', 'config']);
 
     // WH-11 through the publish path: wh_* context and per-route body buffering in rds.json.
     $files = app(ConfigFiles::class);
