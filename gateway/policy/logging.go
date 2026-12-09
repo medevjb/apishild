@@ -12,7 +12,8 @@ import (
 //
 // Never logged: the raw key, any header value, the digest, the pepper, JWT
 // claims or payload, client IP addresses, the Redis record body, the Redis
-// password. Only fields whose values were validated against a fixed grammar
+// password, webhook signature headers, the request body, webhook secrets,
+// MACs and the replay key (§16.7). Only fields whose values were validated against a fixed grammar
 // (UUIDs, enums, the 8-char key prefix) are written.
 
 type logger struct {
@@ -40,6 +41,7 @@ type decisionLine struct {
 	KeyPrefix    string `json:"key_prefix,omitempty"`
 	ConsumerID   string `json:"consumer_id,omitempty"`
 	IdentityKind string `json:"identity_kind,omitempty"`
+	WhProvider   string `json:"wh_provider,omitempty"`
 	DurationUS   int64  `json:"duration_us"`
 }
 

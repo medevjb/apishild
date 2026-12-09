@@ -287,6 +287,27 @@
                             },
                             {
                               "exact": "x-request-id"
+                            },
+                            {
+                              "exact": "x-hub-signature-256"
+                            },
+                            {
+                              "exact": "stripe-signature"
+                            },
+                            {
+                              "exact": "x-slack-signature"
+                            },
+                            {
+                              "exact": "x-slack-request-timestamp"
+                            },
+                            {
+                              "exact": "webhook-id"
+                            },
+                            {
+                              "exact": "webhook-timestamp"
+                            },
+                            {
+                              "exact": "webhook-signature"
                             }
                           ]
                         },

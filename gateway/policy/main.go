@@ -1,7 +1,7 @@
 // Command apishield-policy is the APIShield policy service: an Envoy
 // ext_authz gRPC server (envoy.service.auth.v3.Authorization) on a unix
-// socket, deciding API key and rate-limit checks from Redis
-// (GATEWAY_CONTRACT §13.5-§13.9, ADR-0016).
+// socket, deciding API key, webhook signature and rate-limit checks from Redis
+// (GATEWAY_CONTRACT §13.5-§13.9, §16; ADR-0016, ADR-0019).
 //
 // Usage:
 //
@@ -31,6 +31,14 @@ import (
 )
 
 const drainTimeout = 5 * time.Second
+
+// maxRecvMsgSize: a webhook route buffers up to 4 MiB of body into the Check
+// (max_body_bytes ≤ 4194304), plus headers and context (GATEWAY_CONTRACT §16.1).
+const maxRecvMsgSize = 4259840 // 4 MiB + 64 KiB
+
+func newGRPCServer() *grpc.Server {
+	return grpc.NewServer(grpc.MaxRecvMsgSize(maxRecvMsgSize))
+}
 
 func main() {
 	if len(os.Args) > 1 {
@@ -113,10 +121,11 @@ func serve(lookup func(string) (string, bool), stdout io.Writer) int {
 		return 1
 	}
 
-	srv := grpc.NewServer()
+	srv := newGRPCServer()
 	authv3.RegisterAuthorizationServer(srv, &authorizer{
 		store:        newRedisStore(rdb),
 		pepper:       cfg.pepper,
+		webhookKey:   cfg.webhookKey,
 		redisTimeout: cfg.redisTimeout,
 		now:          time.Now,
 		log:          log,

@@ -11,7 +11,7 @@ import (
 	"time"
 )
 
-// Configuration (GATEWAY_CONTRACT §13.6.1). Every invalid value is a startup
+// Configuration (GATEWAY_CONTRACT §13.6.1, §16.6). Every invalid value is a startup
 // error: the service refuses to start rather than fall back to a default that
 // could weaken a decision. Error messages never contain secret values.
 
@@ -39,6 +39,7 @@ var logLevels = map[string]logLevel{"debug": levelDebug, "info": levelInfo, "war
 type config struct {
 	socket       string
 	pepper       []byte
+	webhookKey   []byte // APISHIELD_WEBHOOK_SECRET_KEY, 32 bytes (GATEWAY_CONTRACT §16.6)
 	redisAddr    string
 	redisUser    string
 	redisPass    string
@@ -93,6 +94,15 @@ func loadConfig(lookup func(string) (string, bool)) (*config, error) {
 	if c.redisPass == "" {
 		return nil, errors.New("APISHIELD_POLICY_REDIS_PASSWORD is required (refusing to start)")
 	}
+
+	// §16.6: the AES-256-GCM key of the whsec:* records. Same format as the
+	// pepper (64 lower-case hex = 32 bytes). Checked after the Redis password
+	// so the existing startup errors keep their order.
+	wk := get("APISHIELD_WEBHOOK_SECRET_KEY", "")
+	if !pepperRE.MatchString(wk) {
+		return nil, errors.New("APISHIELD_WEBHOOK_SECRET_KEY must be exactly 64 lower-case hex characters (refusing to start)")
+	}
+	c.webhookKey, _ = hex.DecodeString(wk)
 
 	ms, err := intIn(get("APISHIELD_POLICY_REDIS_TIMEOUT_MS", strconv.Itoa(defaultRedisTimeout)), 1, 1000)
 	if err != nil {

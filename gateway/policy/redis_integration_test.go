@@ -1,13 +1,13 @@
 //go:build redisintegration
 
-// Real-Redis tests (RL-U-02, PS-08). Not compiled by the plain `go test`
+// Real-Redis tests (RL-U-02, PS-08, WH replay marker). Not compiled by the plain `go test`
 // (build tag), so they are never skipped: the gateway smoke builds this test
 // binary into the `redistest` image target and runs it on the smoke stack's
 // `cache` network against the real Redis with the contract ACL
 // (gateway/envoy/ci/smoke.sh). Configuration comes from:
 //
 //	APISHIELD_TEST_REDIS_ADDR            host:port
-//	APISHIELD_TEST_REDIS_POLICY_PASSWORD password of apishield_policy (contract ACL line)
+//	APISHIELD_TEST_REDIS_POLICY_PASSWORD password of apishield_policy (contract ACL line, §16.6)
 //	APISHIELD_TEST_REDIS_MIN_PASSWORD    password of apishield_policy_min (same line minus +hello +client|setinfo)
 //	APISHIELD_TEST_REDIS_ADMIN_USER      admin user (plays Laravel's runtime connection)
 //	APISHIELD_TEST_REDIS_ADMIN_PASSWORD
@@ -153,6 +153,17 @@ func TestPS08ACL(t *testing.T) {
 	if err := admin.Set(ctx, "apikey:acltest:x", "v", time.Minute).Err(); err != nil {
 		t.Fatal(err)
 	}
+	if err := admin.Set(ctx, "whsec:acltest:x", "w", time.Minute).Err(); err != nil {
+		t.Fatal(err)
+	}
+	if v, err := c.Get(ctx, "whsec:acltest:x").Result(); err != nil || v != "w" {
+		t.Fatalf("GET whsec:* as apishield_policy: %q %v", v, err)
+	}
+	// §16.6: the replay marker is the one write the policy user may do with SET.
+	wr := fmt.Sprintf("whreplay:acltest:%d", time.Now().UnixNano())
+	if v, err := c.Do(ctx, "set", wr, "1", "NX", "PX", 1000).Result(); err != nil || v != "OK" {
+		t.Fatalf("SET whreplay:x 1 NX PX 1000 as apishield_policy: %v %v", v, err)
+	}
 	if v, err := c.Get(ctx, "apikey:acltest:x").Result(); err != nil || v != "v" {
 		t.Fatalf("GET apikey:* as apishield_policy: %q %v", v, err)
 	}
@@ -169,7 +180,10 @@ func TestPS08ACL(t *testing.T) {
 		"CONFIG GET":   func() error { return c.ConfigGet(ctx, "maxmemory").Err() },
 		"FLUSHALL":     func() error { return c.FlushAll(ctx).Err() },
 		"GET other:x":  func() error { return c.Get(ctx, "other:x").Err() },
-		"SET rl:x":     func() error { return c.Set(ctx, "rl:x", "1", 0).Err() },
+		"SET other:x":  func() error { return c.Set(ctx, "other:x", "1", 0).Err() },
+		"SET whsec:x":  func() error { return c.Set(ctx, "whsec:acltest:x", "evil", 0).Err() },
+		"DEL whsec:x":  func() error { return c.Del(ctx, "whsec:acltest:x").Err() },
+		"DEL whreplay": func() error { return c.Del(ctx, wr).Err() },
 		"EVAL write apikey": func() error {
 			return c.Eval(ctx, "return redis.call('SET', KEYS[1], 'evil')", []string{"apikey:acltest:x"}).Err()
 		},
@@ -189,8 +203,17 @@ func TestPS08ACL(t *testing.T) {
 	if v := admin.Get(ctx, "apikey:acltest:x").Val(); v != "v" {
 		t.Fatalf("record modified through the policy user: %q", v)
 	}
-	fmt.Println("RESULT ps08-acl: GET apikey:*, PING and the rate-limit script (EVALSHA/EVAL with INCR/PEXPIRE/PTTL) work; " +
-		strings.Join(names, ", ") + " -> NOPERM")
+	if v := admin.Get(ctx, "whsec:acltest:x").Val(); v != "w" {
+		t.Fatalf("webhook record modified through the policy user: %q", v)
+	}
+	// Recorded, not asserted: §16.6 grants +set with write access to ~rl:*,
+	// so SET on a counter key is now permitted (it was NOPERM before Phase 6).
+	rlSet := "OK"
+	if err := c.Set(ctx, uniqueKey("aclset"), "1", time.Second).Err(); err != nil {
+		rlSet = err.Error()
+	}
+	fmt.Println("RESULT ps08-acl: GET apikey:*, GET whsec:*, PING, the rate-limit script (EVALSHA/EVAL with INCR/PEXPIRE/PTTL) and SET whreplay:x 1 NX PX 1000 work; " +
+		strings.Join(names, ", ") + " -> NOPERM; SET rl:x (now permitted by +set ~rl:*) -> " + rlSet)
 }
 
 // PS-08 [CI]: are +hello / +client|setinfo needed? The same ACL minus those
@@ -209,4 +232,28 @@ func TestPS08HelloSetinfoNeeded(t *testing.T) {
 		verdict = fmt.Sprintf("NEEDED (without them: ping=%v hit=%v get=%v)", pingErr, hitErr, getErr)
 	}
 	fmt.Println("RESULT ps08-hello-setinfo: +hello/+client|setinfo " + verdict)
+}
+
+// §16.7 W10/W11 against the real Redis through the production store: the
+// first SET NX PX wins, a second one returns "existed", and PX is applied.
+func TestWHReplaySetNX(t *testing.T) {
+	ctx := context.Background()
+	s := newRedisStore(policyClient(t, "apishield_policy", mustEnv(t, "APISHIELD_TEST_REDIS_POLICY_PASSWORD"), time.Second, 4))
+	admin := adminClient(t)
+	k := fmt.Sprintf("whreplay:v1:test:%d", time.Now().UnixNano())
+	set, err := s.SetNX(ctx, k, 60_000)
+	if err != nil || !set {
+		t.Fatalf("first SET NX: set=%v err=%v", set, err)
+	}
+	set, err = s.SetNX(ctx, k, 60_000)
+	if err != nil || set {
+		t.Fatalf("second SET NX: set=%v err=%v (want existed)", set, err)
+	}
+	if pttl := admin.PTTL(ctx, k).Val(); pttl <= 59*time.Second || pttl > 60*time.Second {
+		t.Fatalf("PTTL %v, want ~60 s", pttl)
+	}
+	if v := admin.Get(ctx, k).Val(); v != "1" {
+		t.Fatalf("value %q", v)
+	}
+	fmt.Println("RESULT wh-replay-setnx: SET whreplay:… 1 NX PX 60000 -> OK, repeat -> nil (existed), PTTL ~60 s")
 }
