@@ -692,7 +692,7 @@ grep -E '^(=== RUN|--- |RESULT|PASS|FAIL|ok)' "$WORK/redistest.log" || true
 for t in TestRLU02FirstHitSetsTTL TestRLU02RepairsLostTTL TestRLU02ConcurrentExactCounts TestRLU02NoScriptFallback TestPS08ACL TestPS08HelloSetinfoNeeded TestWHReplaySetNX; do
   grep -q -- "--- PASS: $t " "$WORK/redistest.log" || fail "$t did not pass"
 done
-pass "RL-U-02: PTTL set on first hit, lost TTL repaired, 1,000 concurrent EVALSHA -> counts 1..1000 exactly once, NOSCRIPT -> EVAL; PS-08: §16.6 ACL allows GET apikey:*/whsec:*, the script, PING and SET whreplay:* NX PX; forbidden calls (incl. SET whsec:x, SET apikey:x) -> NOPERM; WH replay SET NX PX against the real Redis"
+pass "RL-U-02: PTTL set on first hit, lost TTL repaired, 1,000 concurrent EVALSHA -> counts 1..1000 exactly once, NOSCRIPT -> EVAL; PS-08: §16.6 ACL allows GET apikey:*/whsec:*, the script, PING and SET whreplay:* NX PX; forbidden calls (incl. SET whsec:x, SET apikey:x, SET rl:x) -> NOPERM; WH replay SET NX PX against the real Redis"
 
 echo "== PS-05: policy-service log canary (whole run, debug level)"
 policy_logs > "$WORK/policy.log"

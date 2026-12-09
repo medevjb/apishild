@@ -188,6 +188,9 @@ func TestPS08ACL(t *testing.T) {
 			return c.Eval(ctx, "return redis.call('SET', KEYS[1], 'evil')", []string{"apikey:acltest:x"}).Err()
 		},
 		"INCR apikey:x": func() error { return c.Incr(ctx, "apikey:acltest:x").Err() },
+		"SET rl:x": func() error {
+			return c.Set(ctx, uniqueKey("aclset"), "1", time.Second).Err()
+		},
 	}
 	names := make([]string, 0, len(forbidden))
 	for n := range forbidden {
@@ -206,14 +209,8 @@ func TestPS08ACL(t *testing.T) {
 	if v := admin.Get(ctx, "whsec:acltest:x").Val(); v != "w" {
 		t.Fatalf("webhook record modified through the policy user: %q", v)
 	}
-	// Recorded, not asserted: §16.6 grants +set with write access to ~rl:*,
-	// so SET on a counter key is now permitted (it was NOPERM before Phase 6).
-	rlSet := "OK"
-	if err := c.Set(ctx, uniqueKey("aclset"), "1", time.Second).Err(); err != nil {
-		rlSet = err.Error()
-	}
 	fmt.Println("RESULT ps08-acl: GET apikey:*, GET whsec:*, PING, the rate-limit script (EVALSHA/EVAL with INCR/PEXPIRE/PTTL) and SET whreplay:x 1 NX PX 1000 work; " +
-		strings.Join(names, ", ") + " -> NOPERM; SET rl:x (now permitted by +set ~rl:*) -> " + rlSet)
+		strings.Join(names, ", ") + " -> NOPERM")
 }
 
 // PS-08 [CI]: are +hello / +client|setinfo needed? The same ACL minus those

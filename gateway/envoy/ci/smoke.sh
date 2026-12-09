@@ -46,8 +46,8 @@ shapw() { printf '%s' "$1" | sha256sum | cut -d' ' -f1; }
 {
   echo "user default off"
   echo "user smoke_admin on #$(shapw "$ADMIN_PW") ~* &* +@all"
-  echo "user apishield_policy on #$(shapw "$POLICY_PW") resetkeys %R~apikey:* %R~whsec:* ~rl:* ~whreplay:* resetchannels -@all +get +set +eval +evalsha +incr +pexpire +pttl +ping +hello +client|setinfo"
-  echo "user apishield_policy_min on #$(shapw "$MIN_PW") resetkeys %R~apikey:* %R~whsec:* ~rl:* ~whreplay:* resetchannels -@all +get +set +eval +evalsha +incr +pexpire +pttl +ping"
+  echo "user apishield_policy on #$(shapw "$POLICY_PW") resetkeys %R~apikey:* %R~whsec:* ~rl:* resetchannels -@all +get +eval +evalsha +incr +pexpire +pttl +ping +hello +client|setinfo (~whreplay:* +set)"
+  echo "user apishield_policy_min on #$(shapw "$MIN_PW") resetkeys %R~apikey:* %R~whsec:* ~rl:* resetchannels -@all +get +eval +evalsha +incr +pexpire +pttl +ping (~whreplay:* +set)"
 } > "$WORK/redis.acl"
 chmod 0644 "$WORK/redis.acl"
 export SMOKE_PEPPER="$PEPPER" SMOKE_WEBHOOK_KEY="$WHKEY" SMOKE_POLICY_PASSWORD="$POLICY_PW" SMOKE_ADMIN_PASSWORD="$ADMIN_PW" SMOKE_REDIS_ACL="$WORK/redis.acl"

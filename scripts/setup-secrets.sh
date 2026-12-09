@@ -75,7 +75,7 @@ sha() { printf '%s' "$1" | openssl dgst -sha256 -r | cut -d' ' -f1; }
 # Policy service (GATEWAY_CONTRACT §16.6, PS-08): read-only API key and webhook secret records,
 # read/write rate-limit counters and webhook replay markers, nothing else.
 policy_acl() {
-  echo "user apishield_policy on #$(sha "$REDIS_POLICY_PASSWORD") resetkeys %R~apikey:* %R~whsec:* ~rl:* ~whreplay:* resetchannels -@all +get +set +eval +evalsha +incr +pexpire +pttl +ping +hello +client|setinfo"
+  echo "user apishield_policy on #$(sha "$REDIS_POLICY_PASSWORD") resetkeys %R~apikey:* %R~whsec:* ~rl:* resetchannels -@all +get +eval +evalsha +incr +pexpire +pttl +ping +hello +client|setinfo (~whreplay:* +set)"
 }
 
 mkdir -p .secrets
