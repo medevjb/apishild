@@ -140,7 +140,7 @@ test("the dashboard creates a GitHub signed-webhook policy and shows a generated
   await expect(page).toHaveURL(/\/policies\/[0-9a-f-]{36}$/, { timeout: 15_000 });
   await expect(page.getByText(/every delivery to attached routes is rejected/i).first()).toBeVisible();
 
-  await page.getByRole("button", { name: "Add secret" }).click();
+  await page.getByRole("button", { name: "Add secret" }).first().click(); // header and empty-state buttons open the same dialog
   const dialog = page.getByRole("dialog");
   await dialog.getByLabel(/Generate a secret/).check();
   await dialog.getByRole("button", { name: "Add secret" }).click();
@@ -156,7 +156,7 @@ test("the dashboard creates a GitHub signed-webhook policy and shows a generated
 
   // Show once: after a reload the page lists the secret's metadata, never its value.
   await page.reload();
-  await expect(page.getByRole("button", { name: "Rotate secret" })).toBeVisible({ timeout: 15_000 });
+  await expect(page.getByRole("button", { name: "Rotate secret" }).first()).toBeVisible({ timeout: 15_000 });
   expect(await page.content()).not.toContain(githubSecret);
 
   const policyId = page.url().split("/").pop()!;
