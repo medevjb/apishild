@@ -340,6 +340,13 @@ func TestRow01WebhookContextInvalid(t *testing.T) {
 	cases["tolerance empty"] = set(ctxWebhook(providerStripe, "none"), "wh_tolerance_s", "")
 	cases["consumer rl with auth none"] = withRL(ctxWebhook(providerStripe, "none"), "5", "60", "consumer")
 	cases["auth none, neither rl nor wh"] = map[string]string{"env": tEnv, "route": tRoute, "auth": "none"}
+	// §16.3 amendment: the webhook filter's context is auth=none with no rl_*.
+	cases["wh with ip rl"] = withRL(ctxWebhook(providerStripe, "none"), "5", "60", "ip")
+	cases["wh with api_key"] = ctxWebhook(providerStripe, "api_key")
+	cases["wh with jwt"] = ctxWebhook(providerStripe, "jwt")
+	cases["github wh with api_key"] = ctxWebhook(providerGitHub, "api_key")
+	cases["wh with api_key and consumer rl"] = withRL(ctxWebhook(providerStripe, "api_key"), "5", "60", "consumer")
+	cases["wh with jwt and ip rl"] = withRL(ctxWebhook(providerSlack, "jwt"), "5", "60", "ip")
 	for name, ce := range cases {
 		t.Run(name, func(t *testing.T) {
 			s := whStore(t, providerStripe)
@@ -349,13 +356,13 @@ func TestRow01WebhookContextInvalid(t *testing.T) {
 			}
 		})
 	}
-	// Valid: auth=none with wh_* and no rl_*; boundaries 30 and 3600; wh with an ip limit.
+	// Valid: auth=none with wh_* and no rl_*; boundaries 30 and 3600.
 	for _, ce := range []map[string]string{
 		ctxWebhook(providerGitHub, "none"),
 		set(ctxWebhook(providerStripe, "none"), "wh_tolerance_s", "30"),
 		set(ctxWebhook(providerStripe, "none"), "wh_tolerance_s", "3600"),
-		withRL(ctxWebhook(providerStripe, "none"), "5", "60", "ip"),
-		ctxWebhook(providerStripe, "jwt"),
+		ctxWebhook(providerSlack, "none"),
+		ctxWebhook(providerStandard, "none"),
 	} {
 		p := ce["wh_provider"]
 		resp, d, _ := run(t, whStore(t, p), checkReq(ce, withHeaders(signedHeaders(p, providerSecret(p), tNowUnix, tBody)), withBody(tBody), withSource("10.1.2.3")))
@@ -673,13 +680,14 @@ func TestW08SecretUndecryptable(t *testing.T) {
 }
 
 // W9: no (secret, candidate) pair matches → 401 wh_signature_mismatch; the
-// replay marker is not written and no rate-limit bucket is consumed.
+// replay marker is not written and no rate-limit script runs. (That the main
+// filter's bucket is untouched follows from the filter order; smoke-p6.)
 func TestW09SignatureMismatch(t *testing.T) {
 	for _, p := range allProviders {
 		t.Run(p, func(t *testing.T) {
 			wrong := "whsec_" + base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{0xee}, 32))
 			s := whStore(t, p)
-			req := checkReq(withRL(ctxWebhook(p, "none"), "5", "60", "ip"), withSource("10.1.2.3"),
+			req := checkReq(ctxWebhook(p, "none"), withSource("10.1.2.3"),
 				withHeaders(signedHeaders(p, wrong, tNowUnix, tBody)), withBody(tBody))
 			assertWH(t, s, req, 401, "wh_signature_mismatch")
 			if len(s.setKeys) != 0 || s.hits != 0 {
@@ -866,21 +874,29 @@ func TestMatchSignaturesAllPairs(t *testing.T) {
 	}
 }
 
-// API key + webhook on one route: key rows first, then W rows; the consumer
-// header is still set on allow.
-func TestWebhookAfterAPIKey(t *testing.T) {
+// API key + webhook on one route (§16.1): two Checks. The webhook filter's
+// Check (auth=none, wh_*, no x-api-key) reads only the whsec record and sets
+// no consumer header; the main filter's Check (auth=api_key, no wh_*, no
+// body) runs the key rows exactly as before and ignores the signature.
+func TestWebhookAndKeyChecksAreIndependent(t *testing.T) {
 	s := whStore(t, providerStripe)
 	s.records[recordKey(tEnv, tPrefix)] = record(t, nil)
-	ce := ctxWebhook(providerStripe, "api_key")
 	h := signedHeaders(providerStripe, tStripeSecret, tNowUnix, tBody)
-	assertWH(t, s, checkReq(ce, withHeaders(h), withBody(tBody)), 401, "key_missing")
-	h["x-api-key"] = tKey
-	resp, d, _ := run(t, s, checkReq(ce, withHeaders(h), withBody(tBody)))
-	if httpStatus(t, resp) != 200 || d.ConsumerID != tConsumer || d.WhProvider != providerStripe {
-		t.Fatalf("api_key + webhook allow: %+v", d)
+	resp, d, _ := run(t, s, hookReq(providerStripe, h, tBody))
+	if httpStatus(t, resp) != 200 || d.ConsumerID != "" || d.WhProvider != providerStripe || s.gets != 1 {
+		t.Fatalf("webhook Check: %+v gets=%d", d, s.gets)
 	}
-	delete(h, "stripe-signature")
-	assertWH(t, s, checkReq(ce, withHeaders(h), withBody(tBody)), 401, "wh_signature_missing")
+	mainCtx := map[string]string{"env": tEnv, "route": tRoute, "auth": "api_key"}
+	assertWH(t, s, checkReq(mainCtx), 401, "key_missing")
+	resp, d, _ = run(t, s, checkReq(mainCtx, withHeaders(map[string]string{"x-api-key": tKey})))
+	if httpStatus(t, resp) != 200 || d.ConsumerID != tConsumer || d.WhProvider != "" {
+		t.Fatalf("main Check: %+v", d)
+	}
+	// A wrong signature does not matter to the main Check (it never sees one).
+	bad := map[string]string{"x-api-key": tKey, "stripe-signature": "t=1,v1=00"}
+	if resp, d, _ := run(t, s, checkReq(mainCtx, withHeaders(bad))); httpStatus(t, resp) != 200 {
+		t.Fatalf("main Check with a stray signature header: %+v", d)
+	}
 }
 
 // PS-05 / WH-07 (unit): no secret, body, signature header value, MAC or

@@ -59,8 +59,9 @@ type routeContext struct {
 // parseContext validates context_extensions. ok=false means "invalid" (row 1,
 // 503 context_invalid). Any unknown key, grammar violation, partial rl_* or
 // wh_* set, wh_tolerance_s presence that does not match the provider,
-// auth=none with neither rl_* nor wh_*, or rl_key_by=consumer with auth=none
-// is invalid (§13.7.2, §16.3).
+// auth=none with neither rl_* nor wh_*, wh_* together with rl_* or with
+// auth other than none (the two ext_authz filters' contexts are disjoint), or
+// rl_key_by=consumer with auth=none is invalid (§13.7.2, §16.3).
 func parseContext(ce map[string]string) (routeContext, bool) {
 	var c routeContext
 	for k := range ce {
@@ -87,6 +88,9 @@ func parseContext(ce map[string]string) (routeContext, bool) {
 		if _, ok := ce[k]; ok {
 			present++
 		}
+	}
+	if c.wh != nil && (present > 0 || c.auth != "none") {
+		return c, false // a webhook Check comes from apishield.webhook_authz only
 	}
 	switch present {
 	case 0:
