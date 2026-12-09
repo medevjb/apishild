@@ -201,7 +201,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        module: [examples/upstream, infrastructure/docker/probe, infrastructure/docker/envoy/launcher, gateway/policy, gateway/telemetry]
+        module: [examples/upstream, infrastructure/docker/probe, infrastructure/docker/envoy/launcher, gateway/policy, gateway/telemetry, gateway/envoy/ci/whseal]
     defaults:
       run:
         working-directory: ${{ matrix.module }}
@@ -222,10 +222,10 @@ jobs:
   gateway-smoke:
     name: gateway / envoy smoke (no backend)
     runs-on: ubuntu-24.04
-    timeout-minutes: 45             # Phase 4: ~31k requests, a Postgres pause; Phase 5: ~2.5 min body/timeout checks
+    timeout-minutes: 50             # Phase 4: ~31k requests, a Postgres pause; Phase 5: ~2.5 min body/timeout checks; Phase 6: webhook checks, a Redis restart
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Envoy contract checks (GATEWAY_CONTRACT §12, §13, §14)
+      - name: Envoy contract checks (GATEWAY_CONTRACT §12, §13, §14, §15, §16)
         run: gateway/envoy/ci/smoke.sh
 
   # ------------------------------------------------------------- full stack
