@@ -6,6 +6,7 @@ use App\Models\Consumer;
 use App\Models\GatewayPolicy;
 use App\Models\JwtIssuer;
 use App\Models\Project;
+use App\Models\WebhookSecret;
 use Database\Seeders\DemoTenants;
 use Illuminate\Routing\Route as RoutingRoute;
 use Illuminate\Support\Facades\DB;
@@ -147,7 +148,16 @@ function rbacSecurityFixtures(): array
         'jwks' => $jwks, 'jwks_digest' => hash('sha256', json_encode($jwks, JSON_UNESCAPED_SLASHES)), 'jwks_key_count' => 1,
     ]);
 
-    return ['consumer' => $consumer->id, 'key' => $key->id, 'policy' => $policy->id, 'issuer' => $issuer->id];
+    $webhook = GatewayPolicy::query()->create([
+        'organization_id' => $org, 'environment_id' => $env, 'type' => 'webhook_signature', 'name' => 'Matrix hooks',
+        'config' => ['max_body_bytes' => 1048576, 'provider' => 'github', 'tolerance_seconds' => null],
+    ]);
+    $secret = WebhookSecret::query()->create([
+        'organization_id' => $org, 'environment_id' => $env, 'policy_id' => $webhook->id, 'ciphertext' => str_repeat('m', 32),
+        'fingerprint' => 'abcdef01', 'source' => 'provided', 'created_by' => Tenants::user('acme', 'owner'),
+    ]);
+
+    return ['consumer' => $consumer->id, 'key' => $key->id, 'policy' => $policy->id, 'issuer' => $issuer->id, 'webhook_policy' => $webhook->id, 'webhook_secret' => $secret->id];
 }
 
 /**
@@ -183,6 +193,10 @@ function rbacSecurityMatrix(array $gw): array
         'GET|HEAD api/v1/policies/{policy}' => [fn () => ['GET', "/api/v1/policies/{$gw['policy']}", null], $read],
         'PATCH api/v1/policies/{policy}' => [fn () => ['PATCH', "/api/v1/policies/{$gw['policy']}", ['config' => $limit, 'version' => 1]], $write(200)],
         'DELETE api/v1/policies/{policy}' => [fn () => ['DELETE', "/api/v1/policies/{$gw['policy']}", null], $write(204)],
+        // Phase 6: secret metadata for every member; create/revoke like issuing API keys (API.md §16.3).
+        'GET|HEAD api/v1/policies/{policy}/webhook-secrets' => [fn () => ['GET', "/api/v1/policies/{$gw['webhook_policy']}/webhook-secrets", null], $read],
+        'POST api/v1/policies/{policy}/webhook-secrets' => [fn () => ['POST', "/api/v1/policies/{$gw['webhook_policy']}/webhook-secrets", ['generate' => true]], $write(201)],
+        'POST api/v1/webhook-secrets/{secret}/revoke' => [fn () => ['POST', "/api/v1/webhook-secrets/{$gw['webhook_secret']}/revoke", null], $write(200)],
         'GET|HEAD api/v1/environments/{environment}/jwt-issuers' => [fn () => ['GET', "/api/v1/environments/{$dev}/jwt-issuers", null], $read],
         'POST api/v1/environments/{environment}/jwt-issuers' => [fn () => ['POST', "/api/v1/environments/{$dev}/jwt-issuers", [
             'name' => 'New IdP', 'issuer' => 'https://new.example.com/', 'audiences' => ['x'], 'algorithms' => ['RS256'],
