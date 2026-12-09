@@ -20,6 +20,8 @@ import sys
 import time
 
 
+import utils.transport
+import utils.session
 def canon(o):
     """§5.1 canonical JSON (sorted keys, no whitespace, unescaped / and non-ASCII)."""
     return json.dumps(o, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
