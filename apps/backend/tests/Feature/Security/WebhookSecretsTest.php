@@ -12,6 +12,7 @@ use App\Models\ConfigurationVersion;
 use App\Models\GatewayPolicy;
 use App\Models\User;
 use App\Models\WebhookSecret;
+use App\Support\Database\RuntimeRolePrivileges;
 use Carbon\CarbonImmutable;
 use Database\Seeders\DemoTenants;
 use Illuminate\Database\QueryException;
@@ -213,7 +214,7 @@ it('WH-10 a generated github secret is returned once (no-store), stored encrypte
     $audit = AuditLog::query()->where('action', 'webhook_secret.created')->sole();
     expect($audit->resource_type)->toBe('webhook_secret')
         ->and($audit->resource_id)->toBe($id)
-        ->and(collect($audit->after)->sortKeys()->all())->toBe(['expires_at' => null, 'fingerprint' => whFingerprint($secret), 'id' => $id, 'policy_id' => $policy, 'source' => 'generated']);
+        ->and(collect($audit->after)->sortKeys()->all())->toBe(['expires_at' => null, 'fingerprint' => whFingerprint($secret), 'id' => $id, 'policy_id' => $policy, 'previous_expires_at' => null, 'previous_secret_id' => null, 'source' => 'generated']);
 
     as_('acme', 'viewer')->get("/api/v1/policies/{$policy}")->assertOk()->assertJsonPath('data.active_secret_count', 1);
 });
@@ -275,6 +276,8 @@ it('lists secrets newest first with a status filter and cursor pagination, metad
     $second = whAdd($policy, ['generate' => true, 'previous_expires_at' => CarbonImmutable::now()->addDay()->toIso8601ZuluString()])->assertCreated();
     $this->travel(1)->seconds();
     $third = whAdd($policy)->assertCreated(); // revokes the second (current), keeps the first in grace
+    $thirdAudit = AuditLog::query()->where('action', 'webhook_secret.created')->where('resource_id', $third->json('data.id'))->sole();
+    expect($thirdAudit->after)->toMatchArray(['previous_secret_id' => null, 'previous_expires_at' => null]);
 
     $client = as_('acme', 'viewer');
     $all = $client->get("/api/v1/policies/{$policy}/webhook-secrets")->assertOk();
@@ -317,6 +320,14 @@ it('WH-06 rotation with a grace period keeps both secrets in the record until pr
 
     expect(WebhookSecret::query()->findOrFail($old->json('data.id'))->expires_at?->getTimestamp())->toBe($graceEnd->getTimestamp())
         ->and(AuditLog::query()->where('action', 'webhook_secret.revoked')->count())->toBe(0);
+
+    // The created audit row names the previous secret kept for the grace period; without a
+    // grace period (the first create, or a rotation that revokes) both members are null.
+    $created = AuditLog::query()->where('action', 'webhook_secret.created')->get()->keyBy('resource_id');
+    expect($created[$new->json('data.id')]->after)->toMatchArray([
+        'previous_secret_id' => $old->json('data.id'),
+        'previous_expires_at' => $graceEnd->utc()->format('Y-m-d\\TH:i:s.v\\Z'),
+    ])->and($created[$old->json('data.id')]->after)->toMatchArray(['previous_secret_id' => null, 'previous_expires_at' => null]);
     as_('acme', 'viewer')->get("/api/v1/policies/{$policy}")->assertJsonPath('data.active_secret_count', 2);
 
     // A third active secret is refused and nothing is written (DOMAIN_MODEL §8.2).
@@ -601,20 +612,32 @@ it('WH-07 WH-11 a canary secret appears only in its own 201: never in responses,
     expect($stripeSpec)->toEqual(['id' => $stripe, 'name' => 'Stripe hooks', 'type' => 'webhook_signature', 'config' => ['max_body_bytes' => 65536, 'provider' => 'stripe', 'tolerance_seconds' => 300]])
         ->and(array_keys($stripeSpec))->toEqualCanonicalizing(['id', 'name', 'type', 'config']);
 
-    // WH-11 through the publish path: wh_* context and per-route body buffering in rds.json.
+    // WH-11 through the publish path: the `apishield.webhook_authz` entry (wh_* context and
+    // the per-route body limit) in rds.json; the main ext_authz entry never carries either.
     $files = app(ConfigFiles::class);
     $routes = collect(json_decode((string) $files->read('rds'), true)['resources'][0]['virtual_hosts'])
         ->firstWhere('domains.0', 'dev.storefront.acme.localhost')['routes'];
-    $hook = collect($routes)->firstWhere('name', 'rt_'.str_replace('-', '', $gw['routes'][2]['id']))['typed_per_filter_config']['envoy.filters.http.ext_authz'];
-    $rest = collect($routes)->firstWhere('name', 'rt_'.str_replace('-', '', $gw['routes'][0]['id']))['typed_per_filter_config']['envoy.filters.http.ext_authz'];
-    expect($hook['check_settings'])->toBe([
-        'context_extensions' => [
-            'auth' => 'none', 'env' => Tenants::environment('acme', 'dev'), 'route' => $gw['routes'][2]['id'],
-            'wh_policy' => $stripe, 'wh_provider' => 'stripe', 'wh_tolerance_s' => '300',
-        ],
-        'with_request_body' => ['max_request_bytes' => 65536, 'pack_as_bytes' => true],
-    ])->and($rest['check_settings']['context_extensions'])->not->toHaveKey('wh_tolerance_s')
-        ->and($rest['check_settings']['context_extensions']['wh_provider'])->toBe('github');
+    $hook = collect($routes)->firstWhere('name', 'rt_'.str_replace('-', '', $gw['routes'][2]['id']))['typed_per_filter_config'];
+    $rest = collect($routes)->firstWhere('name', 'rt_'.str_replace('-', '', $gw['routes'][0]['id']))['typed_per_filter_config'];
+    expect(array_key_first($hook))->toBe('apishield.webhook_authz')
+        ->and($hook['apishield.webhook_authz'])->toBe([
+            '@type' => 'type.googleapis.com/envoy.extensions.filters.http.ext_authz.v3.ExtAuthzPerRoute',
+            'check_settings' => [
+                'context_extensions' => [
+                    'auth' => 'none', 'env' => Tenants::environment('acme', 'dev'), 'route' => $gw['routes'][2]['id'],
+                    'wh_policy' => $stripe, 'wh_provider' => 'stripe', 'wh_tolerance_s' => '300',
+                ],
+                'with_request_body' => ['max_request_bytes' => 65536],
+            ],
+        ])
+        ->and($rest['apishield.webhook_authz']['check_settings']['context_extensions'])->not->toHaveKey('wh_tolerance_s')
+        ->and($rest['apishield.webhook_authz']['check_settings']['context_extensions']['wh_provider'])->toBe('github');
+
+    foreach ([$hook, $rest] as $config) {
+        $main = $config['envoy.filters.http.ext_authz'];
+        expect($main['check_settings'] ?? [])->not->toHaveKey('with_request_body')
+            ->and(collect(array_keys($main['check_settings']['context_extensions'] ?? []))->filter(fn ($key) => str_starts_with($key, 'wh_'))->all())->toBe([]);
+    }
 
     // Every later API response a member can read.
     $owner = as_('acme', 'owner');
@@ -708,4 +731,79 @@ it('webhook_secrets CHECK constraints reject malformed rows', function () {
         expect(fn () => DB::transaction(fn () => DB::table('webhook_secrets')->insert(['id' => sprintf('0190a1b2-0000-7000-8000-%012d', $i + 1)] + $override + $row)))
             ->toThrow(QueryException::class);
     }
+});
+
+it('webhook_secrets rows cannot be deleted or truncated (BEFORE DELETE trigger, as on api_keys)', function (string $sql) {
+    $policy = whPolicy(WH_GITHUB);
+    $id = whAdd($policy)->assertCreated()->json('data.id');
+
+    DB::beginTransaction(); // savepoint: the failing statement must not poison the test transaction
+    try {
+        DB::statement(str_replace(':id', $id, $sql));
+        $this->fail("Statement was not rejected: {$sql}");
+    } catch (QueryException $e) {
+        expect($e->getCode())->toBe('42501')
+            ->and($e->getMessage())->toContain('webhook_secrets rows cannot be deleted');
+    } finally {
+        DB::rollBack();
+    }
+
+    expect(WebhookSecret::query()->whereKey($id)->exists())->toBeTrue();
+})->with([
+    'delete one row' => "DELETE FROM webhook_secrets WHERE id = ':id'",
+    'delete all' => 'DELETE FROM webhook_secrets',
+    'truncate' => 'TRUNCATE webhook_secrets',
+]);
+
+it('the runtime role loses DELETE and TRUNCATE on webhook_secrets', function () {
+    $role = 'apishield_test_probe_role';
+    DB::statement("CREATE ROLE {$role} NOLOGIN"); // transactional: rolled back with the test
+    DB::statement("GRANT SELECT, INSERT, UPDATE, DELETE, TRUNCATE ON webhook_secrets TO {$role}");
+    RuntimeRolePrivileges::revokeIfRoleExists(DB::connection(), $role, 'webhook_secrets');
+
+    $privileges = collect(DB::select(
+        "select privilege_type from information_schema.role_table_grants where table_name = 'webhook_secrets' and grantee = ?",
+        [$role],
+    ))->pluck('privilege_type')->sort()->values()->all();
+
+    expect($privileges)->toBe(['INSERT', 'SELECT', 'UPDATE']);
+});
+
+// ---------------------------------------------------------------- route policy_ids: up to 4 (one of each type)
+
+it('WH-11 a route can carry all four policy types at once (policy_ids max 4) and publishes', function () {
+    $gw = DemoTenants::gateway('acme');
+    $route = $gw['routes'][2]['id'];
+    $client = as_('acme', 'editor');
+    $make = fn (string $type, array $config): string => $client->post(whPolicies(), ['name' => ucfirst($type).' '.uniqid(), 'type' => $type, 'config' => $config])
+        ->assertCreated()->json('data.id');
+    $limit = $make('rate_limit', ['requests' => 10, 'window_seconds' => 1, 'key_by' => 'ip']);
+    $ip = $make('ip', ['allow' => ['10.0.0.0/8'], 'deny' => []]);
+    $cors = $make('cors', ['allow_origins' => ['https://app.example.com'], 'allow_methods' => ['POST'], 'allow_headers' => ['Content-Type'], 'expose_headers' => [], 'max_age_seconds' => 600, 'allow_credentials' => false]);
+    $hook = whPolicy(WH_STRIPE);
+    $all = [$limit, $ip, $cors, $hook];
+
+    $client->patch('/api/v1/routes/'.$route, ['methods' => ['POST', 'OPTIONS'], 'auth' => 'api_key', 'policy_ids' => $all, 'version' => 1])
+        ->assertOk()->assertJsonPath('data.policy_ids', collect($all)->sort()->values()->all());
+
+    // A fifth entry is over the limit (422 on policy_ids) and changes nothing.
+    $fifth = $make('rate_limit', ['requests' => 20, 'window_seconds' => 1, 'key_by' => 'ip']);
+    $client->patch('/api/v1/routes/'.$route, ['policy_ids' => [...$all, $fifth], 'version' => 2])
+        ->assertStatus(422)->assertJsonPath('error.code', 'validation_failed')
+        ->assertJsonStructure(['error' => ['fields' => ['policy_ids']]]);
+
+    as_('acme', 'viewer')->post('/api/v1/environments/'.Tenants::environment('acme', 'dev').'/configurations/validate', [])
+        ->assertOk()->assertJsonPath('data.valid', true);
+    $deployment = publishDraft('acme', 'dev');
+    reconcile();
+    expect($deployment->refresh()->state)->toBe('applied');
+
+    $routes = collect(json_decode((string) app(ConfigFiles::class)->read('rds'), true)['resources'][0]['virtual_hosts'])
+        ->firstWhere('domains.0', 'dev.storefront.acme.localhost')['routes'];
+    $config = collect($routes)->firstWhere('name', 'rt_'.str_replace('-', '', $route))['typed_per_filter_config'];
+
+    expect(array_keys($config))->toBe(['apishield.webhook_authz', 'envoy.filters.http.cors', 'envoy.filters.http.ext_authz', 'envoy.filters.http.rbac'])
+        ->and($config['envoy.filters.http.ext_authz']['check_settings']['context_extensions'])->toMatchArray(['auth' => 'api_key', 'rl_policy' => $limit])
+        ->and($config['envoy.filters.http.ext_authz']['check_settings'])->not->toHaveKey('with_request_body')
+        ->and($config['apishield.webhook_authz']['check_settings']['context_extensions'])->toMatchArray(['auth' => 'none', 'wh_policy' => $hook, 'wh_provider' => 'stripe']);
 });
