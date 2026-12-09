@@ -6,7 +6,7 @@ It is a portfolio project that runs on a laptop with Docker Compose. There is no
 
 > **Not affiliated with Cloudflare.** "APIShield" is a project name. This project is not affiliated with, endorsed by or related to Cloudflare or its "API Shield" product (see [NOTICE](NOTICE)).
 
-**Status:** Phases 0–4 are complete and their gates passed in CI. Phase 5 (hardening and portfolio release) is implemented and green in CI, awaiting the owner's gate review. [docs/PROGRESS.md](docs/PROGRESS.md) is the record of what works, with evidence, and what does not.
+**Status:** Phases 0–5 are complete; every gate passed in CI and was approved by the owner (Phase 5 on 2026-12-09). [docs/PROGRESS.md](docs/PROGRESS.md) is the record of what works, with evidence, and what does not.
 
 ## Contents
 - [Features](#features)

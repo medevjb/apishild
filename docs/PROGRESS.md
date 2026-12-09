@@ -1,8 +1,8 @@
 # Progress
 
-## Current phase: 5 — hardening and portfolio release
+## Current phase: 5 — hardening and portfolio release (gate approved 2026-12-09)
 
-**Gate verdict: PASS in CI; awaiting owner review.** Every Phase 5 gate item is proven on GitHub's Ubuntu runner against the full Compose stack, the stand-alone gateway smoke stack and the new k6 benchmark job: run [48122041621](https://github.com/medevjb/apishild/actions/runs/48122041621) (commit bad6fd0), 19/19 jobs green including `ci-success`. The hardening code was first green in run 48119309124 (3c95c3a); bad6fd0 adds only a chart-label fix and docs. OrbStack is still not installed on the owner's Mac, so `make up` / `make demo` / `make bench` remain unrun locally. Nothing was deployed or published anywhere except the `origin` repository.
+**Gate verdict: PASS — approved by the owner on 2026-12-09.** Every Phase 5 gate item is proven on GitHub's Ubuntu runner against the full Compose stack, the stand-alone gateway smoke stack and the new k6 benchmark job: run [48122041621](https://github.com/medevjb/apishild/actions/runs/48122041621) (commit bad6fd0), 19/19 jobs green including `ci-success`. The hardening code was first green in run 48119309124 (3c95c3a); bad6fd0 adds only a chart-label fix and docs. OrbStack is still not installed on the owner's Mac, so `make up` / `make demo` / `make bench` remain unrun locally. Nothing was deployed or published anywhere except the `origin` repository.
 
 Last updated: 2026-12-08. Owner decisions this phase (2026-12-06): keep the name "APIShield" with a Cloudflare non-affiliation note; license Apache-2.0 (ADR-0013 accepted); delete the Laravel Boost files.
 
