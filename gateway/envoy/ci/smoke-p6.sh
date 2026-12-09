@@ -117,8 +117,10 @@ for k in ("github", "keyed"):
         print(k, "main ext_authz entry carries webhook settings:", main); sys.exit(1)
 if found["github"]["envoy.filters.http.ext_authz"].get("disabled") is not True:
     print("github main ext_authz not disabled"); sys.exit(1)
-if found["keyed"]["envoy.filters.http.ext_authz"]["check_settings"]["context_extensions"]["auth"] != "api_key":
-    print("keyed main ext_authz context"); sys.exit(1)
+# Envoy redacts context_extensions values in /config_dump ("[redacted]"), so only key sets are compared.
+mk = sorted(found["keyed"]["envoy.filters.http.ext_authz"]["check_settings"]["context_extensions"])
+if mk != ["auth", "env", "rl_key_by", "rl_limit", "rl_policy", "rl_window_s", "route"]:
+    print("keyed main ext_authz context keys:", mk); sys.exit(1)
 for k in ("plain", "rlonly"):
     if "apishield.webhook_authz" in found[k] or "with_request_body" in json.dumps(found[k]):
         print(k, "non-webhook route carries webhook settings:", found[k]); sys.exit(1)
